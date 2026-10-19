@@ -1,15 +1,16 @@
-import { CSSProperties, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
+import { withImageUrls } from "../../../lib/imageUrl";
 import { DocumentInfo } from "../../../types/document";
 import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Shape, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
 import ViewerShell, { Segmented, ViewerError, ViewerLoading } from "../ViewerShell";
 import { FlowContext, FlowParagraph, NoteNumberContext, PageNumberContext } from "./FlowBlocks";
-import { withNotes } from "./notes";
+import { Footnote, separator, withNotes } from "./notes";
 import { FlowPageShapes, isPageAnchored } from "./FlowShape";
-import { BlockMeasure, isContinuation, maxChunkHeight, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
+import { BlockMeasure, isContinuation, maxChunkHeight, NoteMeasure, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
 import { charCss, px } from "./style";
 
 type Zoom = "75" | "100" | "125" | "150";
@@ -30,8 +31,8 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
 
   useEffect(() => setPlans(null), [state]);
 
-  // 각주 · 미주를 문단으로 이어 붙인 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
-  const prepared = useMemo(() => (state.status === "ready" ? withNotes(state.value) : null), [state]);
+  // 미주를 문서 끝 문단으로 이어 붙이고 각주는 구역마다 모은 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
+  const prepared = useMemo(() => (state.status === "ready" ? withNotes(withImageUrls(state.value), splitTable) : null), [state]);
   const pages = useMemo(() => (prepared && plans ? pageInfos(prepared.doc, plans) : []), [prepared, plans]);
 
   useEffect(() => {
@@ -49,7 +50,7 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
         {!plans && (
           <>
             <ViewerLoading />
-            <FlowMeasure doc={flow} onMeasured={setPlans} />
+            <FlowMeasure doc={flow} footnotes={prepared.footnotes} onMeasured={setPlans} />
           </>
         )}
         {plans && (
@@ -74,9 +75,14 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
                 style={{ transform: `scale(${Number(zoom) / 100})` }}
                 onCopy={flow.copyProtected ? (e) => e.preventDefault() : undefined}
               >
-                {pages.map((info) => (
-                  <FlowPage key={`${info.section}-${info.index}`} section={flow.sections[info.section]} info={info} />
-                ))}
+                {pages.map((info) => {
+                  const section = flow.sections[info.section];
+                  return (
+                    <LazyPage key={`${info.section}-${info.index}`} width={px(section.page.width)} height={px(section.page.height)}>
+                      {() => <FlowPage section={section} footnotes={prepared.footnotes[info.section]} info={info} />}
+                    </LazyPage>
+                  );
+                })}
               </div>
             </div>
           </ViewerShell>
@@ -87,6 +93,31 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
 }
 
 const PAGE_GAP = 24;
+
+/**
+ * 화면 근처에 온 쪽만 그리고, 멀리 있는 쪽은 같은 크기의 빈 종이로 둔다.
+ * 수백 쪽 문서도 처음 열 때와 스크롤할 때 가볍게 그리기 위해서다. (쪽 배치는 이미 재 두었다)
+ */
+function LazyPage({ width, height, children }: { width: number; height: number; children: () => ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    // 스크롤 영역 기준으로 위아래 몇 쪽 앞까지 미리 그린다
+    const observer = new IntersectionObserver(([entry]) => setNear(entry.isIntersecting), {
+      root: el.closest(".viewer__body"),
+      rootMargin: "1500px 0px",
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div ref={ref} style={{ width, height, flex: "none" }}>
+      {near ? children() : <div className="flow-page" style={{ width, height }} />}
+    </div>
+  );
+}
 
 /** 배율을 적용한 뒤의 전체 쪽 묶음 크기 */
 function zoomBox(doc: FlowDocument, plans: PagePlan[][][], scale: number): CSSProperties {
@@ -158,7 +189,7 @@ function pickFor(list: HeaderFooter[] | undefined, number: number): HeaderFooter
   return list?.find((h) => h.apply === parity) ?? list?.find((h) => h.apply === "both");
 }
 
-function FlowPage({ section, info }: { section: Section; info: PageInfo }) {
+function FlowPage({ section, footnotes, info }: { section: Section; footnotes: Footnote[]; info: PageInfo }) {
   const { width, height, margin } = section.page;
   const header = info.hide.header ? undefined : pickFor(section.headers, info.number);
   const footer = info.hide.footer ? undefined : pickFor(section.footers, info.number);
@@ -189,15 +220,26 @@ function FlowPage({ section, info }: { section: Section; info: PageInfo }) {
           // 다단: 단마다 따로 잰 배치를 나란히 놓는다
           <div className="flow-columns" style={{ columnGap: px(section.columns.gap), height: bodyBox(section).height }}>
             {info.columns.map((plan, c) => (
-              <div key={c} className="flow-column" style={{ width: bodyBox(section).columnWidth }}>
+              <div key={c} className="flow-column" style={{ width: bodyBox(section).columnWidth, position: "relative" }}>
                 {plan.map((slice, i) => (
                   <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
                 ))}
+                <PageFootnotes section={section} footnotes={footnotes} plan={plan} style={{ left: 0, right: 0, bottom: 0 }} />
               </div>
             ))}
           </div>
         ) : (
-          info.columns[0].map((slice, i) => <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />)
+          <>
+            {info.columns[0].map((slice, i) => (
+              <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
+            ))}
+            <PageFootnotes
+              section={section}
+              footnotes={footnotes}
+              plan={info.columns[0]}
+              style={{ left: px(margin.left), width: bodyWidth, bottom: px(margin.bottom + margin.footer) }}
+            />
+          </>
         )}
         <FlowPageShapes page={section.page} shapes={pageShapes(section, info.columns.flat())} />
         {header && (
@@ -218,6 +260,35 @@ function FlowPage({ section, info }: { section: Section; info: PageInfo }) {
         {!section.pageNumber && <span className="flow-page__label">{info.number}</span>}
       </section>
     </PageNumberContext.Provider>
+  );
+}
+
+/** 이 쪽(단)에 놓인 조각들이 단 각주를 본문 아래에 구분선과 함께 그린다 */
+function PageFootnotes({ section, footnotes, plan, style }: { section: Section; footnotes: Footnote[]; plan: PagePlan; style: CSSProperties }) {
+  const ids = plan.flatMap((slice) => slice.notes ?? []);
+  if (ids.length === 0) return null;
+  return (
+    <div className="flow-page__footnotes" style={{ position: "absolute", ...style }}>
+      <FootnoteBlock section={section} notes={ids.map((i) => footnotes[i])} />
+    </div>
+  );
+}
+
+/** 구분선 + 각주 문단들. 잴 때와 그릴 때 같은 모양을 쓴다. */
+function FootnoteBlock({ section, notes }: { section: Section; notes: Footnote[] }) {
+  return (
+    <>
+      <div style={{ display: "flow-root" }}>
+        <FlowParagraph paragraph={separator(section, notes[0]?.paragraphs[0]?.charStyle ?? 0)} />
+      </div>
+      {notes.map((note, i) => (
+        <div key={i} style={{ display: "flow-root" }}>
+          {note.paragraphs.map((p, k) => (
+            <FlowParagraph key={k} paragraph={p} />
+          ))}
+        </div>
+      ))}
+    </>
   );
 }
 
@@ -315,8 +386,17 @@ function sliceParagraph(p: Paragraph, slice: PageSlice): Paragraph {
 // ───────── 높이 재기 ─────────
 
 /** 화면 밖에 문서를 한 번 그려서 문단 · 표 행 높이를 재고, 쪽 배치를 계산한다. */
-function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plans: PagePlan[][][]) => void }) {
+function FlowMeasure({
+  doc,
+  footnotes,
+  onMeasured,
+}: {
+  doc: FlowDocument;
+  footnotes: Footnote[][];
+  onMeasured: (plans: PagePlan[][][]) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const notesRef = useRef<HTMLDivElement>(null);
   const tables = useMemo(() => doc.sections.map((s) => s.paragraphs.map(splitTable)), [doc]);
 
   useLayoutEffect(() => {
@@ -324,14 +404,15 @@ function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plan
     // 글꼴이 다 불러와진 뒤에 재야 높이가 맞는다
     document.fonts.ready.then(() => {
       const root = ref.current;
-      if (cancelled || !root) return;
+      const notesRoot = notesRef.current;
+      if (cancelled || !root || !notesRoot) return;
       const started = performance.now();
       const measured =doc.sections.map((section, s) => {
         // 단 하나 높이로 채운 뒤, 다단이면 단 수만큼 묶어 한 쪽으로 만든다
         const box = bodyBox(section);
         const bodyHeight = box.height;
-        const blocks = measureBlocks(root.children[s] as HTMLElement, section, tables[s], bodyHeight);
-        const plan = paginate(blocks, bodyHeight);
+        const blocks = measureBlocks(root.children[s] as HTMLElement, section, tables[s], bodyHeight, footnotes[s]);
+        const plan = paginate(blocks, bodyHeight, measureNotes(notesRoot.children[s] as HTMLElement));
         return { blocks, bodyHeight, plan, pages: groupColumns(plan, box.columnCount, section) };
       });
       if (import.meta.env.DEV) {
@@ -344,23 +425,47 @@ function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plan
     return () => {
       cancelled = true;
     };
-  }, [doc, tables, onMeasured]);
+  }, [doc, tables, footnotes, onMeasured]);
 
   return (
-    <div ref={ref} className="flow-measure" aria-hidden>
-      {doc.sections.map((section, s) => (
-        <div key={s} className="flow-page flow-measure__body" style={{ width: bodyBox(section).columnWidth }}>
-          {section.paragraphs.map((p, i) => (
-            <FlowParagraph key={i} paragraph={p} />
-          ))}
-        </div>
-      ))}
-    </div>
+    <>
+      <div ref={ref} className="flow-measure" aria-hidden>
+        {doc.sections.map((section, s) => (
+          <div key={s} className="flow-page flow-measure__body" style={{ width: bodyBox(section).columnWidth }}>
+            {section.paragraphs.map((p, i) => (
+              <FlowParagraph key={i} paragraph={p} />
+            ))}
+          </div>
+        ))}
+      </div>
+      {/* 각주 높이: 구역마다 [구분선, 각주1, 각주2, …] 상자 */}
+      <div ref={notesRef} className="flow-measure" aria-hidden>
+        {doc.sections.map((section, s) => (
+          <div key={s} className="flow-page flow-measure__body" style={{ width: bodyBox(section).columnWidth }}>
+            {footnotes[s].length > 0 && <FootnoteBlock section={section} notes={footnotes[s]} />}
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 
-function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)[], bodyHeight: number): BlockMeasure[] {
+function measureNotes(el: HTMLElement): NoteMeasure | undefined {
+  const [sep, ...notes] = Array.from(el.children).map((c) => c.getBoundingClientRect().height);
+  return sep == null ? undefined : { separator: sep, heights: notes };
+}
+
+function measureBlocks(
+  el: HTMLElement,
+  section: Section,
+  tables: (Table | null)[],
+  bodyHeight: number,
+  footnotes: Footnote[],
+): BlockMeasure[] {
   const children = Array.from(el.children) as HTMLElement[];
+  // 문단마다 단 각주 (표 행 안이면 행까지)
+  const notesAt = new Map<number, { id: number; row?: number }[]>();
+  footnotes.forEach((f, id) => notesAt.set(f.paragraph, [...(notesAt.get(f.paragraph) ?? []), { id, row: f.row }]));
   const tops = children.map((c) => c.getBoundingClientRect().top);
   const end = el.getBoundingClientRect().bottom;
 
@@ -369,11 +474,15 @@ function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)
     const height = (i + 1 < children.length ? tops[i + 1] : end) - tops[i];
     const model = tables[i];
     const tableEl = model ? (node.querySelectorAll<HTMLTableElement>(":scope > table")[tableIndex(p, model)] ?? null) : null;
-    if (!model || !tableEl) return { pageBreak: p.pageBreak, height };
+    const here = notesAt.get(i) ?? [];
+    const plain = { pageBreak: p.pageBreak, height, ...(here.length ? { notes: here.map((n) => n.id) } : {}) };
+    if (!model || !tableEl) return plain;
 
     // 캡션은 표 상자 안에 들어가므로 첫 행 위 · 마지막 행 아래를 기준으로 잰다
     const rows = Array.from(tableEl.rows).map((tr) => tr.getBoundingClientRect());
-    if (rows.length === 0) return { pageBreak: p.pageBreak, height };
+    if (rows.length === 0) return plain;
+    const rowNotes = rows.map((_, r) => here.filter((n) => n.row === r).map((n) => n.id));
+    const outside = here.filter((n) => n.row == null).map((n) => n.id);
     const box = tableEl.getBoundingClientRect();
     const top = rows[0].top - tops[i];
     const reach = rowReach(model.rows.map((row) => row.map((c) => c.rowSpan)));
@@ -384,6 +493,7 @@ function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)
     return {
       pageBreak: p.pageBreak,
       height,
+      ...(outside.length ? { notes: outside } : {}),
       table: {
         top,
         rowHeights: rows.map((r) => r.height),
@@ -392,6 +502,7 @@ function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)
         captionBelow: Math.max(0, box.bottom - lastRowBottom),
         tail: Math.max(0, height - (box.bottom - tops[i])),
         units,
+        ...(here.some((n) => n.row != null) ? { rowNotes } : {}),
       },
     };
   });

@@ -17,6 +17,27 @@ const table = (
 };
 
 describe("paginate", () => {
+  it("각주는 단 문단이 놓인 쪽 아래에 두고 그만큼 본문 자리를 줄인다", () => {
+    const withNote = (height: number, notes: number[]): BlockMeasure => ({ height, pageBreak: false, notes });
+    const notes = { heights: [100, 50], separator: 20 };
+    // 0쪽: 400 + 400 + 각주(20 + 100) = 920 → 세 번째 문단(150)까지 넣으면 넘친다
+    const pages = paginate([withNote(400, [0]), text(400), withNote(150, [1])], 1000, notes);
+    expect(pages).toEqual([
+      [{ paragraph: 0, notes: [0] }, { paragraph: 1 }],
+      [{ paragraph: 2, notes: [1] }],
+    ]);
+  });
+
+  it("표 행 안 각주는 그 행이 놓인 조각에 붙는다", () => {
+    const t = table([400, 400, 400]);
+    t.table!.rowNotes = [[], [], [0]];
+    const pages = paginate([t], 1000, { heights: [100], separator: 20 });
+    expect(pages).toEqual([
+      [{ paragraph: 0, rows: { start: 0, end: 2, header: false } }],
+      [{ paragraph: 0, rows: { start: 2, end: 3, header: false }, notes: [0] }],
+    ]);
+  });
+
   it("한 쪽보다 큰 행은 줄 경계에서 잘라 여러 쪽에 나눈다", () => {
     // 줄 높이 30짜리 80줄(2400) 한 칸 표 다음 문단
     const units = Array.from({ length: 80 }, (_, i): [number, number] => [i * 30, i * 30 + 30]);
