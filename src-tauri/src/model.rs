@@ -61,7 +61,7 @@ pub struct PageMargin {
     pub footer: i32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Paragraph {
     pub style: u32,
@@ -72,7 +72,7 @@ pub struct Paragraph {
     pub inlines: Vec<Inline>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Inline {
     Text { style: u32, text: String },
@@ -82,7 +82,7 @@ pub enum Inline {
     Table(Table),
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Image {
     pub id: String,
@@ -92,7 +92,7 @@ pub struct Image {
     pub clip: Option<Clip>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Clip {
     pub left: f32,
     pub top: f32,
@@ -100,16 +100,18 @@ pub struct Clip {
     pub bottom: f32,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
     pub width: i32,
     pub col_widths: Vec<i32>,
     pub border_fill: Option<u32>,
     pub rows: Vec<Vec<Cell>>,
+    /// 쪽이 넘어갈 때 다시 그릴 머리글 행 수 (표 머리글 반복이 꺼져 있으면 0)
+    pub repeat_rows: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cell {
     pub col_span: u32,

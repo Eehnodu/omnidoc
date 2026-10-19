@@ -49,12 +49,34 @@ npm run tauri dev
 ```
 
 ```bash
-cd src-tauri && cargo test
+npm test                      # 프런트엔드 (쪽 나눔 등)
+cd src-tauri && cargo test    # Rust (파서)
 ```
 
-`npm run dev`로 일반 브라우저에서 열면 Tauri 백엔드 대신 샘플 응답(`src/dev/mockTauri.ts`)으로 화면을 확인할 수 있다. 실제 파일 테스트용 샘플은 `samples/`에 있다.
+`npm run dev`로 일반 브라우저에서 열면 Tauri 백엔드 대신 샘플 응답(`src/dev/mockTauri.ts`)으로 화면을 확인할 수 있다.
+
+### 테스트 파일
+
+`test_file/`에 포맷별 샘플이 하나씩 있다.
+
+| 파일 | 만든 방법 |
+|---|---|
+| sample.docx · doc · pdf · xlsx · xls · pptx · ppt | MS Office 자동화 (`scripts/make-office-samples.ps1`) |
+| sample.hwpx | OWPML 구조를 직접 작성 (`scripts/make_sample_hwpx.py`), 한컴오피스로 만든 파일 아님 |
+| sample.csv (EUC-KR) · txt · md | 직접 작성 |
+| sample.hwp | 아직 없음 |
+
+외부에 올리면 안 되는 실제 문서는 `test_file/private/`에 두면 커밋되지 않는다.
+실제 HWPX 파일로 파서 확인:
+
+```bash
+cd src-tauri && OMNIDOC_HWPX_DIR=/path/to/dir cargo test real_files -- --ignored --nocapture
+```
 
 ## 상태
 
-- 뷰어: TXT · MD · CSV (인코딩 자동 감지: UTF-8 · EUC-KR · UTF-16)
+- TXT · MD · CSV 뷰어 (인코딩 자동 감지: UTF-8 · EUC-KR · UTF-16)
+- HWPX 뷰어: 글자 · 문단 모양, 표(병합 · 쪽 넘김 · 머리글 반복), 그림(자르기), 글머리표
+  - 쪽 나눔은 화면에서 실제 높이를 재서 정한다 (한컴 글꼴이 없으면 한글과 쪽 수가 다를 수 있음)
+  - 아직 없음: 머리말 · 꼬리말, 각주, 글상자 · 도형, 다단, 번호 문단, 배포용(암호) 문서
 - 나머지 포맷은 열기 · 포맷 판별까지

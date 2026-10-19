@@ -71,6 +71,7 @@ fn main() {
       }),
     ].join("\n"),
   },
+  "샘플.hwpx": { format: "hwpx", size: 9_288 },
   "사업계획서.hwp": { format: "hwp", size: 482_304 },
   "분기보고.pptx": { format: "pptx", size: 3_211_776 },
 };
@@ -114,6 +115,9 @@ export function installMockTauri() {
       switch (cmd) {
         case "inspect_document":
           return info(String(args?.path));
+        case "read_hwpx_document":
+          // test_file/sample.hwpx 를 Rust 파서로 읽은 결과 (cargo test export_preview_fixture -- --ignored)
+          return import("./sample-hwpx.json").then((m) => m.default);
         case "read_text_document": {
           const name = String(args?.path).split("\\").pop() ?? "";
           return { text: SAMPLES[name]?.text ?? "", encoding: "UTF-8" };

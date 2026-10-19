@@ -2,7 +2,9 @@ import { Construction } from "lucide-react";
 import FormatTile from "../common/FormatTile";
 import { FORMAT_META, formatSize } from "../../lib/format";
 import { DocumentInfo } from "../../types/document";
+import { readHwpxDocument } from "../../api/document";
 import CsvViewer from "./CsvViewer";
+import FlowViewer from "./flow/FlowViewer";
 import MarkdownViewer from "./MarkdownViewer";
 import TextViewer from "./TextViewer";
 
@@ -20,6 +22,8 @@ export default function ViewerHost({ doc, onStatus }: Props) {
       return <MarkdownViewer key={doc.path} doc={doc} onStatus={onStatus} />;
     case "csv":
       return <CsvViewer key={doc.path} doc={doc} onStatus={onStatus} />;
+    case "hwpx":
+      return <FlowViewer key={doc.path} doc={doc} load={readHwpxDocument} onStatus={onStatus} />;
     default:
       return <ComingSoon doc={doc} />;
   }

@@ -5,8 +5,7 @@
 //! - header.xml: 글꼴 · 글자 모양(charPr) · 문단 모양(paraPr) · 테두리/배경(borderFill)
 //! - sectionN.xml: 문단(hp:p) > 글자 묶음(hp:run) > 글자(hp:t) · 표(hp:tbl) · 그림(hp:pic)
 //!
-//! 쪽 나눔은 한글이 저장해 둔 줄 배치 정보(hp:linesegarray)의 세로 위치가
-//! 앞 문단보다 작아지는 곳을 새 쪽으로 본다.
+//! 쪽 나눔은 명시적인 것만 읽고, 나머지는 프런트엔드가 실제 높이를 재서 정한다.
 
 use crate::model::*;
 use base64::Engine;
@@ -337,23 +336,16 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         .map(parse_page)
         .unwrap_or_default();
 
-    let mut paragraphs = Vec::new();
-    let mut prev_bottom: Option<i32> = None;
-    for p in root.children().filter(|n| is(n, NS_HP, "p")) {
-        let mut para = parse_paragraph(p, para_styles);
-        let (top, bottom) = lineseg_range(p);
-        if let (Some(prev), Some(top)) = (prev_bottom, top) {
-            if top < prev {
-                para.page_break = true;
-            }
-        }
-        if paragraphs.is_empty() {
-            para.page_break = false;
-        }
-        if bottom.is_some() {
-            prev_bottom = bottom;
-        }
-        paragraphs.push(para);
+    // 쪽 나눔은 명시적인 것(쪽 나누기 · 문단 앞에서 새 쪽)만 표시한다.
+    // 한글이 저장한 줄 배치(linesegarray)는 표 높이를 반영하지 않을 때가 있어 믿지 않고,
+    // 나머지 쪽 나눔은 화면에서 실제 높이를 재서 정한다.
+    let mut paragraphs: Vec<Paragraph> = root
+        .children()
+        .filter(|n| is(n, NS_HP, "p"))
+        .map(|p| parse_paragraph(p, para_styles))
+        .collect();
+    if let Some(first) = paragraphs.first_mut() {
+        first.page_break = false;
     }
 
     Section { page, paragraphs }
@@ -379,18 +371,6 @@ fn parse_page(pp: Node) -> Page {
         };
     }
     page
-}
-
-/// 문단의 첫 줄 · 마지막 줄 세로 위치.
-fn lineseg_range(p: Node) -> (Option<i32>, Option<i32>) {
-    let Some(arr) = child(p, NS_HP, "linesegarray") else { return (None, None) };
-    let mut segs = arr.children().filter(|n| is(n, NS_HP, "lineseg"));
-    let first = segs.next();
-    let last = segs.last().or(first);
-    (
-        first.and_then(|s| attr_i32(s, "vertpos")),
-        last.and_then(|s| attr_i32(s, "vertpos")),
-    )
 }
 
 fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph {
@@ -467,7 +447,13 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
     let mut col_widths: Vec<Option<i32>> = vec![None; col_count];
     let mut spans: Vec<(usize, usize, i32)> = Vec::new();
 
+    let mut header_rows = Vec::new();
     for tr in tbl.children().filter(|n| is(n, NS_HP, "tr")) {
+        header_rows.push(
+            tr.children()
+                .filter(|n| is(n, NS_HP, "tc"))
+                .any(|tc| tc.attribute("header") == Some("1")),
+        );
         let mut cells = Vec::new();
         for tc in tr.children().filter(|n| is(n, NS_HP, "tc")) {
             let span = child(tc, NS_HP, "cellSpan");
@@ -527,6 +513,12 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
         col_widths: resolve_col_widths(col_widths, &spans, width),
         border_fill: attr_u32(tbl, "borderFillIDRef"),
         rows,
+        // 머리글 반복이 켜져 있으면 맨 위의 머리글 행들을 쪽마다 다시 그린다
+        repeat_rows: if tbl.attribute("repeatHeader") == Some("1") {
+            header_rows.iter().take_while(|h| **h).count()
+        } else {
+            0
+        },
     }
 }
 
@@ -770,4 +762,16 @@ fn export_preview_fixture() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let doc = read(&root.join("test_file/sample.hwpx")).unwrap();
     std::fs::write(root.join("src/dev/sample-hwpx.json"), serde_json::to_string(&doc).unwrap()).unwrap();
+}
+
+/// 임의의 HWPX를 JSON으로 내보낸다 (로컬 확인용, 결과는 커밋하지 않는 위치에 둔다).
+///   OMNIDOC_EXPORT_SRC=... OMNIDOC_EXPORT_DST=... cargo test export_json -- --ignored
+#[cfg(test)]
+#[test]
+#[ignore]
+fn export_json() {
+    let src = std::env::var("OMNIDOC_EXPORT_SRC").expect("OMNIDOC_EXPORT_SRC");
+    let dst = std::env::var("OMNIDOC_EXPORT_DST").expect("OMNIDOC_EXPORT_DST");
+    let doc = read(Path::new(&src)).unwrap();
+    std::fs::write(dst, serde_json::to_string(&doc).unwrap()).unwrap();
 }

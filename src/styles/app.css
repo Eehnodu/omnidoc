@@ -9,6 +9,7 @@
 .app__main {
   display: flex;
   min-height: 0;
+  overflow: hidden;
 }
 
 /* ───────── 버튼 ───────── */

@@ -11,6 +11,7 @@ import EmptyState from "./component/layout/EmptyState";
 import ViewerHost from "./component/viewer/ViewerHost";
 import "./styles/app.css";
 import "./styles/viewer.css";
+import "./styles/flow.css";
 
 function App() {
   const recent = useRecentDocuments();

@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import { BlockMeasure, paginate, rowReach } from "./paginate";
+
+const text = (height: number, pageBreak = false): BlockMeasure => ({ height, pageBreak });
+
+const table = (rowHeights: number[], opts: { top?: number; repeatRows?: number; spans?: number[][] } = {}): BlockMeasure => {
+  const spans = opts.spans ?? rowHeights.map(() => [1]);
+  const top = opts.top ?? 0;
+  return {
+    pageBreak: false,
+    height: top + rowHeights.reduce((a, b) => a + b, 0),
+    table: { top, rowHeights, reach: rowReach(spans), repeatRows: opts.repeatRows ?? 0, after: 0 },
+  };
+};
+
+describe("paginate", () => {
+  it("본문 높이를 넘으면 다음 쪽으로 넘긴다", () => {
+    expect(paginate([text(400), text(400), text(400)], 1000)).toEqual([
+      [{ paragraph: 0 }, { paragraph: 1 }],
+      [{ paragraph: 2 }],
+    ]);
+  });
+
+  it("명시적 쪽 나눔을 지킨다", () => {
+    expect(paginate([text(100), text(100, true)], 1000)).toEqual([[{ paragraph: 0 }], [{ paragraph: 1 }]]);
+  });
+
+  it("한 쪽보다 긴 문단은 넘치게 두고 빈 쪽을 만들지 않는다", () => {
+    expect(paginate([text(1500), text(100)], 1000)).toEqual([[{ paragraph: 0 }], [{ paragraph: 1 }]]);
+  });
+
+  it("넘치는 표를 행 경계에서 자르고 머리글을 반복한다", () => {
+    const pages = paginate([table([100, 400, 400, 400], { repeatRows: 1 })], 1000);
+    expect(pages).toEqual([
+      [{ paragraph: 0, rows: { start: 0, end: 3, header: false } }],
+      [{ paragraph: 0, rows: { start: 3, end: 4, header: true } }],
+    ]);
+  });
+
+  it("다음 문단은 표가 끝난 쪽에 이어서 놓는다", () => {
+    const pages = paginate([table([600, 600]), text(100)], 1000);
+    expect(pages).toEqual([
+      [{ paragraph: 0, rows: { start: 0, end: 1, header: false } }],
+      [{ paragraph: 0, rows: { start: 1, end: 2, header: false } }, { paragraph: 1 }],
+    ]);
+  });
+
+  it("병합 셀이 걸친 행 사이는 자르지 않는다", () => {
+    // 병합이 없으면 2행 앞에서 자르겠지만, 1~2행이 병합돼 있어 1행 앞에서 자른다
+    const pages = paginate([table([400, 400, 400, 100], { spans: [[1], [2], [], [1]] })], 1000);
+    expect(pages.map((p) => p[0].rows)).toEqual([
+      { start: 0, end: 1, header: false },
+      { start: 1, end: 4, header: false },
+    ]);
+  });
+
+  it("첫 행도 안 들어가면 표를 통째로 다음 쪽에서 시작한다", () => {
+    const pages = paginate([text(900), table([300, 300])], 1000);
+    expect(pages).toEqual([
+      [{ paragraph: 0 }],
+      [{ paragraph: 1, rows: { start: 0, end: 2, header: false } }],
+    ]);
+  });
+});
