@@ -1,12 +1,10 @@
 # dependencies
 node_modules/
-.venv/
-__pycache__/
 
 # build
 dist/
-build/
-out/
+dist-ssr/
+*.local
 
 # env
 .env
@@ -14,13 +12,17 @@ out/
 !.env.example
 
 # logs
+logs/
 *.log
 
 # OS / editor
 .DS_Store
 Thumbs.db
-.vscode/
+.vscode/*
+!.vscode/extensions.json
 .idea/
+*.suo
+*.sw?
 
 # local test documents
 samples/private/
