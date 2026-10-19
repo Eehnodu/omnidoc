@@ -2,6 +2,7 @@ import { createContext, CSSProperties, ReactNode, useContext, useLayoutEffect, u
 import { FlowDocument, Inline, Paragraph, Table } from "../../../types/flow";
 import { borderFillCss, charCss, paraCss, px } from "./style";
 import { FlowShapeInline, reservedHeight } from "./FlowShape";
+import { FlowEquation } from "./FlowEquation";
 import { layoutTabs } from "./tabs";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -81,6 +82,8 @@ function FlowInline({ inline }: { inline: Inline }) {
       return <FlowAutoNumber inline={inline} />;
     case "note":
       return <FlowNoteRef inline={inline} />;
+    case "equation":
+      return <FlowEquation eq={inline} />;
   }
 }
 

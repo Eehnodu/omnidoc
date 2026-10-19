@@ -96,7 +96,26 @@ export type Inline =
       prefix: string;
       suffix: string;
     }
-  | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[] };
+  | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[] }
+  | ({ type: "equation" } & Equation);
+
+/** 수식. script는 한컴 수식 스크립트 (src/lib/hwpEquation.ts가 MathML로 바꾼다). */
+export interface Equation {
+  style: number;
+  script: string;
+  /** 한글이 계산해 둔 상자 크기 */
+  width: number;
+  height: number;
+  /** 바탕선 위치 (상자 높이 대비 %, 위에서부터) */
+  baseline: number;
+  color: string;
+  /** 기본 글자 크기 (HWPUNIT) */
+  fontSize: number;
+  /** null이면 글자처럼 취급 (아직 글자처럼만 그린다) */
+  placement: Placement | null;
+  /** 바깥 여백: 왼쪽 · 오른쪽 */
+  margin: [number, number];
+}
 
 export interface Shape {
   kind: ShapeKind;

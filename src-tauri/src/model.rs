@@ -226,6 +226,28 @@ pub enum Inline {
     },
     /// 각주 · 미주. 본문에는 번호만 찍고, 내용은 구역 끝에 모아 그린다.
     Note { style: u32, endnote: bool, paragraphs: Vec<Paragraph> },
+    Equation(Equation),
+}
+
+/// 수식. 스크립트는 한컴 수식 문법 그대로 두고 프런트엔드에서 MathML로 바꿔 그린다.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Equation {
+    /// 수식이 놓인 글자 묶음의 글자 모양
+    pub style: u32,
+    pub script: String,
+    /// 한글이 계산해 둔 수식 상자 크기 (HWPUNIT)
+    pub width: i32,
+    pub height: i32,
+    /// 기준선 위치 (상자 높이 대비 %, 위에서부터)
+    pub baseline: i32,
+    pub color: String,
+    /// 기본 글자 크기 (HWPUNIT, 1000 = 10pt)
+    pub font_size: i32,
+    /// None이면 글자처럼 취급
+    pub placement: Option<Placement>,
+    /// 바깥 여백: 왼쪽 · 오른쪽 (HWPUNIT)
+    pub margin: [i32; 2],
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]

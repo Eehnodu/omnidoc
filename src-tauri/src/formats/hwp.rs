@@ -47,12 +47,14 @@ const TAG_SHAPE_RECT: u16 = 0x4F;
 const TAG_SHAPE_POLYGON: u16 = 0x52;
 const TAG_SHAPE_CURVE: u16 = 0x53;
 const TAG_SHAPE_PICTURE: u16 = 0x55;
+const TAG_EQEDIT: u16 = 0x58;
 
 const fn ctrl_id(s: &[u8; 4]) -> u32 {
     ((s[0] as u32) << 24) | ((s[1] as u32) << 16) | ((s[2] as u32) << 8) | s[3] as u32
 }
 const CTRL_TABLE: u32 = ctrl_id(b"tbl ");
 const CTRL_GSO: u32 = ctrl_id(b"gso ");
+const CTRL_EQUATION: u32 = ctrl_id(b"eqed");
 const CTRL_SECTION: u32 = ctrl_id(b"secd");
 const CTRL_COLUMNS: u32 = ctrl_id(b"cold");
 const CTRL_HEADER_TEXT: u32 = ctrl_id(b"head");
@@ -835,8 +837,8 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                     if let Some(&c) = ctrls.get(next_ctrl) {
                         let d = recs[c].data;
                         match u32_at(d, 0) {
-                            CTRL_TABLE | CTRL_GSO => {
-                                if let Some(obj) = parse_object(recs, c, header) {
+                            CTRL_TABLE | CTRL_GSO | CTRL_EQUATION => {
+                                if let Some(obj) = parse_object(recs, c, run_style, header) {
                                     flush(&mut run, run_style, &mut inlines, &link);
                                     inlines.push(obj);
                                 }
@@ -935,8 +937,8 @@ fn hyperlink_url(command: &str) -> Option<String> {
     (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")).then_some(url)
 }
 
-/// 그리기 개체 · 표 컨트롤
-fn parse_object(recs: &[Record], c: usize, header: &FileHeader) -> Option<Inline> {
+/// 그리기 개체 · 표 · 수식 컨트롤
+fn parse_object(recs: &[Record], c: usize, style: u32, header: &FileHeader) -> Option<Inline> {
     let d = recs[c].data;
     // 개체 공통 속성: id · 속성 · 세로 · 가로 오프셋 뒤에 너비 · 높이
     let width = i32_at(d, 16);
@@ -953,6 +955,25 @@ fn parse_object(recs: &[Record], c: usize, header: &FileHeader) -> Option<Inline
             shape.y = 0;
             shape.placement = parse_placement(d);
             Some(Inline::Shape(shape))
+        }
+        CTRL_EQUATION => {
+            // 수식 정보: 속성(u32) · 스크립트 · 글자 크기(HWPUNIT) · 글자 색 · 기준선(i16) · 버전 · 글꼴 이름
+            let e = recs[children(recs, c).into_iter().find(|&j| recs[j].tag == TAG_EQEDIT)?].data;
+            let (script, p) = string_at(e, 4);
+            let font_size = i32_at(e, p);
+            let baseline = i16_at(e, p + 8) as i32;
+            Some(Inline::Equation(Equation {
+                style,
+                script,
+                width,
+                height,
+                baseline: if baseline > 0 { baseline } else { 85 },
+                color: color(u32_at(e, p + 4)).unwrap_or_else(|| "#000000".into()),
+                font_size: if font_size > 0 { font_size } else { 1000 },
+                placement: parse_placement(d),
+                // 개체 공통 속성의 바깥 여백(HWPUNIT16): 왼쪽 · 오른쪽 · 위 · 아래
+                margin: [i16_at(d, 28) as i32, i16_at(d, 30) as i32],
+            }))
         }
         _ => None,
     }
@@ -1337,6 +1358,40 @@ mod tests {
     fn rejects_truncated_record() {
         let data = (0x42u32 | (10 << 20)).to_le_bytes();
         assert!(records(&data).is_err());
+    }
+
+    #[test]
+    fn reads_equation_control() {
+        // 개체 공통 속성: 글자처럼 취급 · 너비 1953 · 높이 1035 · 바깥 여백 왼쪽 56 · 오른쪽 56
+        let mut ctrl = Vec::new();
+        ctrl.extend(CTRL_EQUATION.to_le_bytes());
+        ctrl.extend(1u32.to_le_bytes());
+        ctrl.extend([0u8; 8]);
+        ctrl.extend(1953i32.to_le_bytes());
+        ctrl.extend(1035i32.to_le_bytes());
+        ctrl.extend(0i32.to_le_bytes());
+        for m in [56i16, 56, 0, 0] {
+            ctrl.extend(m.to_le_bytes());
+        }
+        let script = "{1} over {2}";
+        let mut eq = Vec::new();
+        eq.extend(0u32.to_le_bytes());
+        eq.extend((script.encode_utf16().count() as u16).to_le_bytes());
+        script.encode_utf16().for_each(|u| eq.extend(u.to_le_bytes()));
+        eq.extend(900i32.to_le_bytes());
+        eq.extend(0x0000FFu32.to_le_bytes());
+        eq.extend(86i16.to_le_bytes());
+        let recs = [
+            Record { tag: TAG_CTRL_HEADER, level: 1, data: &ctrl },
+            Record { tag: TAG_EQEDIT, level: 2, data: &eq },
+        ];
+        let header = FileHeader { version: 0x05000000, compressed: false, password: false, distribution: false };
+        let Some(Inline::Equation(e)) = parse_object(&recs, 0, 3, &header) else { panic!("수식이 아닙니다") };
+        assert_eq!(e.script, script);
+        assert_eq!((e.width, e.height, e.baseline, e.font_size, e.style), (1953, 1035, 86, 900, 3));
+        assert_eq!(e.color, "#FF0000");
+        assert_eq!(e.margin, [56, 56]);
+        assert!(e.placement.is_none());
     }
 
     #[test]

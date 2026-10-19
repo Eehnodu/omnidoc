@@ -161,6 +161,54 @@
   text-indent: 0;
 }
 
+/* 수식: 상자 크기는 한글이 계산한 값, 안의 MathML은 FlowEquation이 상자에 맞춘다.
+   상자 안에 흐름 글이 없어 상자 아래쪽이 바탕선이 된다. */
+.flow-eq {
+  position: relative;
+  display: inline-block;
+  text-indent: 0;
+  line-height: normal;
+}
+
+.flow-eq__math {
+  position: absolute;
+  top: 0;
+  left: 0;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.flow-eq__base {
+  display: inline-block;
+  width: 0;
+  height: 0;
+}
+
+.flow-eq math {
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", math;
+  font-style: normal;
+  font-weight: normal;
+}
+
+.flow-eq mtext {
+  font-family: "Batang", "바탕", "Malgun Gothic", serif;
+}
+
+.flow-eq .eq-overline {
+  border-top: 0.06em solid currentColor;
+  padding-top: 0.08em;
+}
+
+.flow-eq .eq-underline {
+  border-bottom: 0.06em solid currentColor;
+  padding-bottom: 0.08em;
+}
+
+.flow-eq .eq-box {
+  border: 0.06em solid currentColor;
+  padding: 0.05em 0.15em;
+}
+
 /* 옛한글 조합이 되는 글꼴 (맑은 고딕은 첫가끝 조합을 지원한다) */
 .flow-old-hangul {
   font-family: "Malgun Gothic", "맑은 고딕", "Noto Sans KR", sans-serif;

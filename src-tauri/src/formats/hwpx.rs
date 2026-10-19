@@ -284,9 +284,10 @@ fn parse_char_pr(cp: Node, fonts: &HashMap<String, Vec<Font>>) -> CharStyle {
     let underline = child(cp, NS_HH, "underline")
         .and_then(|u| u.attribute("type"))
         .is_some_and(|t| t != "NONE");
+    // 한글은 취소선이 없는 글자에도 shape="3D"를 넣어 둔다 (HWP의 선 모양 15 = 없음과 같은 값)
     let strike = child(cp, NS_HH, "strikeout")
         .and_then(|s| s.attribute("shape"))
-        .is_some_and(|s| s != "NONE");
+        .is_some_and(|s| s != "NONE" && s != "3D");
 
     CharStyle {
         size: attr_i32(cp, "height").unwrap_or(1000) as f32 / 100.0,
@@ -589,6 +590,7 @@ fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph
             match item.tag_name().name() {
                 "t" => parse_text(item, char_style, &mut st),
                 "tbl" => st.inlines.push(Inline::Table(parse_table(item, para_styles))),
+                "equation" => st.inlines.push(Inline::Equation(parse_equation(item, char_style))),
                 // 단 정의 · 머리말 등은 구역에서 읽고, 여기서는 글자 흐름에 끼는 컨트롤만 다룬다
                 "ctrl" => {
                     for c in item.children().filter(|n| n.is_element()) {
@@ -865,6 +867,24 @@ fn parse_shape(n: Node, top_level: bool, para_styles: &BTreeMap<u32, ParaStyle>)
         y = 0;
     }
     Some(Shape { kind, width, height, x, y, placement, line, fill, shadow, text, rotation })
+}
+
+/// 수식: 스크립트(hp:script)와 한글이 계산해 둔 상자 크기 · 기준선
+fn parse_equation(n: Node, style: u32) -> Equation {
+    let (width, height) = size_of(n, "sz");
+    let margin = child(n, NS_HP, "outMargin");
+    let m = |k: &str| margin.and_then(|m| attr_i32(m, k)).unwrap_or(0);
+    Equation {
+        style,
+        script: child(n, NS_HP, "script").map(|s| s.descendants().filter_map(|t| t.is_text().then(|| t.text().unwrap_or(""))).collect()).unwrap_or_default(),
+        width,
+        height,
+        baseline: attr_i32(n, "baseLine").unwrap_or(85),
+        color: color(n.attribute("textColor")).unwrap_or_else(|| "#000000".into()),
+        font_size: attr_i32(n, "baseUnit").unwrap_or(1000),
+        placement: parse_placement(n),
+        margin: [m("left"), m("right")],
+    }
 }
 
 /// 채우기: 단색(winBrush) · 그러데이션(gradation) · 그림(imgBrush)
@@ -1188,6 +1208,20 @@ mod tests {
         // 2열은 병합 셀로만 알 수 있다
         let cols = resolve_col_widths(vec![Some(100), None, Some(50)], &[(0, 2, 300)], 450);
         assert_eq!(cols, vec![100, 200, 50]);
+    }
+
+    #[test]
+    fn reads_equation() {
+        let xml = r##"<hp:p xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" paraPrIDRef="0"><hp:run charPrIDRef="7"><hp:t>① </hp:t><hp:equation baseLine="86" textColor="#0000FF" baseUnit="900"><hp:sz width="1953" height="1035"/><hp:pos treatAsChar="1"/><hp:outMargin left="56" right="56" top="0" bottom="0"/><hp:script>{1} over {2} &lt; x</hp:script></hp:equation><hp:t>의 값은?</hp:t></hp:run></hp:p>"##;
+        let doc = Document::parse(xml).unwrap();
+        let p = parse_paragraph(doc.root_element(), &BTreeMap::new());
+        assert_eq!(p.inlines.len(), 3);
+        let Inline::Equation(e) = &p.inlines[1] else { panic!("수식이 아닙니다") };
+        assert_eq!(e.script, "{1} over {2} < x");
+        assert_eq!((e.width, e.height, e.baseline, e.font_size, e.style), (1953, 1035, 86, 900, 7));
+        assert_eq!(e.color, "#0000FF");
+        assert_eq!(e.margin, [56, 56]);
+        assert!(e.placement.is_none());
     }
 
     #[test]
