@@ -76,13 +76,13 @@ mod tests {
 
     #[test]
     fn reads_sample_files() {
-        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples");
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file");
 
-        let csv = read(&samples.join("매출-euckr.csv")).unwrap();
+        let csv = read(&samples.join("sample.csv")).unwrap();
         assert_eq!(csv.encoding, "EUC-KR");
         assert!(csv.text.starts_with("월,지역,제품"));
 
-        let md = read(&samples.join("회의록.md")).unwrap();
+        let md = read(&samples.join("sample.md")).unwrap();
         assert_eq!(md.encoding, "UTF-8");
         assert!(md.text.starts_with("# 주간 회의록"));
     }

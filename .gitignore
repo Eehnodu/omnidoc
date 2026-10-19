@@ -20,9 +20,10 @@ logs/
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
+!.vscode/settings.json
 .idea/
 *.suo
 *.sw?
 
 # local test documents
-samples/private/
+test_file/private/
