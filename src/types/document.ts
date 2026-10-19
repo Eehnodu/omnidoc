@@ -1,4 +1,4 @@
-// src-tauri/src/document.rs 의 직렬화 형태와 맞춘다.
+// src-tauri/src/document.rs · text.rs 의 직렬화 형태와 맞춘다.
 
 export type DocumentKind = "text" | "sheet" | "slide" | "pdf";
 
@@ -22,6 +22,11 @@ export interface DocumentInfo {
   format: Format;
   kind: DocumentKind;
   size: number;
+}
+
+export interface TextContent {
+  text: string;
+  encoding: string;
 }
 
 export const SUPPORTED_EXTENSIONS: string[] = [

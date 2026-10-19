@@ -1,33 +1,42 @@
-import { DocumentInfo, DocumentKind } from "../../types/document";
-
-const KIND_LABEL: Record<DocumentKind, string> = {
-  text: "문서",
-  sheet: "표",
-  slide: "발표",
-  pdf: "PDF",
-};
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
+import { Construction } from "lucide-react";
+import FormatTile from "../common/FormatTile";
+import { FORMAT_META, formatSize } from "../../lib/format";
+import { DocumentInfo } from "../../types/document";
+import CsvViewer from "./CsvViewer";
+import MarkdownViewer from "./MarkdownViewer";
+import TextViewer from "./TextViewer";
 
 interface Props {
   doc: DocumentInfo;
+  onStatus: (details: string[]) => void;
 }
 
-/** 문서 종류에 맞는 뷰어를 고른다. 종류별 뷰어가 생기면 여기서 분기한다. */
-export default function ViewerHost({ doc }: Props) {
+/** 포맷에 맞는 뷰어를 고른다. */
+export default function ViewerHost({ doc, onStatus }: Props) {
+  switch (doc.format) {
+    case "txt":
+      return <TextViewer key={doc.path} doc={doc} onStatus={onStatus} />;
+    case "md":
+      return <MarkdownViewer key={doc.path} doc={doc} onStatus={onStatus} />;
+    case "csv":
+      return <CsvViewer key={doc.path} doc={doc} onStatus={onStatus} />;
+    default:
+      return <ComingSoon doc={doc} />;
+  }
+}
+
+function ComingSoon({ doc }: { doc: DocumentInfo }) {
   return (
-    <section className="viewer-placeholder">
-      <span className="badge">
-        {KIND_LABEL[doc.kind]} · {doc.format.toUpperCase()}
-      </span>
+    <div className="coming-soon">
+      <FormatTile format={doc.format} size="lg" />
       <h2>{doc.name}</h2>
-      <p className="muted">{formatSize(doc.size)}</p>
-      <p className="muted path">{doc.path}</p>
-      <p>이 포맷의 뷰어는 아직 준비 중입니다.</p>
-    </section>
+      <p className="coming-soon__meta">
+        {FORMAT_META[doc.format].label} · {formatSize(doc.size)}
+      </p>
+      <p className="coming-soon__note">
+        <Construction size={16} />
+        {FORMAT_META[doc.format].label} 뷰어는 아직 준비 중입니다.
+      </p>
+    </div>
   );
 }

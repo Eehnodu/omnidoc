@@ -1,0 +1,124 @@
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+
+:root {
+  color-scheme: light;
+
+  /* surfaces */
+  --bg-app: #eef0f4;
+  --bg-chrome: #f8f9fb;
+  --bg-surface: #ffffff;
+  --bg-sunken: #e6e9ef;
+  --bg-hover: rgba(30, 41, 59, 0.06);
+  --bg-active: rgba(76, 110, 245, 0.1);
+
+  /* lines */
+  --border: #dde1e8;
+  --border-strong: #c8cdd7;
+
+  /* text */
+  --text: #1b2130;
+  --text-secondary: #5b6474;
+  --text-tertiary: #8a93a3;
+
+  /* brand */
+  --accent: #4c6ef5;
+  --accent-hover: #3b5bdb;
+  --accent-soft: rgba(76, 110, 245, 0.12);
+  --on-accent: #ffffff;
+
+  /* status */
+  --danger: #d6336c;
+  --danger-soft: rgba(214, 51, 108, 0.1);
+
+  --shadow-paper: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.08);
+  --shadow-pop: 0 10px 30px rgba(15, 23, 42, 0.16);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  --font-sans: "Pretendard Variable", Pretendard, "Malgun Gothic", system-ui, sans-serif;
+  --font-mono: "D2Coding", "Cascadia Mono", Consolas, "Malgun Gothic", monospace;
+
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg-app);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "tnum" 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --bg-app: #14161b;
+    --bg-chrome: #1b1e24;
+    --bg-surface: #22262e;
+    --bg-sunken: #101216;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(116, 143, 252, 0.16);
+
+    --border: #2e333d;
+    --border-strong: #3c4250;
+
+    --text: #e8eaef;
+    --text-secondary: #a3aab8;
+    --text-tertiary: #727a8a;
+
+    --accent: #748ffc;
+    --accent-hover: #91a7ff;
+    --accent-soft: rgba(116, 143, 252, 0.16);
+    --on-accent: #0f1320;
+
+    --danger: #f06595;
+    --danger-soft: rgba(240, 101, 149, 0.14);
+
+    --shadow-paper: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+    --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.5);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg-app);
+  overflow: hidden;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* 스크롤바를 얇게 */
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-tertiary);
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}

@@ -14,7 +14,11 @@
       {
         "title": "omnidoc",
         "width": 1200,
-        "height": 800
+        "height": 800,
+        "decorations": false,
+        "minWidth": 720,
+        "minHeight": 480,
+        "center": true
       }
     ],
     "security": {

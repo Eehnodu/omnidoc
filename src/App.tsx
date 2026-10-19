@@ -1,28 +1,56 @@
 import { useCallback, useEffect, useState } from "react";
+import { FileDown, X } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { inspectDocument, pickDocumentPath } from "./api/document";
+import { useRecentDocuments } from "./hooks/useRecentDocuments";
 import { DocumentInfo } from "./types/document";
+import Toolbar from "./component/layout/Toolbar";
+import Sidebar from "./component/layout/Sidebar";
+import StatusBar from "./component/layout/StatusBar";
+import EmptyState from "./component/layout/EmptyState";
 import ViewerHost from "./component/viewer/ViewerHost";
-import "./App.css";
+import "./styles/app.css";
+import "./styles/viewer.css";
 
 function App() {
+  const recent = useRecentDocuments();
   const [doc, setDoc] = useState<DocumentInfo | null>(null);
+  const [details, setDetails] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
 
-  const openPath = useCallback(async (path: string) => {
-    try {
-      setDoc(await inspectDocument(path));
-      setError(null);
-    } catch (e) {
-      setError(String(e));
-    }
-  }, []);
+  const { add: addRecent } = recent;
+  const openPath = useCallback(
+    async (path: string) => {
+      try {
+        const info = await inspectDocument(path);
+        setDoc(info);
+        setDetails([]);
+        setError(null);
+        addRecent(info);
+      } catch (e) {
+        setError(String(e));
+      }
+    },
+    [addRecent],
+  );
 
-  const openFromDialog = async () => {
+  const openFromDialog = useCallback(async () => {
     const path = await pickDocumentPath();
     if (path) await openPath(path);
-  };
+  }, [openPath]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        openFromDialog();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [openFromDialog]);
 
   useEffect(() => {
     const unlisten = getCurrentWebview().onDragDropEvent((event) => {
@@ -41,25 +69,52 @@ function App() {
   }, [openPath]);
 
   return (
-    <div className={`app${dragging ? " dragging" : ""}`}>
-      <header className="toolbar">
-        <strong className="brand">omnidoc</strong>
-        <button onClick={openFromDialog}>열기</button>
-        {doc && <span className="muted">{doc.name}</span>}
-      </header>
+    <div className="app">
+      <Toolbar
+        doc={doc}
+        sidebarOpen={sidebarOpen}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onOpen={openFromDialog}
+      />
 
-      {error && <div className="error">{error}</div>}
+      <div className="app__main">
+        <Sidebar
+          open={sidebarOpen}
+          items={recent.items}
+          activePath={doc?.path ?? null}
+          onSelect={openPath}
+          onRemove={recent.remove}
+          onClear={recent.clear}
+        />
 
-      <main className="workspace">
-        {doc ? (
-          <ViewerHost doc={doc} />
-        ) : (
-          <div className="empty">
-            <p>문서를 여기로 끌어다 놓거나 [열기]를 누르세요.</p>
-            <p className="muted">HWP · HWPX · DOCX · DOC · XLSX · XLS · PPTX · PPT · PDF · CSV · TXT · MD</p>
-          </div>
-        )}
-      </main>
+        <main className="workspace">
+          {error && (
+            <div className="banner banner--error" role="alert">
+              <span>{error}</span>
+              <button className="icon-button icon-button--ghost" onClick={() => setError(null)}>
+                <X size={16} />
+              </button>
+            </div>
+          )}
+
+          {doc ? (
+            <ViewerHost doc={doc} onStatus={setDetails} />
+          ) : (
+            <EmptyState onOpen={openFromDialog} />
+          )}
+
+          {dragging && (
+            <div className="drop-overlay">
+              <div className="drop-overlay__card">
+                <FileDown size={32} strokeWidth={1.75} />
+                <span>놓으면 문서가 열립니다</span>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+
+      <StatusBar doc={doc} details={details} />
     </div>
   );
 }

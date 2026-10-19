@@ -1,0 +1,136 @@
+// 브라우저 미리보기 전용. Tauri 명령을 샘플 문서로 흉내 낸다. (개발 빌드에서만 로드)
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { DocumentInfo, Format } from "../types/document";
+import { FORMAT_META } from "../lib/format";
+
+const SAMPLE_DIR = "C:\\Users\\me\\Documents\\샘플";
+
+const SAMPLES: Record<string, { format: Format; text?: string; size?: number }> = {
+  "회의록.md": {
+    format: "md",
+    text: `# 주간 회의록
+
+**일시** 2026-10-19 (월) 10:00 · **참석** 김하늘, 이도윤, 박서연
+
+## 안건
+
+1. omnidoc 1단계 범위 확정
+2. HWP 파서 일정
+3. 디자인 리뷰
+
+## 결정 사항
+
+| 항목 | 담당 | 기한 |
+|---|---|---|
+| TXT · MD · CSV 뷰어 | 이도윤 | 10/24 |
+| HWPX 열람 | 김하늘 | 11/07 |
+| 앱 아이콘 | 박서연 | 10/21 |
+
+> 한글 문서는 받은 그대로 고쳐서 다시 보내야 하는 경우가 많으니, 저장까지 지원한다.
+
+### 할 일
+
+- [x] 레포 생성
+- [x] 뼈대 잡기
+- [ ] 뷰어 구현
+
+\`\`\`rust
+fn main() {
+    println!("안녕, omnidoc");
+}
+\`\`\`
+
+자세한 내용은 [Tauri 문서](https://tauri.app)를 참고.
+`,
+  },
+  "메모.txt": {
+    format: "txt",
+    text: Array.from(
+      { length: 40 },
+      (_, i) =>
+        [
+          "오늘 할 일: 견적서 확인, 거래처 회신, 월말 정산 자료 정리",
+          "",
+          "긴 줄 예시 — 텍스트 뷰어는 줄 바꿈을 켜고 끌 수 있고, 줄 번호를 숨길 수도 있습니다. 이 줄은 창 너비보다 길어서 줄 바꿈 옵션을 확인하기 좋습니다.",
+          "    들여쓰기된 줄",
+        ][i % 4],
+    ).join("\n"),
+  },
+  "매출.csv": {
+    format: "csv",
+    text: [
+      "월,지역,제품,수량,단가,매출,비고",
+      ...Array.from({ length: 60 }, (_, i) => {
+        const month = `2026-${String((i % 12) + 1).padStart(2, "0")}`;
+        const region = ["서울", "부산", "대구", "광주", "대전"][i % 5];
+        const product = ["노트북", "모니터", "키보드", "마우스"][i % 4];
+        const qty = 10 + ((i * 37) % 90);
+        const price = [1290000, 349000, 89000, 39000][i % 4];
+        const note = i % 7 === 0 ? "\"프로모션, 1+1\"" : "";
+        return `${month},${region},${product},${qty},${price},"${(qty * price).toLocaleString("en-US")}",${note}`;
+      }),
+    ].join("\n"),
+  },
+  "사업계획서.hwp": { format: "hwp", size: 482_304 },
+  "분기보고.pptx": { format: "pptx", size: 3_211_776 },
+};
+
+const KIND: Record<Format, DocumentInfo["kind"]> = {
+  hwp: "text",
+  hwpx: "text",
+  docx: "text",
+  doc: "text",
+  txt: "text",
+  md: "text",
+  xlsx: "sheet",
+  xls: "sheet",
+  csv: "sheet",
+  pptx: "slide",
+  ppt: "slide",
+  pdf: "pdf",
+};
+
+const names = Object.keys(SAMPLES);
+let pickIndex = 0;
+
+function info(path: string): DocumentInfo {
+  const name = path.split("\\").pop() ?? path;
+  const sample = SAMPLES[name];
+  if (!sample) throw `파일을 열 수 없습니다: ${path}`;
+  return {
+    path,
+    name,
+    format: sample.format,
+    kind: KIND[sample.format],
+    size: sample.size ?? new TextEncoder().encode(sample.text ?? "").length,
+  };
+}
+
+export function installMockTauri() {
+  mockWindows("main");
+  mockIPC(
+    (cmd, payload) => {
+      const args = payload as Record<string, unknown> | undefined;
+      switch (cmd) {
+        case "inspect_document":
+          return info(String(args?.path));
+        case "read_text_document": {
+          const name = String(args?.path).split("\\").pop() ?? "";
+          return { text: SAMPLES[name]?.text ?? "", encoding: "UTF-8" };
+        }
+        case "plugin:dialog|open":
+          // 열 때마다 샘플을 하나씩 돌아가며 고른다.
+          return `${SAMPLE_DIR}\\${names[pickIndex++ % names.length]}`;
+        case "plugin:opener|open_url":
+          window.open(String(args?.url), "_blank");
+          return null;
+        default:
+          return null;
+      }
+    },
+    { shouldMockEvents: true },
+  );
+  console.info(
+    `[mock] Tauri 백엔드 흉내 중. 샘플: ${names.map((n) => FORMAT_META[SAMPLES[n].format].label).join(", ")}`,
+  );
+}

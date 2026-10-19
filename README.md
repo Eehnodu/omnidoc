@@ -52,6 +52,9 @@ npm run tauri dev
 cd src-tauri && cargo test
 ```
 
+`npm run dev`로 일반 브라우저에서 열면 Tauri 백엔드 대신 샘플 응답(`src/dev/mockTauri.ts`)으로 화면을 확인할 수 있다. 실제 파일 테스트용 샘플은 `samples/`에 있다.
+
 ## 상태
 
-뼈대 단계: 파일 열기 · 드래그 앤 드롭 · 포맷 판별까지. 뷰어는 아직 없음.
+- 뷰어: TXT · MD · CSV (인코딩 자동 감지: UTF-8 · EUC-KR · UTF-16)
+- 나머지 포맷은 열기 · 포맷 판별까지
