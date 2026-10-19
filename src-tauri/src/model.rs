@@ -28,6 +28,16 @@ pub struct Section {
     pub footers: Vec<HeaderFooter>,
     /// 쪽 번호 표시 위치 · 모양 (없으면 쪽 번호를 찍지 않는다)
     pub page_number: Option<PageNumber>,
+    /// 다단 (한 단이면 None)
+    pub columns: Option<Columns>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Columns {
+    pub count: u32,
+    /// 단 사이 간격 (HWPUNIT)
+    pub gap: i32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -177,11 +187,14 @@ pub struct Paragraph {
     /// 이 문단이 놓인 쪽에서 머리말 · 꼬리말 · 쪽 번호 감추기
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hide: Option<PageHide>,
+    /// 문단 번호 · 개요 번호 (예: "1.", "가)"). 앞 문단들을 세어 정한 글자다.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker: Option<String>,
 }
 
 impl Paragraph {
     pub fn new(style: u32, char_style: u32, page_break: bool, inlines: Vec<Inline>) -> Self {
-        Self { style, char_style, page_break, inlines, page_number_reset: None, hide: None }
+        Self { style, char_style, page_break, inlines, page_number_reset: None, hide: None, marker: None }
     }
 }
 

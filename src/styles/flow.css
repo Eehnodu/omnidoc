@@ -168,6 +168,18 @@
 }
 
 /* 한컴 글꼴이 없어 대체 글꼴이 조금 더 넓으면 줄 끝이 몇 px 넘친다. 잘라 내지 않고 보이게 둔다. */
+.flow-columns {
+  display: flex;
+}
+
+.flow-column {
+  flex: none;
+}
+
+.flow-column > .flow-p:first-child {
+  margin-top: 0 !important;
+}
+
 .flow-caption {
   padding: 4px 0;
 }

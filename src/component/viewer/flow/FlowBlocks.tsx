@@ -29,10 +29,10 @@ export function FlowParagraph({ paragraph }: { paragraph: Paragraph }) {
   return (
     // 빈 문단도 글자 크기만큼 높이를 차지하도록 첫 글자 모양을 문단에도 준다
     <div className="flow-p" style={{ ...baseChar, ...paraCss(para), minHeight: reserved || undefined }}>
-      {para?.bullet && (
-        // 내어쓰기 폭만큼 글머리표 자리를 잡아 둘째 줄과 본문 시작이 맞게 한다
-        <span className="flow-bullet" style={{ width: para.indent < 0 ? px(-para.indent) : undefined }}>
-          {para.bullet}
+      {(paragraph.marker ?? para?.bullet) && (
+        // 내어쓰기 폭만큼 글머리표 · 번호 자리를 잡아 둘째 줄과 본문 시작이 맞게 한다
+        <span className="flow-bullet" style={{ minWidth: para && para.indent < 0 ? px(-para.indent) : undefined }}>
+          {paragraph.marker ?? para?.bullet}
         </span>
       )}
       {paragraph.inlines.length === 0 ? "​" : paragraph.inlines.map((inline, i) => <FlowInline key={i} inline={inline} />)}

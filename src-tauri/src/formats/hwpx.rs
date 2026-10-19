@@ -349,7 +349,7 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         first.page_break = false;
     }
 
-    Section { page, paragraphs, headers: Vec::new(), footers: Vec::new(), page_number: None }
+    Section { page, paragraphs, headers: Vec::new(), footers: Vec::new(), page_number: None, columns: None }
 }
 
 fn parse_page(pp: Node) -> Page {

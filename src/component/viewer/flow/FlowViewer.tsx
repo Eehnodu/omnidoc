@@ -25,7 +25,8 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
   const state = useLoaded(load, doc.path);
   const [zoom, setZoom] = useState<Zoom>("100");
   // 섹션마다 쪽 배치. 숨겨 둔 영역에 한 번 그려서 높이를 잰 뒤 정한다.
-  const [plans, setPlans] = useState<PagePlan[][] | null>(null);
+  // plans[구역][쪽][단] — 단이 하나면 쪽마다 배치 하나
+  const [plans, setPlans] = useState<PagePlan[][][] | null>(null);
 
   useEffect(() => setPlans(null), [state]);
 
@@ -88,7 +89,7 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
 const PAGE_GAP = 24;
 
 /** 배율을 적용한 뒤의 전체 쪽 묶음 크기 */
-function zoomBox(doc: FlowDocument, plans: PagePlan[][], scale: number): CSSProperties {
+function zoomBox(doc: FlowDocument, plans: PagePlan[][][], scale: number): CSSProperties {
   let width = 0;
   let height = 0;
   let count = 0;
@@ -106,21 +107,22 @@ function zoomBox(doc: FlowDocument, plans: PagePlan[][], scale: number): CSSProp
 interface PageInfo {
   section: number;
   index: number;
-  plan: PagePlan;
+  /** 단마다 배치 (단이 하나면 길이 1) */
+  columns: PagePlan[];
   /** 쪽에 찍을 번호 (새 번호로 시작하면 다시 센다) */
   number: number;
   hide: { header: boolean; footer: boolean; pageNumber: boolean };
 }
 
 /** 쪽마다 번호 · 감추기를 정한다. 문단의 새 번호 · 감추기 표시는 그 문단이 놓인 쪽에 적용된다. */
-function pageInfos(doc: FlowDocument, plans: PagePlan[][]): PageInfo[] {
+function pageInfos(doc: FlowDocument, plans: PagePlan[][][]): PageInfo[] {
   const out: PageInfo[] = [];
   let number = 0;
   doc.sections.forEach((section, s) => {
-    plans[s].forEach((plan, index) => {
+    plans[s].forEach((columns, index) => {
       number += 1;
       const hide = { header: false, footer: false, pageNumber: false };
-      for (const slice of plan) {
+      for (const slice of columns.flat()) {
         if (slice.rows && slice.rows.start > 0) continue;
         const p = section.paragraphs[slice.paragraph];
         if (p.pageNumberReset != null) number = p.pageNumberReset;
@@ -130,7 +132,7 @@ function pageInfos(doc: FlowDocument, plans: PagePlan[][]): PageInfo[] {
           hide.pageNumber ||= p.hide.pageNumber;
         }
       }
-      out.push({ section: s, index, plan, number, hide });
+      out.push({ section: s, index, columns, number, hide });
     });
   });
   return out;
@@ -138,17 +140,22 @@ function pageInfos(doc: FlowDocument, plans: PagePlan[][]): PageInfo[] {
 
 function bodyBox(section: Section) {
   const { width, height, margin } = section.page;
+  const bodyWidth = px(width - margin.left - margin.right);
+  const columns = section.columns;
   return {
-    width: px(width - margin.left - margin.right),
+    width: bodyWidth,
     // 한글은 머리말 · 꼬리말 영역이 위 · 아래 여백 안쪽에 따로 있다
     height: px(height - margin.top - margin.header - margin.bottom - margin.footer),
+    /** 단 하나의 너비 (다단이 아니면 본문 너비) */
+    columnWidth: columns ? (bodyWidth - px(columns.gap) * (columns.count - 1)) / columns.count : bodyWidth,
+    columnCount: columns?.count ?? 1,
   };
 }
 
 /** 짝수 · 홀수 쪽용이 있으면 그것을, 없으면 양쪽용 */
-function pickFor(list: HeaderFooter[], number: number): HeaderFooter | undefined {
+function pickFor(list: HeaderFooter[] | undefined, number: number): HeaderFooter | undefined {
   const parity = number % 2 === 0 ? "even" : "odd";
-  return list.find((h) => h.apply === parity) ?? list.find((h) => h.apply === "both");
+  return list?.find((h) => h.apply === parity) ?? list?.find((h) => h.apply === "both");
 }
 
 function FlowPage({ section, info }: { section: Section; info: PageInfo }) {
@@ -178,10 +185,21 @@ function FlowPage({ section, info }: { section: Section; info: PageInfo }) {
           padding: `${px(margin.top + margin.header)}px ${px(margin.right)}px ${px(margin.bottom + margin.footer)}px ${px(margin.left)}px`,
         }}
       >
-        {info.plan.map((slice, i) => (
-          <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
-        ))}
-        <FlowPageShapes page={section.page} shapes={pageShapes(section, info.plan)} />
+        {section.columns ? (
+          // 다단: 단마다 따로 잰 배치를 나란히 놓는다
+          <div className="flow-columns" style={{ columnGap: px(section.columns.gap), height: bodyBox(section).height }}>
+            {info.columns.map((plan, c) => (
+              <div key={c} className="flow-column" style={{ width: bodyBox(section).columnWidth }}>
+                {plan.map((slice, i) => (
+                  <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
+                ))}
+              </div>
+            ))}
+          </div>
+        ) : (
+          info.columns[0].map((slice, i) => <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />)
+        )}
+        <FlowPageShapes page={section.page} shapes={pageShapes(section, info.columns.flat())} />
         {header && (
           <div className="flow-page__header" style={headerBox}>
             {header.paragraphs.map((p, i) => (
@@ -225,6 +243,28 @@ function FlowPageNumber({ spec, number, box }: { spec: PageNumberSpec; number: n
   );
 }
 
+/** 단 배치들을 쪽으로 묶는다. 쪽 나누기가 있는 문단으로 시작하는 단은 남은 단을 비우고 새 쪽에서 시작한다. */
+function groupColumns(columns: PagePlan[], count: number, section: Section): PagePlan[][] {
+  if (count <= 1) return columns.map((c) => [c]);
+  const pages: PagePlan[][] = [];
+  let page: PagePlan[] = [];
+  for (const column of columns) {
+    const first = column[0];
+    const breaksPage = first && (!first.rows || first.rows.start === 0) && section.paragraphs[first.paragraph].pageBreak;
+    if (breaksPage && page.length) {
+      pages.push(page);
+      page = [];
+    }
+    page.push(column);
+    if (page.length === count) {
+      pages.push(page);
+      page = [];
+    }
+  }
+  if (page.length) pages.push(page);
+  return pages.length ? pages : [[[]]];
+}
+
 /** 이 쪽에 놓인 문단들이 가진 쪽 기준 도형. 표를 잘라 넘긴 조각에서는 다시 그리지 않는다. */
 function pageShapes(section: Section, plan: PagePlan): Shape[] {
   return plan
@@ -259,7 +299,7 @@ function sliceParagraph(p: Paragraph, slice: PageSlice): Paragraph {
 // ───────── 높이 재기 ─────────
 
 /** 화면 밖에 문서를 한 번 그려서 문단 · 표 행 높이를 재고, 쪽 배치를 계산한다. */
-function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plans: PagePlan[][]) => void }) {
+function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plans: PagePlan[][][]) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const tables = useMemo(() => doc.sections.map((s) => s.paragraphs.map(soleTable)), [doc]);
 
@@ -271,14 +311,17 @@ function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plan
       if (cancelled || !root) return;
       const measured = doc.sections.map((section, s) => {
         const blocks = measureBlocks(root.children[s] as HTMLElement, section, tables[s]);
-        const bodyHeight = bodyBox(section).height;
-        return { blocks, bodyHeight, plan: paginate(blocks, bodyHeight) };
+        // 단 하나 높이로 채운 뒤, 다단이면 단 수만큼 묶어 한 쪽으로 만든다
+        const box = bodyBox(section);
+        const bodyHeight = box.height;
+        const plan = paginate(blocks, bodyHeight);
+        return { blocks, bodyHeight, plan, pages: groupColumns(plan, box.columnCount, section) };
       });
       if (import.meta.env.DEV) {
         // 쪽 나눔 확인용: 콘솔에서 __omnidocLayout 으로 본다
         (window as unknown as { __omnidocLayout: unknown }).__omnidocLayout = measured;
       }
-      const plans = measured.map((m) => m.plan);
+      const plans = measured.map((m) => m.pages);
       onMeasured(plans);
     });
     return () => {
@@ -289,7 +332,7 @@ function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plan
   return (
     <div ref={ref} className="flow-measure" aria-hidden>
       {doc.sections.map((section, s) => (
-        <div key={s} className="flow-page flow-measure__body" style={{ width: bodyBox(section).width }}>
+        <div key={s} className="flow-page flow-measure__body" style={{ width: bodyBox(section).columnWidth }}>
           {section.paragraphs.map((p, i) => (
             <FlowParagraph key={i} paragraph={p} />
           ))}

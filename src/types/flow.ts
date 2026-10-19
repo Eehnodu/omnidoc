@@ -17,6 +17,8 @@ export interface Section {
   headers: HeaderFooter[];
   footers: HeaderFooter[];
   pageNumber: PageNumber | null;
+  /** 다단 (한 단이면 null) */
+  columns: { count: number; gap: number } | null;
 }
 
 export interface HeaderFooter {
@@ -73,6 +75,8 @@ export interface Paragraph {
   pageNumberReset?: number;
   /** 이 문단이 놓인 쪽에서 감출 것들 */
   hide?: { header: boolean; footer: boolean; pageNumber: boolean };
+  /** 문단 번호 · 개요 번호 글자 */
+  marker?: string;
 }
 
 export type Inline =
