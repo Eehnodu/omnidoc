@@ -23,6 +23,13 @@ async fn read_hwpx_document(path: PathBuf) -> Result<model::FlowDocument, String
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+async fn read_hwp_document(path: PathBuf) -> Result<model::FlowDocument, String> {
+    tauri::async_runtime::spawn_blocking(move || formats::hwp::read(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -31,7 +38,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             inspect_document,
             read_text_document,
-            read_hwpx_document
+            read_hwpx_document,
+            read_hwp_document
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

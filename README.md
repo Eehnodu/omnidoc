@@ -67,16 +67,18 @@ cd src-tauri && cargo test    # Rust (파서)
 | sample.hwp | 아직 없음 |
 
 외부에 올리면 안 되는 실제 문서는 `test_file/private/`에 두면 커밋되지 않는다.
-실제 HWPX 파일로 파서 확인:
+실제 한글 파일로 파서 확인:
 
 ```bash
-cd src-tauri && OMNIDOC_HWPX_DIR=/path/to/dir cargo test real_files -- --ignored --nocapture
+cd src-tauri
+OMNIDOC_HWPX_DIR=/path/to/dir cargo test hwpx::tests::real_files -- --ignored --nocapture
+OMNIDOC_HWP_DIR=/path/to/dir cargo test hwp::tests::real_files -- --ignored --nocapture
 ```
 
 ## 상태
 
 - TXT · MD · CSV 뷰어 (인코딩 자동 감지: UTF-8 · EUC-KR · UTF-16)
-- HWPX 뷰어: 글자 · 문단 모양, 표(병합 · 쪽 넘김 · 머리글 반복), 그림(자르기), 글머리표
+- HWPX · HWP 뷰어 (두 포맷 모두 같은 문서 모델 · 렌더러 사용): 글자 · 문단 모양, 표(병합 · 쪽 넘김 · 머리글 반복), 그림(자르기), 글머리표
   - 쪽 나눔은 화면에서 실제 높이를 재서 정한다 (한컴 글꼴이 없으면 한글과 쪽 수가 다를 수 있음)
-  - 아직 없음: 머리말 · 꼬리말, 각주, 글상자 · 도형, 다단, 번호 문단, 배포용(암호) 문서
+  - 아직 없음: 머리말 · 꼬리말, 각주, 글상자 · 도형, 다단, 번호 문단, 배포용 · 암호 문서, 한글 97 이전 HWP
 - 나머지 포맷은 열기 · 포맷 판별까지

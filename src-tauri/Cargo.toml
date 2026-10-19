@@ -27,6 +27,9 @@ encoding_rs = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
 base64 = "0.22"
+cfb = "0.15.0"
+flate2 = "1.1.10"
+imagesize = "0.15.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

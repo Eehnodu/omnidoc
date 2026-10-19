@@ -7,6 +7,7 @@
 //!
 //! 쪽 나눔은 명시적인 것만 읽고, 나머지는 프런트엔드가 실제 높이를 재서 정한다.
 
+use super::resolve_col_widths;
 use crate::model::*;
 use base64::Engine;
 use roxmltree::{Document, Node};
@@ -520,29 +521,6 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
             0
         },
     }
-}
-
-/// 병합 셀만 있는 열은 너비를 알 수 없어서, 병합 셀 너비에서 아는 열을 빼거나 남은 너비를 나눠 채운다.
-fn resolve_col_widths(mut cols: Vec<Option<i32>>, spans: &[(usize, usize, i32)], table_width: i32) -> Vec<i32> {
-    loop {
-        let mut changed = false;
-        for &(start, len, width) in spans {
-            let end = (start + len).min(cols.len());
-            let unknown: Vec<usize> = (start..end).filter(|&i| cols[i].is_none()).collect();
-            if unknown.len() == 1 {
-                let known: i32 = (start..end).filter_map(|i| cols[i]).sum();
-                cols[unknown[0]] = Some((width - known).max(0));
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    let known: i32 = cols.iter().flatten().sum();
-    let missing = cols.iter().filter(|c| c.is_none()).count() as i32;
-    let fill = if missing > 0 { ((table_width - known) / missing).max(0) } else { 0 };
-    cols.into_iter().map(|c| c.unwrap_or(fill)).collect()
 }
 
 fn parse_pic(pic: Node) -> Option<Image> {

@@ -15,6 +15,10 @@ export function readHwpxDocument(path: string): Promise<FlowDocument> {
   return invoke<FlowDocument>("read_hwpx_document", { path });
 }
 
+export function readHwpDocument(path: string): Promise<FlowDocument> {
+  return invoke<FlowDocument>("read_hwp_document", { path });
+}
+
 /** 파일 선택 창을 띄운다. 취소하면 null. */
 export async function pickDocumentPath(): Promise<string | null> {
   const selected = await open({

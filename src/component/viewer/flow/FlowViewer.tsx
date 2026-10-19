@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
@@ -56,17 +56,37 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
             </>
           }
         >
-          <div className="flow-pages" style={{ zoom: Number(zoom) / 100 }}>
-            {flow.sections.flatMap((section, s) =>
-              plans[s].map((plan, i) => (
-                <FlowPage key={`${s}-${i}`} section={section} plan={plan} number={pageNumber(plans, s, i)} />
-              )),
-            )}
+          {/* CSS zoom은 배율에 따라 줄바꿈이 달라져 잰 쪽 배치가 어긋난다. 그래서 다 그린 뒤
+              transform으로 키우고 줄이며, 바깥 상자 크기를 배율에 맞춰 스크롤 범위를 맞춘다. */}
+          <div className="flow-zoom" style={zoomBox(flow, plans, Number(zoom) / 100)}>
+            <div className="flow-pages" style={{ transform: `scale(${Number(zoom) / 100})` }}>
+              {flow.sections.flatMap((section, s) =>
+                plans[s].map((plan, i) => (
+                  <FlowPage key={`${s}-${i}`} section={section} plan={plan} number={pageNumber(plans, s, i)} />
+                )),
+              )}
+            </div>
           </div>
         </ViewerShell>
       )}
     </FlowContext.Provider>
   );
+}
+
+const PAGE_GAP = 24;
+
+/** 배율을 적용한 뒤의 전체 쪽 묶음 크기 */
+function zoomBox(doc: FlowDocument, plans: PagePlan[][], scale: number): CSSProperties {
+  let width = 0;
+  let height = 0;
+  let count = 0;
+  doc.sections.forEach((section, s) => {
+    width = Math.max(width, px(section.page.width));
+    height += px(section.page.height) * plans[s].length;
+    count += plans[s].length;
+  });
+  height += PAGE_GAP * Math.max(0, count - 1);
+  return { width: width * scale, height: height * scale };
 }
 
 function pageNumber(plans: PagePlan[][], section: number, index: number): number {
@@ -136,11 +156,16 @@ function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plan
     document.fonts.ready.then(() => {
       const root = ref.current;
       if (cancelled || !root) return;
-      const plans = doc.sections.map((section, s) => {
-        const el = root.children[s] as HTMLElement;
-        const blocks = measureBlocks(el, section, tables[s]);
-        return paginate(blocks, bodyBox(section).height);
+      const measured = doc.sections.map((section, s) => {
+        const blocks = measureBlocks(root.children[s] as HTMLElement, section, tables[s]);
+        const bodyHeight = bodyBox(section).height;
+        return { blocks, bodyHeight, plan: paginate(blocks, bodyHeight) };
       });
+      if (import.meta.env.DEV) {
+        // 쪽 나눔 확인용: 콘솔에서 __omnidocLayout 으로 본다
+        (window as unknown as { __omnidocLayout: unknown }).__omnidocLayout = measured;
+      }
+      const plans = measured.map((m) => m.plan);
       onMeasured(plans);
     });
     return () => {

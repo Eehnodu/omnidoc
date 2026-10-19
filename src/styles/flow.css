@@ -1,13 +1,17 @@
 /* ───────── 워드프로세서 문서 (HWPX · HWP) ───────── */
 
+/* 배율을 적용한 크기의 상자. 창보다 좁으면 가운데, 넓으면 왼쪽부터 놓여 가로 스크롤로 다 볼 수 있다. */
+.flow-zoom {
+  margin: 0 auto;
+}
+
 .flow-pages {
   display: flex;
   flex-direction: column;
-  /* 창이 종이보다 좁으면 가운데 정렬 대신 왼쪽부터 놓아 가로 스크롤로 다 볼 수 있게 한다 */
-  align-items: safe center;
-  gap: 24px;
+  align-items: center;
+  gap: 24px; /* FlowViewer의 PAGE_GAP과 같게 */
   width: max-content;
-  min-width: 100%;
+  transform-origin: top left;
 }
 
 /* 종이는 다크 모드에서도 흰색. 문서가 지정한 글자색이 대부분 검정이라서. */
