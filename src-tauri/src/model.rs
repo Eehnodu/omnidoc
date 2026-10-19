@@ -201,7 +201,13 @@ impl Paragraph {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Inline {
-    Text { style: u32, text: String },
+    Text {
+        style: u32,
+        text: String,
+        /// 하이퍼링크 주소 (문서 밖으로 가는 http · https · mailto만)
+        #[serde(skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
+    },
     Tab { style: u32 },
     LineBreak,
     Image(Image),
@@ -444,6 +450,32 @@ pub struct ParaStyle {
     pub page_break_before: bool,
     /// 글머리표 문자
     pub bullet: Option<String>,
+    /// 문단 테두리/배경 (테두리/배경 id, 1부터)
+    pub border_fill: Option<u32>,
+    /// 문단 테두리 안쪽 간격: 위 · 오른쪽 · 아래 · 왼쪽
+    pub border_offset: [i32; 4],
+    /// 탭 위치 (문단 왼쪽 여백 기준)
+    pub tabs: Vec<TabStop>,
+    /// 문단 오른쪽 끝에 자동 오른쪽 탭
+    pub auto_tab_right: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabStop {
+    pub pos: i32,
+    pub kind: TabKind,
+    /// 채울 모양 (없으면 빈칸)
+    pub leader: Option<BorderStyle>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TabKind {
+    Left,
+    Right,
+    Center,
+    Decimal,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]

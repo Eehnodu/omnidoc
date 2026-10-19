@@ -175,9 +175,43 @@ fn parse_header(header: &Document, doc: &mut FlowDocument) {
         doc.char_styles.insert(id, parse_char_pr(cp, &fonts));
     }
 
+    // 탭 정의: tabPr(오른쪽 끝 자동 탭) > tabItem(위치 · 종류 · 채움). 위치는 신 단위(hp:case)를 먼저 쓴다.
+    let mut tab_defs: HashMap<u32, (Vec<TabStop>, bool)> = HashMap::new();
+    for tp in header.descendants().filter(|n| is(n, NS_HH, "tabPr")) {
+        let Some(id) = attr_u32(tp, "id") else { continue };
+        let holder = child(tp, NS_HP, "switch")
+            .and_then(|s| child(s, NS_HP, "case").or_else(|| child(s, NS_HP, "default")))
+            .unwrap_or(tp);
+        let tabs = holder
+            .children()
+            .filter(|n| is(n, NS_HH, "tabItem"))
+            .map(|t| TabStop {
+                pos: attr_i32(t, "pos").unwrap_or(0),
+                kind: match t.attribute("type") {
+                    Some("RIGHT") => TabKind::Right,
+                    Some("CENTER") => TabKind::Center,
+                    Some("DECIMAL") => TabKind::Decimal,
+                    _ => TabKind::Left,
+                },
+                leader: match t.attribute("leader") {
+                    None | Some("NONE") => None,
+                    Some("SOLID") => Some(BorderStyle::Solid),
+                    Some("DOT") | Some("CIRCLE") => Some(BorderStyle::Dotted),
+                    Some(_) => Some(BorderStyle::Dashed),
+                },
+            })
+            .collect();
+        tab_defs.insert(id, (tabs, tp.attribute("autoTabRight") == Some("1")));
+    }
+
     for pp in header.descendants().filter(|n| is(n, NS_HH, "paraPr")) {
         let Some(id) = attr_u32(pp, "id") else { continue };
-        doc.para_styles.insert(id, parse_para_pr(pp, &bullets));
+        let mut style = parse_para_pr(pp, &bullets);
+        if let Some((tabs, auto_right)) = attr_u32(pp, "tabPrIDRef").and_then(|t| tab_defs.get(&t)) {
+            style.tabs = tabs.clone();
+            style.auto_tab_right = *auto_right;
+        }
+        doc.para_styles.insert(id, style);
     }
 
     for bf in header.descendants().filter(|n| is(n, NS_HH, "borderFill")) {
@@ -265,6 +299,7 @@ fn parse_para_pr(pp: Node, bullets: &HashMap<u32, String>) -> ParaStyle {
         })
         .unwrap_or(LineSpacing::Percent(160));
 
+    let border = child(pp, NS_HH, "border");
     let bullet = child(pp, NS_HH, "heading")
         .filter(|h| h.attribute("type") == Some("BULLET"))
         .and_then(|h| attr_u32(h, "idRef"))
@@ -282,6 +317,15 @@ fn parse_para_pr(pp: Node, bullets: &HashMap<u32, String>) -> ParaStyle {
             .and_then(|b| b.attribute("pageBreakBefore"))
             == Some("1"),
         bullet,
+        border_fill: border.and_then(|b| attr_u32(b, "borderFillIDRef")),
+        border_offset: border
+            .map(|b| {
+                let g = |k| attr_i32(b, k).unwrap_or(0);
+                [g("offsetTop"), g("offsetRight"), g("offsetBottom"), g("offsetLeft")]
+            })
+            .unwrap_or([0; 4]),
+        tabs: Vec::new(),
+        auto_tab_right: false,
     }
 }
 
@@ -430,13 +474,13 @@ fn push_text(out: &mut Vec<Inline>, style: u32, s: &str) {
     if s.is_empty() {
         return;
     }
-    if let Some(Inline::Text { style: last, text }) = out.last_mut() {
+    if let Some(Inline::Text { style: last, text, link: None }) = out.last_mut() {
         if *last == style {
             text.push_str(s);
             return;
         }
     }
-    out.push(Inline::Text { style, text: s.to_string() });
+    out.push(Inline::Text { style, text: s.to_string(), link: None });
 }
 
 fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {

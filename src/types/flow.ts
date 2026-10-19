@@ -80,7 +80,7 @@ export interface Paragraph {
 }
 
 export type Inline =
-  | { type: "text"; style: number; text: string }
+  | { type: "text"; style: number; text: string; link?: string }
   | { type: "tab"; style: number }
   | { type: "lineBreak" }
   | ({ type: "image" } & Image)
@@ -193,6 +193,14 @@ export interface ParaStyle {
     | { kind: "atLeast"; value: number };
   pageBreakBefore: boolean;
   bullet: string | null;
+  /** 문단 테두리/배경 id */
+  borderFill: number | null;
+  /** 문단 테두리 안쪽 간격: 위 · 오른쪽 · 아래 · 왼쪽 */
+  borderOffset: [number, number, number, number];
+  /** 탭 위치 (문단 왼쪽 여백 기준) */
+  tabs: { pos: number; kind: "left" | "right" | "center" | "decimal"; leader: Border["style"] | null }[];
+  /** 문단 오른쪽 끝 자동 오른쪽 탭 */
+  autoTabRight: boolean;
 }
 
 export interface Border {

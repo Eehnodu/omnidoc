@@ -147,6 +147,35 @@
   text-indent: 0;
 }
 
+/* 옛한글 조합이 되는 글꼴 (맑은 고딕은 첫가끝 조합을 지원한다) */
+.flow-old-hangul {
+  font-family: "Malgun Gothic", "맑은 고딕", "Noto Sans KR", sans-serif;
+}
+
+/* 탭: 너비는 tabs.ts가 정한다. 채울 모양은 글자 바탕선에 그린다. */
+.flow-tab {
+  display: inline-block;
+  height: 0.3em;
+  vertical-align: baseline;
+}
+
+.flow-tab--dotted {
+  border-bottom: 1.5px dotted currentColor;
+}
+
+.flow-tab--dashed {
+  border-bottom: 1px dashed currentColor;
+}
+
+.flow-tab--solid,
+.flow-tab--double {
+  border-bottom: 1px solid currentColor;
+}
+
+.flow-link {
+  cursor: pointer;
+}
+
 .flow-note-ref {
   font-size: 0.7em;
   vertical-align: super;

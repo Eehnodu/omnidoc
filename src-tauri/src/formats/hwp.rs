@@ -27,6 +27,7 @@ const TAG_BIN_DATA: u16 = 0x12;
 const TAG_FACE_NAME: u16 = 0x13;
 const TAG_BORDER_FILL: u16 = 0x14;
 const TAG_CHAR_SHAPE: u16 = 0x15;
+const TAG_TAB_DEF: u16 = 0x16;
 const TAG_NUMBERING: u16 = 0x17;
 const TAG_BULLET: u16 = 0x18;
 const TAG_PARA_SHAPE: u16 = 0x19;
@@ -61,6 +62,7 @@ const CTRL_NEW_NUMBER: u32 = ctrl_id(b"nwno");
 const CTRL_PAGE_HIDE: u32 = ctrl_id(b"pghd");
 const CTRL_FOOTNOTE: u32 = ctrl_id(b"fn  ");
 const CTRL_ENDNOTE: u32 = ctrl_id(b"en  ");
+const FIELD_HYPERLINK: u32 = ctrl_id(b"%hlk");
 const SHAPE_PICTURE: u32 = ctrl_id(b"$pic");
 const SHAPE_RECT: u32 = ctrl_id(b"$rec");
 const SHAPE_ELLIPSE: u32 = ctrl_id(b"$ell");
@@ -385,6 +387,7 @@ impl DocInfo {
         let mut para_shapes: Vec<&[u8]> = Vec::new();
         let mut bullets: Vec<String> = Vec::new();
         let mut numberings = Vec::new();
+        let mut tab_defs: Vec<(Vec<TabStop>, bool)> = Vec::new();
 
         for r in recs {
             let d = r.data;
@@ -410,6 +413,7 @@ impl DocInfo {
                 }
                 TAG_PARA_SHAPE => para_shapes.push(d),
                 TAG_NUMBERING => numberings.push(parse_numbering(d, header)),
+                TAG_TAB_DEF => tab_defs.push(parse_tab_def(d)),
                 _ => {}
             }
         }
@@ -429,7 +433,15 @@ impl DocInfo {
         let para_styles = para_shapes
             .iter()
             .enumerate()
-            .map(|(i, d)| (i as u32, parse_para_shape(d, header, &bullets)))
+            .map(|(i, d)| {
+                let mut style = parse_para_shape(d, header, &bullets);
+                // 탭 정의 번호(u16 @28)는 0부터
+                if let Some((tabs, auto_right)) = tab_defs.get(u16_at(d, 28) as usize) {
+                    style.tabs = tabs.clone();
+                    style.auto_tab_right = *auto_right;
+                }
+                (i as u32, style)
+            })
             .collect();
 
         let heads = para_shapes
@@ -475,6 +487,28 @@ fn parse_numbering(d: &[u8], header: &FileHeader) -> Vec<NumberLevel> {
         level.start = level.start.max(1);
     }
     levels
+}
+
+/// 탭 정의: 속성(0비트 왼쪽 · 1비트 오른쪽 끝 자동 탭) · 개수(i32) · 항목(위치 u32 · 종류 u8 · 채움 u8 · 예약 u16).
+/// 위치는 문단 여백처럼 두 배로 저장돼 있다.
+fn parse_tab_def(d: &[u8]) -> (Vec<TabStop>, bool) {
+    let count = (i32_at(d, 4).max(0) as usize).min(d.len().saturating_sub(8) / 8);
+    let tabs = (0..count)
+        .map(|k| {
+            let p = 8 + k * 8;
+            TabStop {
+                pos: u32_at(d, p) as i32 / 2,
+                kind: match u8_at(d, p + 4) {
+                    1 => TabKind::Right,
+                    2 => TabKind::Center,
+                    3 => TabKind::Decimal,
+                    _ => TabKind::Left,
+                },
+                leader: line_style(u8_at(d, p + 5) as u32),
+            }
+        })
+        .collect();
+    (tabs, u32_at(d, 0) & 2 != 0)
 }
 
 fn parse_bin_data(d: &[u8]) -> Option<BinItem> {
@@ -560,6 +594,11 @@ fn parse_para_shape(d: &[u8], header: &FileHeader, bullets: &[String]) -> ParaSt
         line_spacing,
         page_break_before: attr & (1 << 19) != 0,
         bullet,
+        // 테두리/배경 id(u16) 뒤로 간격 왼쪽 · 오른쪽 · 위 · 아래(i16)
+        border_fill: Some(u16_at(d, 32) as u32).filter(|&id| id > 0),
+        border_offset: [i16_at(d, 38) as i32, i16_at(d, 36) as i32, i16_at(d, 40) as i32, i16_at(d, 34) as i32],
+        tabs: Vec::new(),
+        auto_tab_right: false,
     }
 }
 
@@ -885,9 +924,11 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
     let mut pos: u32 = 0;
     let mut k = 0;
 
-    let flush = |run: &mut Vec<u16>, style: u32, inlines: &mut Vec<Inline>| {
+    // 하이퍼링크 필드 안의 글자는 주소를 달아 둔다 (필드 시작 = 확장 컨트롤 3, 필드 끝 = 인라인 컨트롤 4)
+    let mut link: Option<String> = None;
+    let flush = |run: &mut Vec<u16>, style: u32, inlines: &mut Vec<Inline>, link: &Option<String>| {
         if !run.is_empty() {
-            push_text(inlines, style, &String::from_utf16_lossy(run));
+            push_text(inlines, style, &String::from_utf16_lossy(run), link.as_deref());
             run.clear();
         }
     };
@@ -896,7 +937,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
         let code = text[k];
         let style = char_style_at(pos);
         if style != run_style {
-            flush(&mut run, run_style, &mut inlines);
+            flush(&mut run, run_style, &mut inlines, &link);
             run_style = style;
         }
 
@@ -914,7 +955,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
             // 글자 컨트롤 (1글자 크기)
             0 | 25..=29 => {}
             10 => {
-                flush(&mut run, run_style, &mut inlines);
+                flush(&mut run, run_style, &mut inlines, &link);
                 inlines.push(Inline::LineBreak);
             }
             13 => break,
@@ -924,8 +965,12 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
             _ => {
                 // 인라인 · 확장 컨트롤 (8글자 크기)
                 if code == 9 {
-                    flush(&mut run, run_style, &mut inlines);
+                    flush(&mut run, run_style, &mut inlines, &link);
                     inlines.push(Inline::Tab { style: run_style });
+                }
+                if code == 4 && link.is_some() {
+                    flush(&mut run, run_style, &mut inlines, &link);
+                    link = None;
                 }
                 let extended = matches!(code, 1 | 2 | 3 | 11 | 12 | 14..=18 | 21..=23);
                 if extended {
@@ -934,13 +979,13 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                         match u32_at(d, 0) {
                             CTRL_TABLE | CTRL_GSO => {
                                 if let Some(obj) = parse_object(recs, c, header) {
-                                    flush(&mut run, run_style, &mut inlines);
+                                    flush(&mut run, run_style, &mut inlines, &link);
                                     inlines.push(obj);
                                 }
                             }
                             // 자동 번호: 속성(종류 0~3비트 · 번호 모양 4~11비트) · 번호(u16)
                             CTRL_AUTO_NUMBER => {
-                                flush(&mut run, run_style, &mut inlines);
+                                flush(&mut run, run_style, &mut inlines, &link);
                                 let attr = u32_at(d, 4);
                                 let kind = match bits(attr, 0, 3) {
                                     0 => AutoNumberKind::Page,
@@ -966,8 +1011,12 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                                 let attr = u32_at(d, 4);
                                 hide = Some(PageHide { header: attr & 1 != 0, footer: attr & 2 != 0, page_number: attr & 0x20 != 0 });
                             }
+                            FIELD_HYPERLINK => {
+                                flush(&mut run, run_style, &mut inlines, &link);
+                                link = hyperlink_url(&string_at(d, 9).0);
+                            }
                             id @ (CTRL_FOOTNOTE | CTRL_ENDNOTE) => {
-                                flush(&mut run, run_style, &mut inlines);
+                                flush(&mut run, run_style, &mut inlines, &link);
                                 let kids = children(recs, c);
                                 let paragraphs = kids
                                     .iter()
@@ -989,7 +1038,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
         k += 1;
         pos += 1;
     }
-    flush(&mut run, run_style, &mut inlines);
+    flush(&mut run, run_style, &mut inlines, &link);
 
     let mut para = Paragraph::new(style, char_style_at(0), breaks & 0b0100 != 0, inlines);
     para.page_number_reset = new_page_number;
@@ -1007,14 +1056,21 @@ fn hanyang_pua(code: u16) -> Option<&'static [u16]> {
     })
 }
 
-fn push_text(out: &mut Vec<Inline>, style: u32, s: &str) {
-    if let Some(Inline::Text { style: last, text }) = out.last_mut() {
-        if *last == style {
+fn push_text(out: &mut Vec<Inline>, style: u32, s: &str, link: Option<&str>) {
+    if let Some(Inline::Text { style: last, text, link: last_link }) = out.last_mut() {
+        if *last == style && last_link.as_deref() == link {
             text.push_str(s);
             return;
         }
     }
-    out.push(Inline::Text { style, text: s.to_string() });
+    out.push(Inline::Text { style, text: s.to_string(), link: link.map(String::from) });
+}
+
+/// 하이퍼링크 필드 명령("http\\://주소;1;0;0;")에서 문서 밖 주소만 꺼낸다. "?#…"는 문서 안 책갈피라 뺀다.
+fn hyperlink_url(command: &str) -> Option<String> {
+    let url = command.split(';').next()?.replace("\\:", ":");
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")).then_some(url)
 }
 
 /// 그리기 개체 · 표 컨트롤
@@ -1420,6 +1476,12 @@ mod tests {
     fn rejects_truncated_record() {
         let data = (0x42u32 | (10 << 20)).to_le_bytes();
         assert!(records(&data).is_err());
+    }
+
+    #[test]
+    fn extracts_external_hyperlinks() {
+        assert_eq!(hyperlink_url("http\\://hangeul.naver.com/font;1;0;0;").as_deref(), Some("http://hangeul.naver.com/font"));
+        assert_eq!(hyperlink_url("?#645989673;0;1;0;"), None, "문서 안 책갈피");
     }
 
     #[test]
