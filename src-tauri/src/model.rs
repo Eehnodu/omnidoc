@@ -80,6 +80,123 @@ pub enum Inline {
     LineBreak,
     Image(Image),
     Table(Table),
+    Shape(Shape),
+}
+
+/// 그리기 개체: 사각형 · 타원 · 선 · 다각형 · 그림 · 묶음. 글상자는 text가 있는 도형이다.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shape {
+    pub kind: ShapeKind,
+    pub width: i32,
+    pub height: i32,
+    /// 묶음 안에서의 위치 (묶음의 자식일 때만 의미가 있다)
+    pub x: i32,
+    pub y: i32,
+    /// None이면 글자처럼 취급(본문 흐름 안에 놓임)
+    pub placement: Option<Placement>,
+    pub line: Option<ShapeLine>,
+    pub fill: Option<ShapeFill>,
+    pub shadow: Option<ShapeShadow>,
+    pub text: Option<TextBox>,
+    /// 시계 방향 회전 (도)
+    pub rotation: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ShapeKind {
+    /// radius: 모서리 곡률 (짧은 변 대비 %, 50이면 반원)
+    Rect { radius: f32 },
+    Ellipse,
+    /// 시작 · 끝 점 (도형 크기 대비 비율 0~1)
+    Line { x1: f32, y1: f32, x2: f32, y2: f32 },
+    /// 꼭짓점들 (도형 크기 대비 비율 0~1)
+    Polygon { points: Vec<[f32; 2]>, closed: bool },
+    Picture { image: String, clip: Option<Clip> },
+    Group { children: Vec<Shape> },
+}
+
+/// 본문 흐름 밖에 놓이는 개체의 위치
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Placement {
+    pub horz_rel: RelTo,
+    pub vert_rel: RelTo,
+    pub horz_align: PosAlign,
+    pub vert_align: PosAlign,
+    /// 기준 위치에서의 거리 (HWPUNIT)
+    pub x: i32,
+    pub y: i32,
+    pub wrap: TextWrap,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RelTo {
+    /// 종이 전체
+    Paper,
+    /// 쪽 (본문 영역)
+    Page,
+    Column,
+    Para,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PosAlign {
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TextWrap {
+    /// 어울림 (글이 옆으로 흐름)
+    Square,
+    /// 자리 차지 (위아래로만 글)
+    TopAndBottom,
+    /// 글 뒤로
+    BehindText,
+    /// 글 앞으로
+    InFrontOfText,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeLine {
+    pub color: String,
+    /// 선 굵기 (HWPUNIT)
+    pub width: i32,
+    pub style: BorderStyle,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ShapeFill {
+    Color { color: String, opacity: f32 },
+    Gradient { colors: Vec<String>, angle: i32 },
+    Image { image: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeShadow {
+    pub color: String,
+    /// 그림자 위치 (HWPUNIT)
+    pub x: i32,
+    pub y: i32,
+    pub opacity: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextBox {
+    pub paragraphs: Vec<Paragraph>,
+    /// 위 · 오른쪽 · 아래 · 왼쪽 안쪽 여백
+    pub padding: [i32; 4],
+    pub v_align: VAlign,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -32,7 +32,48 @@ export type Inline =
   | { type: "tab"; style: number }
   | { type: "lineBreak" }
   | ({ type: "image" } & Image)
-  | ({ type: "table" } & Table);
+  | ({ type: "table" } & Table)
+  | ({ type: "shape" } & Shape);
+
+export interface Shape {
+  kind: ShapeKind;
+  width: number;
+  height: number;
+  /** 묶음 안에서의 위치 */
+  x: number;
+  y: number;
+  /** null이면 글자처럼 본문 흐름 안에 놓인다 */
+  placement: Placement | null;
+  line: { color: string; width: number; style: Border["style"] } | null;
+  fill:
+    | { type: "color"; color: string; opacity: number }
+    | { type: "gradient"; colors: string[]; angle: number }
+    | { type: "image"; image: string }
+    | null;
+  shadow: { color: string; x: number; y: number; opacity: number } | null;
+  text: { paragraphs: Paragraph[]; padding: [number, number, number, number]; vAlign: Cell["vAlign"] } | null;
+  rotation: number;
+}
+
+export type ShapeKind =
+  | { type: "rect"; radius: number }
+  | { type: "ellipse" }
+  | { type: "line"; x1: number; y1: number; x2: number; y2: number }
+  | { type: "polygon"; points: [number, number][]; closed: boolean }
+  | { type: "picture"; image: string; clip: Image["clip"] }
+  | { type: "group"; children: Shape[] };
+
+export type RelTo = "paper" | "page" | "column" | "para";
+
+export interface Placement {
+  horzRel: RelTo;
+  vertRel: RelTo;
+  horzAlign: "start" | "center" | "end";
+  vertAlign: "start" | "center" | "end";
+  x: number;
+  y: number;
+  wrap: "square" | "topAndBottom" | "behindText" | "inFrontOfText";
+}
 
 export interface Image {
   id: string;

@@ -12,10 +12,10 @@
 | 파일 | 담긴 기능 | omnidoc 상태 |
 |---|---|---|
 | hello_world.hwp | 기본 글자 | 표시됨 |
-| color_fill.hwp | 단색 채우기 (표 · 도형) | 표 표시, 도형은 아직 |
-| gradation_fill.hwp | 그러데이션 채우기 (표 · 도형) | 표는 첫 색으로 표시, 도형은 아직 |
-| image_fill.hwp | 그림 채우기 | 도형 지원 후 |
-| draw_text.hwp | 글상자 | 도형 지원 후 |
-| group_with_draw_text.hwp | 묶음 개체 안 글상자 | 도형 지원 후 |
-| outline.hwp | 도형 테두리선 | 도형 지원 후 |
-| shadow.hwp | 도형 그림자 | 도형 지원 후 |
+| color_fill.hwp | 표 배경 단색 채우기 | 표시됨 |
+| gradation_fill.hwp | 셀 그러데이션 채우기 | 첫 색으로 표시 |
+| image_fill.hwp | 그림 채우기 | 표시됨 |
+| draw_text.hwp | 글상자 | 표시됨 |
+| group_with_draw_text.hwp | 묶음 개체 안 글상자 | 표시됨 |
+| outline.hwp | 직선 | 표시됨 |
+| shadow.hwp | 도형 그림자 | 표시됨 |

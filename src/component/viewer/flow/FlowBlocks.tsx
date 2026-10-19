@@ -2,6 +2,7 @@ import { createContext, CSSProperties, useContext } from "react";
 import { ImageOff } from "lucide-react";
 import { FlowDocument, Image, Inline, Paragraph, Table } from "../../../types/flow";
 import { borderFillCss, charCss, paraCss, px } from "./style";
+import { FlowShapeInline } from "./FlowShape";
 
 /** 스타일 표 · 이미지는 문서 전체가 공유하므로 컨텍스트로 내려준다. */
 export const FlowContext = createContext<FlowDocument | null>(null);
@@ -44,6 +45,8 @@ function FlowInline({ inline }: { inline: Inline }) {
       return <FlowImage image={inline} />;
     case "table":
       return <FlowTable table={inline} />;
+    case "shape":
+      return <FlowShapeInline shape={inline} />;
   }
 }
 

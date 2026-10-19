@@ -39,6 +39,10 @@ const TAG_LIST_HEADER: u16 = 0x48;
 const TAG_PAGE_DEF: u16 = 0x49;
 const TAG_SHAPE_COMPONENT: u16 = 0x4C;
 const TAG_TABLE: u16 = 0x4D;
+const TAG_SHAPE_LINE: u16 = 0x4E;
+const TAG_SHAPE_RECT: u16 = 0x4F;
+const TAG_SHAPE_POLYGON: u16 = 0x52;
+const TAG_SHAPE_CURVE: u16 = 0x53;
 const TAG_SHAPE_PICTURE: u16 = 0x55;
 
 const fn ctrl_id(s: &[u8; 4]) -> u32 {
@@ -48,6 +52,14 @@ const CTRL_TABLE: u32 = ctrl_id(b"tbl ");
 const CTRL_GSO: u32 = ctrl_id(b"gso ");
 const CTRL_SECTION: u32 = ctrl_id(b"secd");
 const SHAPE_PICTURE: u32 = ctrl_id(b"$pic");
+const SHAPE_RECT: u32 = ctrl_id(b"$rec");
+const SHAPE_ELLIPSE: u32 = ctrl_id(b"$ell");
+const SHAPE_ARC: u32 = ctrl_id(b"$arc");
+const SHAPE_LINE: u32 = ctrl_id(b"$lin");
+const SHAPE_CONNECT_LINE: u32 = ctrl_id(b"$col");
+const SHAPE_POLYGON: u32 = ctrl_id(b"$pol");
+const SHAPE_CURVE: u32 = ctrl_id(b"$cur");
+const SHAPE_CONTAINER: u32 = ctrl_id(b"$con");
 
 pub fn read(path: &Path) -> Result<FlowDocument, String> {
     let file = File::open(path).map_err(|e| format!("파일을 열 수 없습니다: {e}"))?;
@@ -617,8 +629,217 @@ fn parse_object(recs: &[Record], c: usize, header: &FileHeader) -> Option<Inline
     let height = i32_at(d, 20);
     match u32_at(d, 0) {
         CTRL_TABLE => parse_table(recs, c, width, header).map(Inline::Table),
-        CTRL_GSO => parse_picture(recs, c, width, height).map(Inline::Image),
+        CTRL_GSO => {
+            let component = children(recs, c).into_iter().find(|&j| recs[j].tag == TAG_SHAPE_COMPONENT)?;
+            let mut shape = parse_shape(recs, component, true, header)?;
+            // 맨 바깥 개체의 크기 · 위치는 공통 속성 값이 기준이다
+            shape.width = width;
+            shape.height = height;
+            shape.x = 0;
+            shape.y = 0;
+            shape.placement = parse_placement(d);
+            Some(Inline::Shape(shape))
+        }
         _ => None,
+    }
+}
+
+/// 개체 공통 속성의 위치 정보. 글자처럼 취급하면 None.
+fn parse_placement(d: &[u8]) -> Option<Placement> {
+    let attr = u32_at(d, 4);
+    if attr & 1 != 0 {
+        return None;
+    }
+    let align = |v: u32| match v {
+        1 => PosAlign::Center,
+        2 | 4 => PosAlign::End,
+        _ => PosAlign::Start,
+    };
+    Some(Placement {
+        vert_rel: match bits(attr, 3, 4) {
+            0 => RelTo::Paper,
+            1 => RelTo::Page,
+            _ => RelTo::Para,
+        },
+        horz_rel: match bits(attr, 8, 9) {
+            0 => RelTo::Paper,
+            1 => RelTo::Page,
+            2 => RelTo::Column,
+            _ => RelTo::Para,
+        },
+        vert_align: align(bits(attr, 5, 7)),
+        horz_align: align(bits(attr, 10, 12)),
+        y: i32_at(d, 8),
+        x: i32_at(d, 12),
+        // 0 어울림 · 1 빈 공간까지 · 2 투명하게(셋 다 글이 옆으로 흐름) · 3 자리 차지 · 4 글 뒤로 · 5 글 앞으로
+        wrap: match bits(attr, 21, 23) {
+            3 => TextWrap::TopAndBottom,
+            4 => TextWrap::BehindText,
+            5 => TextWrap::InFrontOfText,
+            _ => TextWrap::Square,
+        },
+    })
+}
+
+/// 도형 요소(SHAPE_COMPONENT) 하나. top_level이면 개체 id가 두 번 들어 있다.
+fn parse_shape(recs: &[Record], i: usize, top_level: bool, header: &FileHeader) -> Option<Shape> {
+    let d = recs[i].data;
+    let kind_id = u32_at(d, 0);
+    let mut p = if top_level { 8 } else { 4 };
+    let (x, y) = (i32_at(d, p), i32_at(d, p + 4));
+    p += 8 + 4; // 묶음 깊이 · 버전
+    let (orig_w, orig_h) = (i32_at(d, p), i32_at(d, p + 4));
+    let (cur_w, cur_h) = (i32_at(d, p + 8), i32_at(d, p + 12));
+    p += 16 + 4; // 뒤집기 속성
+    let rotation = i16_at(d, p) as f32;
+    p += 2 + 8; // 회전 중심
+    let matrices = u16_at(d, p) as usize;
+    p += 2 + 48 + matrices * 96; // 이동 행렬 + (크기 · 회전 행렬) × n
+    if kind_id == SHAPE_CONTAINER {
+        let count = u16_at(d, p) as usize;
+        p += 2 + count * 4 + 4;
+    }
+
+    // 테두리선: 색 · 굵기 · 속성(종류 0~5비트) · 바깥/안쪽
+    let line = (p + 13 <= d.len())
+        .then(|| {
+            line_style(bits(u32_at(d, p + 8), 0, 5)).map(|style| ShapeLine {
+                color: color(u32_at(d, p)).unwrap_or_else(|| "#000000".into()),
+                width: i32_at(d, p + 4),
+                style,
+            })
+        })
+        .flatten();
+    p += 13;
+    let (fill, after_fill) = if p + 4 <= d.len() { parse_fill(d, p) } else { (None, None) };
+    let shadow = after_fill.filter(|&q| q + 22 <= d.len() && u32_at(d, q) != 0).map(|q| ShapeShadow {
+        color: color(u32_at(d, q + 4)).unwrap_or_else(|| "#808080".into()),
+        x: i32_at(d, q + 8),
+        y: i32_at(d, q + 12),
+        // 채우기와 달리 그림자의 마지막 바이트는 불투명도다 (그림자 있는 샘플이 0xFF, 없는 도형은 0)
+        opacity: match u8_at(d, q + 21) {
+            0 => 1.0,
+            a => a as f32 / 255.0,
+        },
+    });
+
+    let kids = children(recs, i);
+    let child = |tag: u16| kids.iter().copied().find(|&j| recs[j].tag == tag);
+    let norm = |px: i32, py: i32| [px as f32 / orig_w.max(1) as f32, py as f32 / orig_h.max(1) as f32];
+
+    let kind = match kind_id {
+        SHAPE_RECT => ShapeKind::Rect { radius: child(TAG_SHAPE_RECT).map(|j| u8_at(recs[j].data, 0) as f32).unwrap_or(0.0) },
+        SHAPE_ELLIPSE | SHAPE_ARC => ShapeKind::Ellipse,
+        SHAPE_LINE | SHAPE_CONNECT_LINE => {
+            let l = recs[child(TAG_SHAPE_LINE)?].data;
+            let [x1, y1] = norm(i32_at(l, 0), i32_at(l, 4));
+            let [x2, y2] = norm(i32_at(l, 8), i32_at(l, 12));
+            ShapeKind::Line { x1, y1, x2, y2 }
+        }
+        SHAPE_POLYGON | SHAPE_CURVE => {
+            let (tag, closed) = if kind_id == SHAPE_POLYGON { (TAG_SHAPE_POLYGON, true) } else { (TAG_SHAPE_CURVE, false) };
+            let r = recs[child(tag)?].data;
+            let count = (u32_at(r, 0) as usize).min(r.len().saturating_sub(4) / 8);
+            let points = (0..count).map(|k| norm(i32_at(r, 4 + k * 8), i32_at(r, 8 + k * 8))).collect();
+            ShapeKind::Polygon { points, closed }
+        }
+        SHAPE_PICTURE => {
+            let pic = recs[child(TAG_SHAPE_PICTURE)?].data;
+            // 테두리(12) + 꼭짓점 4개(32) 뒤에 자르기 left · top · right · bottom, 여백(8), 그림 정보
+            let crop = [i32_at(pic, 44), i32_at(pic, 48), i32_at(pic, 52), i32_at(pic, 56)];
+            ShapeKind::Picture {
+                image: image_key(u16_at(pic, 71)),
+                // 이미지 원본 크기를 알아야 비율로 바꿀 수 있어서 나중에(fix_image_clips) 채운다
+                clip: Some(Clip { left: crop[0] as f32, top: crop[1] as f32, right: crop[2] as f32, bottom: crop[3] as f32 }),
+            }
+        }
+        SHAPE_CONTAINER => {
+            // 자식들의 위치 · 크기는 묶음의 원래 크기 기준이라, 지금 크기에 맞춰 늘리거나 줄인다
+            let (sx, sy) = (cur_w as f32 / orig_w.max(1) as f32, cur_h as f32 / orig_h.max(1) as f32);
+            let children = kids
+                .iter()
+                .filter(|&&j| recs[j].tag == TAG_SHAPE_COMPONENT)
+                .filter_map(|&j| parse_shape(recs, j, false, header))
+                .map(|mut c| {
+                    c.x = (c.x as f32 * sx) as i32;
+                    c.y = (c.y as f32 * sy) as i32;
+                    c.width = (c.width as f32 * sx) as i32;
+                    c.height = (c.height as f32 * sy) as i32;
+                    c
+                })
+                .collect();
+            ShapeKind::Group { children }
+        }
+        _ => return None,
+    };
+
+    // 글상자: 문단 목록 머리 뒤에 그 문단들이 형제로 이어진다
+    let text = child(TAG_LIST_HEADER).map(|lh| {
+        let l = recs[lh].data;
+        let count = u32_at(l, 0) as usize;
+        let attr = u32_at(l, 4);
+        let start = kids.iter().position(|&j| j == lh).unwrap_or(0) + 1;
+        let paragraphs = kids[start..]
+            .iter()
+            .filter(|&&j| recs[j].tag == TAG_PARA_HEADER)
+            .take(count)
+            .map(|&j| {
+                let mut para = parse_paragraph(recs, j, header);
+                para.page_break = false;
+                para
+            })
+            .collect();
+        TextBox {
+            paragraphs,
+            // 왼쪽 · 오른쪽 · 위 · 아래 (i16)
+            padding: [i16_at(l, 12) as i32, i16_at(l, 10) as i32, i16_at(l, 14) as i32, i16_at(l, 8) as i32],
+            v_align: match bits(attr, 5, 6) {
+                1 => VAlign::Middle,
+                2 => VAlign::Bottom,
+                _ => VAlign::Top,
+            },
+        }
+    });
+
+    Some(Shape { kind, width: cur_w, height: cur_h, x, y, placement: None, line, fill, shadow, text, rotation })
+}
+
+/// 선 종류 번호 → 모양. 0은 선 없음 (테두리/배경과 같은 번호 체계).
+fn line_style(kind: u32) -> Option<BorderStyle> {
+    Some(match kind {
+        0 => return None,
+        1 => BorderStyle::Solid,
+        2 | 4 | 5 | 6 => BorderStyle::Dashed,
+        3 | 7 => BorderStyle::Dotted,
+        8..=12 => BorderStyle::Double,
+        _ => BorderStyle::Solid,
+    })
+}
+
+/// 채우기 정보. 두 번째 값은 채우기 다음 위치 (그림 채우기처럼 길이를 모르면 None).
+fn parse_fill(d: &[u8], p: usize) -> (Option<ShapeFill>, Option<usize>) {
+    let q = p + 4;
+    match u32_at(d, p) {
+        0 => (None, Some(q + 4)),
+        1 => {
+            // 배경색 · 무늬색 · 무늬 종류 · 투명도(u8) · 추가 정보 길이(u32)
+            let alpha = u8_at(d, q + 12);
+            let fill = color(u32_at(d, q)).map(|c| ShapeFill::Color { color: c, opacity: 1.0 - alpha as f32 / 255.0 });
+            (fill, Some(q + 17))
+        }
+        4 => {
+            // 종류(u8) · 각도 · 중심 X · 중심 Y · 번짐(u32 ×4) · 색 수 · [변곡점] · 색들 · 추가 정보 수 · 번짐 중심 · 투명도
+            let angle = i32_at(d, q + 1);
+            let count = (u32_at(d, q + 17) as usize).min(64);
+            let colors_at = q + 21 + if count > 2 { 4 } else { 0 };
+            let colors = (0..count).filter_map(|k| color(u32_at(d, colors_at + k * 4))).collect();
+            (Some(ShapeFill::Gradient { colors, angle }), Some(colors_at + count * 4 + 4 + 2))
+        }
+        2 => {
+            // 채우기 방식(u8) 뒤 그림 정보: 밝기 · 대비 · 효과 · 그림 번호(u16)
+            (Some(ShapeFill::Image { image: image_key(u16_at(d, q + 4)) }), None)
+        }
+        _ => (None, None),
     }
 }
 
@@ -712,25 +933,6 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
     })
 }
 
-fn parse_picture(recs: &[Record], c: usize, width: i32, height: i32) -> Option<Image> {
-    let shape = children(recs, c).into_iter().find(|&j| recs[j].tag == TAG_SHAPE_COMPONENT)?;
-    if u32_at(recs[shape].data, 0) != SHAPE_PICTURE {
-        return None;
-    }
-    let pic = children(recs, shape).into_iter().find(|&j| recs[j].tag == TAG_SHAPE_PICTURE)?;
-    let d = recs[pic].data;
-    // 테두리(12) + 꼭짓점 4개(32) 뒤에 자르기 left · top · right · bottom, 여백(8), 그림 정보
-    let crop = [i32_at(d, 44), i32_at(d, 48), i32_at(d, 52), i32_at(d, 56)];
-    let bin_id = u16_at(d, 71);
-    Some(Image {
-        id: image_key(bin_id),
-        width,
-        height,
-        // 이미지 원본 크기를 알아야 비율로 바꿀 수 있어서 나중에(fix_image_clips) 채운다
-        clip: Some(Clip { left: crop[0] as f32, top: crop[1] as f32, right: crop[2] as f32, bottom: crop[3] as f32 }),
-    })
-}
-
 /// 자르기 값(원본 픽셀 × 75 단위)을 원본 대비 비율로 바꾼다. 자르지 않았으면 없앤다.
 fn fix_image_clips<R: Read + Seek>(doc: &mut FlowDocument, bins: &[Option<BinItem>], cfb: &mut cfb::CompoundFile<R>, header: &FileHeader) {
     let mut dims: HashMap<String, (f32, f32)> = HashMap::new();
@@ -749,9 +951,9 @@ fn fix_image_clips<R: Read + Seek>(doc: &mut FlowDocument, bins: &[Option<BinIte
         }
     }
 
-    let fix = |img: &mut Image| {
-        let Some(c) = img.clip.take() else { return };
-        let Some(&(w, h)) = dims.get(&img.id) else { return };
+    let fix = |image: &str, slot: &mut Option<Clip>| {
+        let Some(c) = slot.take() else { return };
+        let Some(&(w, h)) = dims.get(image) else { return };
         if w <= 0.0 || h <= 0.0 {
             return;
         }
@@ -762,14 +964,26 @@ fn fix_image_clips<R: Read + Seek>(doc: &mut FlowDocument, bins: &[Option<BinIte
             bottom: ((h - c.bottom) / h).clamp(0.0, 1.0),
         };
         let cropped = [clip.left, clip.top, clip.right, clip.bottom].iter().any(|v| *v > 0.001);
-        img.clip = cropped.then_some(clip);
+        *slot = cropped.then_some(clip);
     };
 
-    fn walk(paragraphs: &mut [Paragraph], fix: &impl Fn(&mut Image)) {
+    fn walk_shape(shape: &mut Shape, fix: &impl Fn(&str, &mut Option<Clip>)) {
+        match &mut shape.kind {
+            ShapeKind::Picture { image, clip } => fix(image, clip),
+            ShapeKind::Group { children } => children.iter_mut().for_each(|c| walk_shape(c, fix)),
+            _ => {}
+        }
+        if let Some(text) = &mut shape.text {
+            walk(&mut text.paragraphs, fix);
+        }
+    }
+
+    fn walk(paragraphs: &mut [Paragraph], fix: &impl Fn(&str, &mut Option<Clip>)) {
         for p in paragraphs {
             for inline in &mut p.inlines {
                 match inline {
-                    Inline::Image(img) => fix(img),
+                    Inline::Image(img) => fix(&img.id, &mut img.clip),
+                    Inline::Shape(shape) => walk_shape(shape, fix),
                     Inline::Table(t) => {
                         for cell in t.rows.iter_mut().flatten() {
                             walk(&mut cell.paragraphs, fix);
@@ -837,6 +1051,56 @@ mod tests {
     fn reads_gradation_fill_as_first_color() {
         let doc = sample("gradation_fill.hwp");
         assert!(doc.border_fills.values().any(|b| b.background.is_some()));
+    }
+
+    fn shapes(doc: &FlowDocument) -> Vec<&Shape> {
+        doc.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.inlines)
+            .filter_map(|i| if let Inline::Shape(s) = i { Some(s) } else { None })
+            .collect()
+    }
+
+    fn text_of(shape: &Shape) -> String {
+        shape.text.as_ref().map(|t| t.paragraphs.iter().flat_map(|p| &p.inlines).filter_map(|i| if let Inline::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn reads_text_boxes() {
+        let doc = sample("draw_text.hwp");
+        let boxes = shapes(&doc);
+        assert_eq!(boxes.len(), 2);
+        assert!(matches!(boxes[0].kind, ShapeKind::Rect { .. }));
+        assert_eq!(text_of(boxes[0]), "글상자1");
+        assert_eq!(text_of(boxes[1]), "글상자2");
+        let p = boxes[0].placement.as_ref().expect("글 앞/뒤 · 자리 차지 개체");
+        assert!(matches!(p.wrap, TextWrap::TopAndBottom));
+    }
+
+    #[test]
+    fn reads_group_children() {
+        let doc = sample("group_with_draw_text.hwp");
+        let ShapeKind::Group { children } = &shapes(&doc)[0].kind else { panic!("묶음이어야 함") };
+        assert_eq!(children.len(), 2);
+        assert!(children.iter().all(|c| matches!(c.kind, ShapeKind::Ellipse)));
+        assert!(children[1].x > children[0].x, "두 번째 타원이 오른쪽에 있다");
+        assert_eq!(text_of(&children[1]), "테스트2");
+    }
+
+    #[test]
+    fn reads_shape_fill_line_and_shadow() {
+        let image = sample("image_fill.hwp");
+        assert!(matches!(shapes(&image)[0].fill, Some(ShapeFill::Image { .. })));
+
+        let shadow = sample("shadow.hwp");
+        let s = shapes(&shadow)[0].shadow.clone().expect("그림자");
+        assert_eq!((s.color.as_str(), s.x, s.y), ("#318BB2", -1700, 2266));
+        assert!(s.opacity > 0.9);
+
+        let line = sample("outline.hwp");
+        assert!(matches!(shapes(&line)[0].kind, ShapeKind::Line { .. }));
+        assert_eq!(shapes(&line)[0].line.as_ref().map(|l| l.width), Some(33));
     }
 
     #[test]

@@ -3,9 +3,10 @@ import { ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { DocumentInfo } from "../../../types/document";
-import { FlowDocument, Inline, Paragraph, Section, Table } from "../../../types/flow";
+import { FlowDocument, Inline, Paragraph, Section, Shape, Table } from "../../../types/flow";
 import ViewerShell, { Segmented, ViewerError, ViewerLoading } from "../ViewerShell";
 import { FlowContext, FlowParagraph } from "./FlowBlocks";
+import { FlowPageShapes, isPageAnchored } from "./FlowShape";
 import { BlockMeasure, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
 import { px } from "./style";
 
@@ -119,9 +120,18 @@ function FlowPage({ section, plan, number }: { section: Section; plan: PagePlan;
       {plan.map((slice, i) => (
         <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
       ))}
+      <FlowPageShapes page={section.page} shapes={pageShapes(section, plan)} />
       <span className="flow-page__number">{number}</span>
     </section>
   );
+}
+
+/** 이 쪽에 놓인 문단들이 가진 쪽 기준 도형. 표를 잘라 넘긴 조각에서는 다시 그리지 않는다. */
+function pageShapes(section: Section, plan: PagePlan): Shape[] {
+  return plan
+    .filter((slice) => !slice.rows || slice.rows.start === 0)
+    .flatMap((slice) => section.paragraphs[slice.paragraph].inlines)
+    .filter((i): i is Extract<Inline, { type: "shape" }> => i.type === "shape" && isPageAnchored(i));
 }
 
 /** 문단 안 내용이 표 하나뿐이면 그 표. 이런 문단만 행 단위로 자른다. */

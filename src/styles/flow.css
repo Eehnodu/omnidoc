@@ -54,8 +54,71 @@
   user-select: none;
 }
 
+/* flow-root: 안에 든 도형의 margin이 문단 밖으로 새어 나와 쪽 배치 계산과 어긋나지 않게 한다 */
 .flow-p {
+  position: relative;
+  display: flow-root;
   margin: 0;
+}
+
+/* 쪽 배치는 문단 위 간격을 앞 문단과의 사이로 쟀으므로, 쪽 첫 문단 위에는 간격을 두지 않는다 */
+.flow-page > .flow-p:first-child {
+  margin-top: 0 !important;
+}
+
+/* ───────── 도형 · 글상자 ───────── */
+
+/* 글 뒤로 놓인 도형(z-index -1)이 종이 배경 위, 본문 아래에 깔리도록 쪽마다 쌓임 맥락을 만든다 */
+.flow-page,
+.flow-shape__text {
+  isolation: isolate;
+}
+
+.flow-shape {
+  position: relative;
+  flex: none;
+  text-indent: 0;
+}
+
+.flow-shape__body {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.flow-shape__text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+.flow-shape__text--middle {
+  justify-content: center;
+}
+
+.flow-shape__text--bottom {
+  justify-content: flex-end;
+}
+
+.flow-shape-inline {
+  display: inline-block;
+  vertical-align: bottom;
+  text-indent: 0;
+}
+
+.flow-shape-block {
+  display: block;
+  width: max-content;
+  text-indent: 0;
+}
+
+.flow-shape-float {
+  position: absolute;
+  text-indent: 0;
 }
 
 .flow-bullet {
