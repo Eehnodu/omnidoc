@@ -52,6 +52,20 @@
   text-indent: 0;
 }
 
+.flow-page__header,
+.flow-page__footer {
+  display: flex;
+  flex-direction: column;
+}
+
+.flow-page__band--middle {
+  justify-content: center;
+}
+
+.flow-page__band--bottom {
+  justify-content: flex-end;
+}
+
 .flow-page__number {
   display: flex;
   flex-direction: column;
@@ -211,6 +225,26 @@
 
 .flow-caption {
   padding: 4px 0;
+}
+
+/* 쪽 경계에서 행 안을 자른 표 조각 */
+.flow-table-split {
+  display: inline-block;
+  vertical-align: top;
+  text-indent: 0;
+}
+
+.flow-table-split__clip,
+.flow-table-split__body {
+  display: block;
+}
+
+.flow-table-split__clip {
+  overflow: hidden;
+}
+
+.flow-table-split .flow-table {
+  display: table;
 }
 
 .flow-table td {

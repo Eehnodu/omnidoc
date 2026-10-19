@@ -9,7 +9,7 @@ import ViewerShell, { Segmented, ViewerError, ViewerLoading } from "../ViewerShe
 import { FlowContext, FlowParagraph, NoteNumberContext, PageNumberContext } from "./FlowBlocks";
 import { withNotes } from "./notes";
 import { FlowPageShapes, isPageAnchored } from "./FlowShape";
-import { BlockMeasure, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
+import { BlockMeasure, isContinuation, maxChunkHeight, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
 import { charCss, px } from "./style";
 
 type Zoom = "75" | "100" | "125" | "150";
@@ -123,7 +123,7 @@ function pageInfos(doc: FlowDocument, plans: PagePlan[][][]): PageInfo[] {
       number += 1;
       const hide = { header: false, footer: false, pageNumber: false };
       for (const slice of columns.flat()) {
-        if (slice.rows && slice.rows.start > 0) continue;
+        if (isContinuation(slice)) continue;
         const p = section.paragraphs[slice.paragraph];
         if (p.pageNumberReset != null) number = p.pageNumberReset;
         if (p.hide) {
@@ -201,14 +201,14 @@ function FlowPage({ section, info }: { section: Section; info: PageInfo }) {
         )}
         <FlowPageShapes page={section.page} shapes={pageShapes(section, info.columns.flat())} />
         {header && (
-          <div className="flow-page__header" style={headerBox}>
+          <div className={`flow-page__header flow-page__band--${header.vAlign ?? "top"}`} style={headerBox}>
             {header.paragraphs.map((p, i) => (
               <FlowParagraph key={i} paragraph={p} />
             ))}
           </div>
         )}
         {footer && (
-          <div className="flow-page__footer" style={footerBox}>
+          <div className={`flow-page__footer flow-page__band--${footer.vAlign ?? "bottom"}`} style={footerBox}>
             {footer.paragraphs.map((p, i) => (
               <FlowParagraph key={i} paragraph={p} />
             ))}
@@ -250,7 +250,7 @@ function groupColumns(columns: PagePlan[], count: number, section: Section): Pag
   let page: PagePlan[] = [];
   for (const column of columns) {
     const first = column[0];
-    const breaksPage = first && (!first.rows || first.rows.start === 0) && section.paragraphs[first.paragraph].pageBreak;
+    const breaksPage = first && !isContinuation(first) && section.paragraphs[first.paragraph].pageBreak;
     if (breaksPage && page.length) {
       pages.push(page);
       page = [];
@@ -268,30 +268,46 @@ function groupColumns(columns: PagePlan[], count: number, section: Section): Pag
 /** 이 쪽에 놓인 문단들이 가진 쪽 기준 도형. 표를 잘라 넘긴 조각에서는 다시 그리지 않는다. */
 function pageShapes(section: Section, plan: PagePlan): Shape[] {
   return plan
-    .filter((slice) => !slice.rows || slice.rows.start === 0)
+    .filter((slice) => !isContinuation(slice))
     .flatMap((slice) => section.paragraphs[slice.paragraph].inlines)
     .filter((i): i is Extract<Inline, { type: "shape" }> => i.type === "shape" && isPageAnchored(i));
 }
 
-/** 문단 안 내용이 표 하나뿐이면 그 표. 이런 문단만 행 단위로 자른다. */
-function soleTable(p: Paragraph): Table | null {
-  const meaningful = p.inlines.filter((i) => !(i.type === "text" && !i.text.trim()));
-  return meaningful.length === 1 && meaningful[0].type === "table" ? meaningful[0] : null;
+/**
+ * 쪽 경계에서 행 단위로 자를 표: 문단의 마지막 표. 그 앞 내용(글 · 다른 표)은 첫 조각에,
+ * 뒤 내용은 마지막 조각에 붙인다.
+ */
+function splitTable(p: Paragraph): Table | null {
+  for (let k = p.inlines.length - 1; k >= 0; k--) {
+    const inline = p.inlines[k];
+    if (inline.type === "table") return inline;
+  }
+  return null;
+}
+
+/** 문단 안 표 중 n번째 (글자처럼 놓인 표만 문단 바로 아래에 있다) */
+function tableIndex(p: Paragraph, table: Table): number {
+  return p.inlines.filter((i) => i.type === "table").indexOf(table as Extract<Inline, { type: "table" }>);
 }
 
 function sliceParagraph(p: Paragraph, slice: PageSlice): Paragraph {
   const rows = slice.rows;
-  if (!rows) return p;
+  const target = splitTable(p);
+  if (!rows || !target) return p;
+  const at = p.inlines.indexOf(target as Inline);
+  const first = !isContinuation(slice);
+  const last = rows.end >= target.rows.length && rows.clip?.to == null;
   return {
     ...p,
-    inlines: p.inlines.flatMap((inline): Inline[] => {
-      if (inline.type !== "table") return rows.start === 0 ? [inline] : [];
+    inlines: p.inlines.flatMap((inline, k): Inline[] => {
+      if (k !== at) return (k < at ? first : last) ? [inline] : [];
+      if (inline.type !== "table") return [];
       const header = rows.header ? inline.rows.slice(0, inline.repeatRows) : [];
       // 캡션은 위쪽이면 첫 조각에만, 아래쪽이면 마지막 조각에만 그린다
-      const last = rows.end >= inline.rows.length;
       const side = inline.caption?.side === "bottom" ? "bottom" : "top";
-      const caption = (side === "top" && rows.start === 0) || (side === "bottom" && last) ? inline.caption : null;
-      return [{ ...inline, caption, rows: [...header, ...inline.rows.slice(rows.start, rows.end)] }];
+      const caption = (side === "top" && first) || (side === "bottom" && last) ? inline.caption : null;
+      const clip = rows.clip ? { ...rows.clip, header: header.length } : undefined;
+      return [{ ...inline, caption, clip, rows: [...header, ...inline.rows.slice(rows.start, rows.end)] }];
     }),
   };
 }
@@ -301,7 +317,7 @@ function sliceParagraph(p: Paragraph, slice: PageSlice): Paragraph {
 /** 화면 밖에 문서를 한 번 그려서 문단 · 표 행 높이를 재고, 쪽 배치를 계산한다. */
 function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plans: PagePlan[][][]) => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const tables = useMemo(() => doc.sections.map((s) => s.paragraphs.map(soleTable)), [doc]);
+  const tables = useMemo(() => doc.sections.map((s) => s.paragraphs.map(splitTable)), [doc]);
 
   useLayoutEffect(() => {
     let cancelled = false;
@@ -309,17 +325,18 @@ function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plan
     document.fonts.ready.then(() => {
       const root = ref.current;
       if (cancelled || !root) return;
-      const measured = doc.sections.map((section, s) => {
-        const blocks = measureBlocks(root.children[s] as HTMLElement, section, tables[s]);
+      const started = performance.now();
+      const measured =doc.sections.map((section, s) => {
         // 단 하나 높이로 채운 뒤, 다단이면 단 수만큼 묶어 한 쪽으로 만든다
         const box = bodyBox(section);
         const bodyHeight = box.height;
+        const blocks = measureBlocks(root.children[s] as HTMLElement, section, tables[s], bodyHeight);
         const plan = paginate(blocks, bodyHeight);
         return { blocks, bodyHeight, plan, pages: groupColumns(plan, box.columnCount, section) };
       });
       if (import.meta.env.DEV) {
         // 쪽 나눔 확인용: 콘솔에서 __omnidocLayout 으로 본다
-        (window as unknown as { __omnidocLayout: unknown }).__omnidocLayout = measured;
+        Object.assign(window, { __omnidocLayout: measured, __omnidocMeasureMs: Math.round(performance.now() - started) });
       }
       const plans = measured.map((m) => m.pages);
       onMeasured(plans);
@@ -342,7 +359,7 @@ function FlowMeasure({ doc, onMeasured }: { doc: FlowDocument; onMeasured: (plan
   );
 }
 
-function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)[]): BlockMeasure[] {
+function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)[], bodyHeight: number): BlockMeasure[] {
   const children = Array.from(el.children) as HTMLElement[];
   const tops = children.map((c) => c.getBoundingClientRect().top);
   const end = el.getBoundingClientRect().bottom;
@@ -351,7 +368,7 @@ function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)
     const node = children[i];
     const height = (i + 1 < children.length ? tops[i + 1] : end) - tops[i];
     const model = tables[i];
-    const tableEl = model ? (node.querySelector(":scope > table") as HTMLTableElement | null) : null;
+    const tableEl = model ? (node.querySelectorAll<HTMLTableElement>(":scope > table")[tableIndex(p, model)] ?? null) : null;
     if (!model || !tableEl) return { pageBreak: p.pageBreak, height };
 
     // 캡션은 표 상자 안에 들어가므로 첫 행 위 · 마지막 행 아래를 기준으로 잰다
@@ -359,6 +376,10 @@ function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)
     if (rows.length === 0) return { pageBreak: p.pageBreak, height };
     const box = tableEl.getBoundingClientRect();
     const top = rows[0].top - tops[i];
+    const reach = rowReach(model.rows.map((row) => row.map((c) => c.rowSpan)));
+    // 행 경계로 못 나누는 덩어리(병합 셀로 묶인 행들)가 반 쪽보다 크면 셀 안에서 자를 자리를 찾게 줄 위치를 잰다
+    const tallChunk = maxChunkHeight(rows.map((r) => r.height), reach) > bodyHeight / 2;
+    const units = tallChunk ? lineUnits(tableEl, rows[0].top, bodyHeight / 2) : undefined;
     const lastRowBottom = rows[rows.length - 1].bottom;
     return {
       pageBreak: p.pageBreak,
@@ -366,11 +387,48 @@ function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)
       table: {
         top,
         rowHeights: rows.map((r) => r.height),
-        reach: rowReach(model.rows.map((row) => row.map((c) => c.rowSpan))),
+        reach,
         repeatRows: model.repeatRows,
         captionBelow: Math.max(0, box.bottom - lastRowBottom),
         tail: Math.max(0, height - (box.bottom - tops[i])),
+        units,
       },
     };
   });
+}
+
+/**
+ * 표 안에서 가로로 자르면 안 되는 범위들: 글줄, 안쪽 표의 행(크면 그 안의 줄).
+ * 줄은 Range의 사각형으로 재고, origin(첫 행 위쪽) 기준으로 돌려준다.
+ */
+function lineUnits(table: HTMLTableElement, origin: number, limit: number): [number, number][] {
+  const out: [number, number][] = [];
+  const range = document.createRange();
+  const push = (r: DOMRect) => {
+    if (r.height > 0) out.push([r.top - origin, r.bottom - origin]);
+  };
+  const visitTable = (t: HTMLTableElement) => {
+    for (const tr of Array.from(t.rows)) {
+      const r = tr.getBoundingClientRect();
+      const tall = r.height > limit;
+      if (!tall) push(r);
+      // 큰 행은 칸마다, 여러 행에 걸친 병합 칸은 언제나 그 안의 줄로 잰다
+      for (const td of Array.from(tr.cells)) if (tall || td.rowSpan > 1) visitCell(td);
+    }
+  };
+  const visitCell = (cell: HTMLElement) => {
+    for (const p of Array.from(cell.children)) {
+      // 문단 안 표(한 겹 아래만)는 행 단위로, 나머지는 글줄 단위로
+      const nested = Array.from(p.querySelectorAll<HTMLTableElement>("table.flow-table")).filter(
+        (t) => t.parentElement?.closest(".flow-p") === p,
+      );
+      if (nested.length) nested.forEach(visitTable);
+      else {
+        range.selectNodeContents(p);
+        Array.from(range.getClientRects()).forEach(push);
+      }
+    }
+  };
+  visitTable(table);
+  return out;
 }

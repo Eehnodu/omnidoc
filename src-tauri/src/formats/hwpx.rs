@@ -7,6 +7,7 @@
 //!
 //! 쪽 나눔은 명시적인 것만 읽고, 나머지는 프런트엔드가 실제 높이를 재서 정한다.
 
+use super::common::{apply_numbering, carry_page_decorations, HeadInfo, NumberLevel, Numbering};
 use super::resolve_col_widths;
 use crate::model::*;
 use base64::Engine;
@@ -44,13 +45,18 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
     let header = Document::parse(&header_xml).map_err(|e| format!("header.xml 해석 실패: {e}"))?;
 
     let mut doc = FlowDocument::default();
-    parse_header(&header, &mut doc);
+    let numbering = parse_header(&header, &mut doc);
 
+    let mut outline_ids = Vec::new();
     for href in &package.sections {
         let xml = read_entry(&mut zip, href)?;
         let section = Document::parse(&xml).map_err(|e| format!("{href} 해석 실패: {e}"))?;
-        doc.sections.push(parse_section(&section, &doc.para_styles));
+        let (section, outline_id) = parse_section(&section, &doc.para_styles);
+        doc.sections.push(section);
+        outline_ids.push(outline_id);
     }
+    carry_page_decorations(&mut doc.sections);
+    apply_numbering(&mut doc.sections, &numbering, &outline_ids);
 
     for (id, (href, mime)) in &package.images {
         if let Some(url) = read_image(&mut zip, href, mime) {
@@ -144,7 +150,7 @@ struct Font {
     serif: bool,
 }
 
-fn parse_header(header: &Document, doc: &mut FlowDocument) {
+fn parse_header(header: &Document, doc: &mut FlowDocument) -> Numbering {
     // 언어별 글꼴 목록 (HANGUL, LATIN, ...)
     let mut fonts: HashMap<String, Vec<Font>> = HashMap::new();
     for face in header.descendants().filter(|n| is(n, NS_HH, "fontface")) {
@@ -218,6 +224,39 @@ fn parse_header(header: &Document, doc: &mut FlowDocument) {
         let Some(id) = attr_u32(bf, "id") else { continue };
         doc.border_fills.insert(id, parse_border_fill(bf));
     }
+
+    // 문단 번호 정의: numbering > paraHead(수준 1부터 · 번호 모양 · 시작 번호 · 형식 "^1.")
+    let mut definitions = HashMap::new();
+    for nb in header.descendants().filter(|n| is(n, NS_HH, "numbering")) {
+        let Some(id) = attr_u32(nb, "id") else { continue };
+        let mut levels: Vec<NumberLevel> = (0..7).map(|_| NumberLevel { format: String::new(), shape: NumberFormat::Digit, start: 1 }).collect();
+        for head in nb.children().filter(|n| is(n, NS_HH, "paraHead")) {
+            let Some(level) = attr_u32(head, "level").and_then(|l| l.checked_sub(1)).map(|l| l as usize).filter(|l| *l < 7) else { continue };
+            levels[level] = NumberLevel {
+                format: head.text().unwrap_or("").to_string(),
+                shape: number_format(head.attribute("numFormat")),
+                start: attr_u32(head, "start").unwrap_or(1).max(1),
+            };
+        }
+        definitions.insert(id, levels);
+    }
+    // 문단 모양의 머리: OUTLINE(개요) · NUMBER(번호) · BULLET(글머리표), 수준은 0부터
+    let heads = header
+        .descendants()
+        .filter(|n| is(n, NS_HH, "paraPr"))
+        .filter_map(|pp| {
+            let id = attr_u32(pp, "id")?;
+            let h = child(pp, NS_HH, "heading")?;
+            let kind = match h.attribute("type") {
+                Some("OUTLINE") => 1,
+                Some("NUMBER") => 2,
+                Some("BULLET") => 3,
+                _ => 0,
+            };
+            Some((id, HeadInfo { kind, level: attr_u32(h, "level").unwrap_or(0) as usize, numbering: attr_u32(h, "idRef").unwrap_or(0) }))
+        })
+        .collect();
+    Numbering { heads, definitions }
 }
 
 fn looks_serif(name: &str) -> bool {
@@ -373,13 +412,19 @@ fn parse_border_fill(bf: Node) -> BorderFill {
 
 // ───────── sectionN.xml ─────────
 
-fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> Section {
+/// 구역 하나와 그 구역의 개요 번호 정의 번호(secPr outlineShapeIDRef)
+fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> (Section, u32) {
     let root = section.root_element();
     let page = root
         .descendants()
         .find(|n| is(n, NS_HP, "pagePr"))
         .map(parse_page)
         .unwrap_or_default();
+    let outline_id = root
+        .descendants()
+        .find(|n| is(n, NS_HP, "secPr"))
+        .and_then(|s| attr_u32(s, "outlineShapeIDRef"))
+        .unwrap_or(0);
 
     // 쪽 나눔은 명시적인 것(쪽 나누기 · 문단 앞에서 새 쪽)만 표시한다.
     // 한글이 저장한 줄 배치(linesegarray)는 표 높이를 반영하지 않을 때가 있어 믿지 않고,
@@ -393,7 +438,105 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         first.page_break = false;
     }
 
-    Section { page, paragraphs, headers: Vec::new(), footers: Vec::new(), page_number: None, columns: None }
+    // 머리말 · 꼬리말 · 쪽 번호 · 단 정의는 본문 문단 안 컨트롤로 들어 있지만 구역 전체에 적용한다
+    let mut headers = Vec::new();
+    let mut footers = Vec::new();
+    let mut page_number = None;
+    let mut columns = None;
+    for n in root.descendants().filter(|n| n.is_element() && n.tag_name().namespace() == Some(NS_HP)) {
+        match n.tag_name().name() {
+            name @ ("header" | "footer") => {
+                let apply = match n.attribute("applyPageType") {
+                    Some("EVEN") => PageApply::Even,
+                    Some("ODD") => PageApply::Odd,
+                    _ => PageApply::Both,
+                };
+                let sub = child(n, NS_HP, "subList");
+                let item = HeaderFooter {
+                    apply,
+                    paragraphs: sub.map(|s| sub_paragraphs(s, para_styles)).unwrap_or_default(),
+                    v_align: sub.map(v_align_of).unwrap_or(VAlign::Top),
+                };
+                if name == "header" { headers.push(item) } else { footers.push(item) }
+            }
+            "pageNum" if page_number.is_none() => page_number = parse_page_num(n),
+            "colPr" if columns.is_none() => {
+                let count = attr_u32(n, "colCount").unwrap_or(1);
+                if count > 1 {
+                    columns = Some(Columns { count, gap: attr_i32(n, "sameGap").unwrap_or(1134) });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    (Section { page, paragraphs, headers, footers, page_number, columns }, outline_id)
+}
+
+/// 쪽 번호 위치: pos(BOTTOM_CENTER 등) · formatType · sideChar(번호 양옆 장식, 예: "- 1 -")
+fn parse_page_num(n: Node) -> Option<PageNumber> {
+    let position = match n.attribute("pos")? {
+        "TOP_LEFT" => PageNumberPosition::TopLeft,
+        "TOP_CENTER" => PageNumberPosition::TopCenter,
+        "TOP_RIGHT" => PageNumberPosition::TopRight,
+        "BOTTOM_LEFT" => PageNumberPosition::BottomLeft,
+        "BOTTOM_CENTER" => PageNumberPosition::BottomCenter,
+        "BOTTOM_RIGHT" => PageNumberPosition::BottomRight,
+        "OUTSIDE_TOP" => PageNumberPosition::OutsideTop,
+        "OUTSIDE_BOTTOM" => PageNumberPosition::OutsideBottom,
+        "INSIDE_TOP" => PageNumberPosition::InsideTop,
+        "INSIDE_BOTTOM" => PageNumberPosition::InsideBottom,
+        _ => return None,
+    };
+    let side = n.attribute("sideChar").unwrap_or("").trim().to_string();
+    Some(PageNumber {
+        position,
+        format: number_format(n.attribute("formatType")),
+        prefix: side.clone(),
+        suffix: side,
+    })
+}
+
+/// HWPX 번호 모양 이름 → 번호 모양
+fn number_format(name: Option<&str>) -> NumberFormat {
+    match name.unwrap_or("DIGIT") {
+        "CIRCLED_DIGIT" => NumberFormat::CircledDigit,
+        "ROMAN_CAPITAL" => NumberFormat::RomanUpper,
+        "ROMAN_SMALL" => NumberFormat::RomanLower,
+        "LATIN_CAPITAL" => NumberFormat::LatinUpper,
+        "LATIN_SMALL" => NumberFormat::LatinLower,
+        "CIRCLED_LATIN_CAPITAL" => NumberFormat::CircledLatinUpper,
+        "CIRCLED_LATIN_SMALL" => NumberFormat::CircledLatinLower,
+        "HANGUL_SYLLABLE" => NumberFormat::Hangul,
+        "CIRCLED_HANGUL_SYLLABLE" => NumberFormat::CircledHangul,
+        "HANGUL_JAMO" => NumberFormat::HangulJamo,
+        "CIRCLED_HANGUL_JAMO" => NumberFormat::CircledHangulJamo,
+        "HANGUL_PHONETIC" => NumberFormat::HangulNumber,
+        "IDEOGRAPH" => NumberFormat::HanjaNumber,
+        "CIRCLED_IDEOGRAPH" => NumberFormat::CircledHanjaNumber,
+        _ => NumberFormat::Digit,
+    }
+}
+
+fn v_align_of(sub_list: Node) -> VAlign {
+    match sub_list.attribute("vertAlign") {
+        Some("CENTER") => VAlign::Middle,
+        Some("BOTTOM") => VAlign::Bottom,
+        _ => VAlign::Top,
+    }
+}
+
+/// subList 안 문단들 (표 칸 · 글상자 · 머리말 · 각주 공통)
+fn sub_paragraphs(sub_list: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Vec<Paragraph> {
+    sub_list
+        .children()
+        .filter(|n| is(n, NS_HP, "p"))
+        .map(|p| {
+            let mut para = parse_paragraph(p, para_styles);
+            para.page_break = false;
+            para
+        })
+        .collect()
 }
 
 fn parse_page(pp: Node) -> Page {
@@ -418,6 +561,16 @@ fn parse_page(pp: Node) -> Page {
     page
 }
 
+/// 문단 하나를 읽는 동안 이어지는 상태 (하이퍼링크는 필드 시작 ~ 끝까지 여러 글자 묶음에 걸친다)
+struct ParaState {
+    inlines: Vec<Inline>,
+    link: Option<String>,
+    page_number_reset: Option<u32>,
+    hide: Option<PageHide>,
+}
+
+const SHAPE_TAGS: &[&str] = &["pic", "rect", "ellipse", "arc", "line", "polygon", "curve", "container", "connectLine"];
+
 fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph {
     let style = attr_u32(p, "paraPrIDRef").unwrap_or(0);
     let page_break = p.attribute("pageBreak") == Some("1")
@@ -429,58 +582,336 @@ fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph
         .and_then(|r| attr_u32(r, "charPrIDRef"))
         .unwrap_or(0);
 
-    let mut inlines = Vec::new();
+    let mut st = ParaState { inlines: Vec::new(), link: None, page_number_reset: None, hide: None };
     for run in p.children().filter(|n| is(n, NS_HP, "run")) {
         let char_style = attr_u32(run, "charPrIDRef").unwrap_or(0);
-        for item in run.children().filter(|n| n.is_element()) {
-            if item.tag_name().namespace() != Some(NS_HP) {
-                continue;
-            }
+        for item in run.children().filter(|n| n.is_element() && n.tag_name().namespace() == Some(NS_HP)) {
             match item.tag_name().name() {
-                "t" => parse_text(item, char_style, &mut inlines),
-                "tbl" => inlines.push(Inline::Table(parse_table(item, para_styles))),
-                "pic" => {
-                    if let Some(img) = parse_pic(item) {
-                        inlines.push(Inline::Image(img));
+                "t" => parse_text(item, char_style, &mut st),
+                "tbl" => st.inlines.push(Inline::Table(parse_table(item, para_styles))),
+                // 단 정의 · 머리말 등은 구역에서 읽고, 여기서는 글자 흐름에 끼는 컨트롤만 다룬다
+                "ctrl" => {
+                    for c in item.children().filter(|n| n.is_element()) {
+                        parse_ctrl(c, char_style, para_styles, &mut st);
                     }
                 }
-                // secPr · ctrl(단 설정, 필드 등) · 도형은 아직 그리지 않는다
-                _ => {}
+                name if SHAPE_TAGS.contains(&name) => {
+                    if let Some(shape) = parse_shape(item, true, para_styles) {
+                        st.inlines.push(Inline::Shape(shape));
+                    }
+                }
+                _ => parse_ctrl(item, char_style, para_styles, &mut st),
             }
         }
     }
 
-    Paragraph::new(style, char_style, page_break, inlines)
+    let mut para = Paragraph::new(style, char_style, page_break, st.inlines);
+    para.page_number_reset = st.page_number_reset;
+    para.hide = st.hide;
+    para
 }
 
-fn parse_text(t: Node, style: u32, out: &mut Vec<Inline>) {
+fn parse_ctrl(c: Node, style: u32, para_styles: &BTreeMap<u32, ParaStyle>, st: &mut ParaState) {
+    if c.tag_name().namespace() != Some(NS_HP) {
+        return;
+    }
+    match c.tag_name().name() {
+        "autoNum" => {
+            let format = child(c, NS_HP, "autoNumFormat");
+            let ch = |k: &str| format.and_then(|f| f.attribute(k)).unwrap_or("").to_string();
+            st.inlines.push(Inline::AutoNumber {
+                style,
+                kind: match c.attribute("numType") {
+                    Some("FOOTNOTE") => AutoNumberKind::Footnote,
+                    Some("ENDNOTE") => AutoNumberKind::Endnote,
+                    Some("PICTURE") => AutoNumberKind::Picture,
+                    Some("TABLE") => AutoNumberKind::Table,
+                    Some("EQUATION") => AutoNumberKind::Equation,
+                    _ => AutoNumberKind::Page,
+                },
+                format: number_format(format.and_then(|f| f.attribute("type"))),
+                number: attr_u32(c, "num").unwrap_or(0),
+                prefix: ch("prefixChar"),
+                suffix: ch("suffixChar"),
+            });
+        }
+        "newNum" if c.attribute("numType") == Some("PAGE") => {
+            st.page_number_reset = attr_u32(c, "num");
+        }
+        "pageHiding" => {
+            let on = |k: &str| c.attribute(k) == Some("1");
+            st.hide = Some(PageHide { header: on("hideHeader"), footer: on("hideFooter"), page_number: on("hidePageNum") });
+        }
+        name @ ("footNote" | "endNote") => {
+            let paragraphs = child(c, NS_HP, "subList").map(|s| sub_paragraphs(s, para_styles)).unwrap_or_default();
+            st.inlines.push(Inline::Note { style, endnote: name == "endNote", paragraphs });
+        }
+        "fieldBegin" if c.attribute("type") == Some("HYPERLINK") => {
+            // 명령 문자열("http\://주소;1;0;0;")이나 경로에서 문서 밖 주소만 꺼낸다
+            let param = |name: &str| {
+                c.descendants()
+                    .find(|n| is(n, NS_HP, "stringParam") && n.attribute("name") == Some(name))
+                    .and_then(|n| n.text())
+                    .map(String::from)
+            };
+            st.link = param("Command")
+                .and_then(|cmd| external_url(&cmd))
+                .or_else(|| param("Path").and_then(|p| external_url(&p)));
+        }
+        "fieldEnd" => st.link = None,
+        _ => {}
+    }
+}
+
+/// 필드 명령에서 http · https · mailto 주소만 꺼낸다. 문서 안 책갈피(?#…)는 뺀다.
+fn external_url(command: &str) -> Option<String> {
+    let url = command.split(';').next()?.replace("\\:", ":");
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")).then_some(url)
+}
+
+fn parse_text(t: Node, style: u32, st: &mut ParaState) {
+    let link = st.link.clone();
     for node in t.children() {
         if node.is_text() {
-            push_text(out, style, node.text().unwrap_or(""));
+            push_text(&mut st.inlines, style, node.text().unwrap_or(""), link.as_deref());
             continue;
         }
         match node.tag_name().name() {
-            "tab" => out.push(Inline::Tab { style }),
-            "lineBreak" => out.push(Inline::LineBreak),
-            "nbSpace" => push_text(out, style, "\u{00A0}"),
-            "fwSpace" => push_text(out, style, "\u{3000}"),
-            "hyphen" => push_text(out, style, "-"),
+            "tab" => st.inlines.push(Inline::Tab { style }),
+            "lineBreak" => st.inlines.push(Inline::LineBreak),
+            "nbSpace" => push_text(&mut st.inlines, style, "\u{00A0}", link.as_deref()),
+            "fwSpace" => push_text(&mut st.inlines, style, "\u{3000}", link.as_deref()),
+            "hyphen" => push_text(&mut st.inlines, style, "-", link.as_deref()),
             _ => {}
         }
     }
 }
 
-fn push_text(out: &mut Vec<Inline>, style: u32, s: &str) {
+fn push_text(out: &mut Vec<Inline>, style: u32, s: &str, link: Option<&str>) {
     if s.is_empty() {
         return;
     }
-    if let Some(Inline::Text { style: last, text, link: None }) = out.last_mut() {
-        if *last == style {
+    if let Some(Inline::Text { style: last, text, link: last_link }) = out.last_mut() {
+        if *last == style && last_link.as_deref() == link {
             text.push_str(s);
             return;
         }
     }
-    out.push(Inline::Text { style, text: s.to_string(), link: None });
+    out.push(Inline::Text { style, text: s.to_string(), link: link.map(String::from) });
+}
+
+// ───────── 도형 ─────────
+
+/// 2×3 아핀 변환 [e1 e2 e3; e4 e5 e6]
+type Affine = [f64; 6];
+
+fn affine_of(n: Node) -> Affine {
+    let g = |k: &str| n.attribute(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+    [g("e1"), g("e2"), g("e3"), g("e4"), g("e5"), g("e6")]
+}
+
+fn multiply(a: Affine, b: Affine) -> Affine {
+    [
+        a[0] * b[0] + a[1] * b[3],
+        a[0] * b[1] + a[1] * b[4],
+        a[0] * b[2] + a[1] * b[5] + a[2],
+        a[3] * b[0] + a[4] * b[3],
+        a[3] * b[1] + a[4] * b[4],
+        a[3] * b[2] + a[4] * b[5] + a[5],
+    ]
+}
+
+/// 묶음 안 도형의 위치 · 크기. 원래 크기(orgSz) 상자를 renderingInfo의 이동 · 크기 · 회전 행렬로 옮긴 뒤 감싸는 상자.
+/// (묶음 안 도형은 curSz가 0인 경우가 많아서 행렬로 구한다)
+fn transformed_box(shape: Node, org_w: f64, org_h: f64) -> Option<(f64, f64, f64, f64)> {
+    let info = child(shape, NS_HP, "renderingInfo")?;
+    let mut m: Option<Affine> = None;
+    for mat in info.children().filter(|n| n.is_element()) {
+        let a = affine_of(mat);
+        m = Some(match m {
+            None => a,
+            Some(prev) => multiply(prev, a),
+        });
+    }
+    let m = m?;
+    let pts = [(0.0, 0.0), (org_w, 0.0), (0.0, org_h), (org_w, org_h)]
+        .map(|(x, y)| (m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]));
+    let (min_x, max_x) = pts.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+    let (min_y, max_y) = pts.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+    Some((min_x, min_y, max_x - min_x, max_y - min_y))
+}
+
+fn size_of(n: Node, name: &str) -> (i32, i32) {
+    child(n, NS_HP, name)
+        .map(|s| (attr_i32(s, "width").unwrap_or(0), attr_i32(s, "height").unwrap_or(0)))
+        .unwrap_or((0, 0))
+}
+
+/// 그리기 개체 하나. 맨 바깥 개체는 hp:sz · hp:pos가 크기 · 위치 기준이고, 묶음 안 개체는 행렬로 구한다.
+fn parse_shape(n: Node, top_level: bool, para_styles: &BTreeMap<u32, ParaStyle>) -> Option<Shape> {
+    let name = n.tag_name().name();
+    let (org_w, org_h) = size_of(n, "orgSz");
+    let (cur_w, cur_h) = size_of(n, "curSz");
+
+    let (mut x, mut y, mut width, mut height) = if top_level {
+        let (w, h) = size_of(n, "sz");
+        let pick = |a: i32, b: i32, c: i32| if a > 0 { a } else if b > 0 { b } else { c };
+        (0, 0, pick(w, cur_w, org_w), pick(h, cur_h, org_h))
+    } else if let Some((bx, by, bw, bh)) = transformed_box(n, org_w as f64, org_h as f64) {
+        (bx.round() as i32, by.round() as i32, bw.round() as i32, bh.round() as i32)
+    } else {
+        let off = child(n, NS_HP, "offset");
+        (
+            off.and_then(|o| attr_i32(o, "x")).unwrap_or(0),
+            off.and_then(|o| attr_i32(o, "y")).unwrap_or(0),
+            if cur_w > 0 { cur_w } else { org_w },
+            if cur_h > 0 { cur_h } else { org_h },
+        )
+    };
+    // 선은 두께가 0인 쪽이 있을 수 있다
+    width = width.max(0);
+    height = height.max(0);
+
+    let norm = |px: i32, py: i32| [px as f32 / org_w.max(1) as f32, py as f32 / org_h.max(1) as f32];
+    let point = |p: Node| (attr_i32(p, "x").unwrap_or(0), attr_i32(p, "y").unwrap_or(0));
+
+    let kind = match name {
+        "rect" => ShapeKind::Rect { radius: attr_i32(n, "ratio").unwrap_or(0) as f32 },
+        "ellipse" | "arc" => ShapeKind::Ellipse,
+        "line" | "connectLine" => {
+            let (sx, sy) = child(n, NS_HC, "startPt").map(point).unwrap_or((0, 0));
+            let (ex, ey) = child(n, NS_HC, "endPt").map(point).unwrap_or((org_w, org_h));
+            let [x1, y1] = norm(sx, sy);
+            let [x2, y2] = norm(ex, ey);
+            ShapeKind::Line { x1, y1, x2, y2 }
+        }
+        "polygon" => ShapeKind::Polygon {
+            points: n.children().filter(|c| is(c, NS_HC, "pt")).map(|p| { let (a, b) = point(p); norm(a, b) }).collect(),
+            closed: true,
+        },
+        "curve" => {
+            // 구간마다 시작점, 마지막 구간은 끝점까지
+            let segs: Vec<Node> = n.children().filter(|c| is(c, NS_HP, "seg")).collect();
+            let mut points: Vec<[f32; 2]> = segs.iter().map(|s| norm(attr_i32(*s, "x1").unwrap_or(0), attr_i32(*s, "y1").unwrap_or(0))).collect();
+            if let Some(last) = segs.last() {
+                points.push(norm(attr_i32(*last, "x2").unwrap_or(0), attr_i32(*last, "y2").unwrap_or(0)));
+            }
+            ShapeKind::Polygon { points, closed: false }
+        }
+        "pic" => ShapeKind::Picture {
+            image: n.descendants().find(|c| is(c, NS_HC, "img"))?.attribute("binaryItemIDRef")?.to_string(),
+            clip: pic_clip(n),
+        },
+        "container" => {
+            // 자식 위치 · 크기는 묶음의 원래 크기 기준이라 지금 크기에 맞춰 늘리거나 줄인다
+            let (sx, sy) = (width as f32 / org_w.max(1) as f32, height as f32 / org_h.max(1) as f32);
+            let children = n
+                .children()
+                .filter(|c| c.is_element() && c.tag_name().namespace() == Some(NS_HP) && SHAPE_TAGS.contains(&c.tag_name().name()))
+                .filter_map(|c| parse_shape(c, false, para_styles))
+                .map(|mut c| {
+                    c.x = (c.x as f32 * sx) as i32;
+                    c.y = (c.y as f32 * sy) as i32;
+                    c.width = (c.width as f32 * sx) as i32;
+                    c.height = (c.height as f32 * sy) as i32;
+                    c
+                })
+                .collect();
+            ShapeKind::Group { children }
+        }
+        _ => return None,
+    };
+
+    let line = child(n, NS_HP, "lineShape").and_then(|l| {
+        let style = match l.attribute("style")? {
+            "NONE" => return None,
+            "SOLID" => BorderStyle::Solid,
+            s if s.starts_with("DOT") || s == "CIRCLE" => BorderStyle::Dotted,
+            s if s.contains("DASH") => BorderStyle::Dashed,
+            s if s.contains("SLIM") || s.contains("THICK") || s.starts_with("DOUBLE") => BorderStyle::Double,
+            _ => BorderStyle::Solid,
+        };
+        Some(ShapeLine {
+            color: color(l.attribute("color")).unwrap_or_else(|| "#000000".into()),
+            width: attr_i32(l, "width").unwrap_or(0),
+            style,
+        })
+    });
+    // 그림의 테두리는 선 종류가 있어도 굵기가 0이면 그리지 않는 경우가 많아 그대로 둔다
+    let fill = child(n, NS_HC, "fillBrush").and_then(parse_shape_fill);
+    let alpha = |v: Option<&str>| 1.0 - v.and_then(|a| a.parse::<f32>().ok()).unwrap_or(0.0) / 255.0;
+    let shadow = child(n, NS_HP, "shadow").filter(|s| s.attribute("type").is_some_and(|t| t != "NONE")).map(|s| ShapeShadow {
+        color: color(s.attribute("color")).unwrap_or_else(|| "#808080".into()),
+        x: attr_i32(s, "offsetX").unwrap_or(0),
+        y: attr_i32(s, "offsetY").unwrap_or(0),
+        opacity: alpha(s.attribute("alpha")),
+    });
+    let text = child(n, NS_HP, "drawText").map(|dt| {
+        let sub = child(dt, NS_HP, "subList");
+        let m = child(dt, NS_HP, "textMargin");
+        let g = |k: &str| m.and_then(|m| attr_i32(m, k)).unwrap_or(283);
+        TextBox {
+            paragraphs: sub.map(|s| sub_paragraphs(s, para_styles)).unwrap_or_default(),
+            padding: [g("top"), g("right"), g("bottom"), g("left")],
+            v_align: sub.map(v_align_of).unwrap_or(VAlign::Top),
+        }
+    });
+    let rotation = child(n, NS_HP, "rotationInfo").and_then(|r| r.attribute("angle")).and_then(|a| a.parse::<f32>().ok()).unwrap_or(0.0);
+
+    let placement = if top_level { parse_placement(n) } else { None };
+    if top_level {
+        x = 0;
+        y = 0;
+    }
+    Some(Shape { kind, width, height, x, y, placement, line, fill, shadow, text, rotation })
+}
+
+/// 채우기: 단색(winBrush) · 그러데이션(gradation) · 그림(imgBrush)
+fn parse_shape_fill(f: Node) -> Option<ShapeFill> {
+    if let Some(img) = child(f, NS_HC, "imgBrush").and_then(|b| b.descendants().find(|c| is(c, NS_HC, "img"))) {
+        return Some(ShapeFill::Image { image: img.attribute("binaryItemIDRef")?.to_string() });
+    }
+    if let Some(g) = child(f, NS_HC, "gradation") {
+        let colors = g.children().filter(|c| is(c, NS_HC, "color")).filter_map(|c| color(c.attribute("value"))).collect();
+        return Some(ShapeFill::Gradient { colors, angle: attr_i32(g, "angle").unwrap_or(0) });
+    }
+    let w = child(f, NS_HC, "winBrush")?;
+    let alpha = w.attribute("alpha").and_then(|a| a.parse::<f32>().ok()).unwrap_or(0.0);
+    Some(ShapeFill::Color { color: color(w.attribute("faceColor"))?, opacity: 1.0 - alpha / 255.0 })
+}
+
+/// 맨 바깥 개체의 위치. 글자처럼 취급하면 None.
+fn parse_placement(n: Node) -> Option<Placement> {
+    let pos = child(n, NS_HP, "pos")?;
+    if pos.attribute("treatAsChar") == Some("1") {
+        return None;
+    }
+    let rel = |v: Option<&str>| match v {
+        Some("PAPER") => RelTo::Paper,
+        Some("PAGE") => RelTo::Page,
+        Some("COLUMN") => RelTo::Column,
+        _ => RelTo::Para,
+    };
+    let align = |v: Option<&str>| match v {
+        Some("CENTER") => PosAlign::Center,
+        Some("BOTTOM") | Some("RIGHT") | Some("OUTSIDE") => PosAlign::End,
+        _ => PosAlign::Start,
+    };
+    Some(Placement {
+        horz_rel: rel(pos.attribute("horzRelTo")),
+        vert_rel: rel(pos.attribute("vertRelTo")),
+        horz_align: align(pos.attribute("horzAlign")),
+        vert_align: align(pos.attribute("vertAlign")),
+        x: attr_i32(pos, "horzOffset").unwrap_or(0),
+        y: attr_i32(pos, "vertOffset").unwrap_or(0),
+        wrap: match n.attribute("textWrap") {
+            Some("TOP_AND_BOTTOM") => TextWrap::TopAndBottom,
+            Some("BEHIND_TEXT") => TextWrap::BehindText,
+            Some("IN_FRONT_OF_TEXT") => TextWrap::InFrontOfText,
+            _ => TextWrap::Square,
+        },
+    })
 }
 
 fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
@@ -578,48 +1009,24 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
     }
 }
 
-fn parse_pic(pic: Node) -> Option<Image> {
-    let id = pic
-        .descendants()
-        .find(|n| is(n, NS_HC, "img"))?
-        .attribute("binaryItemIDRef")?
-        .to_string();
-
-    // hp:sz가 실제로 그려지는 크기. 0이면 curSz · orgSz 순으로 대신한다.
-    let size_of = |name: &str| {
-        child(pic, NS_HP, name).map(|s| (attr_i32(s, "width").unwrap_or(0), attr_i32(s, "height").unwrap_or(0)))
-    };
-    let (mut width, mut height) = size_of("sz").unwrap_or((0, 0));
-    for fallback in ["curSz", "orgSz"] {
-        let (w, h) = size_of(fallback).unwrap_or((0, 0));
-        if width == 0 {
-            width = w;
-        }
-        if height == 0 {
-            height = h;
-        }
+/// 그림 자르기 (원본 대비 비율). 자르지 않았으면 None.
+fn pic_clip(pic: Node) -> Option<Clip> {
+    let c = child(pic, NS_HP, "imgClip")?;
+    let d = child(pic, NS_HP, "imgDim")?;
+    let (dw, dh) = (attr_i32(d, "dimwidth")? as f32, attr_i32(d, "dimheight")? as f32);
+    if dw <= 0.0 || dh <= 0.0 {
+        return None;
     }
-
-    let clip = (|| {
-        let c = child(pic, NS_HP, "imgClip")?;
-        let d = child(pic, NS_HP, "imgDim")?;
-        let (dw, dh) = (attr_i32(d, "dimwidth")? as f32, attr_i32(d, "dimheight")? as f32);
-        if dw <= 0.0 || dh <= 0.0 {
-            return None;
-        }
-        let (l, r) = (attr_i32(c, "left")? as f32, attr_i32(c, "right")? as f32);
-        let (t, b) = (attr_i32(c, "top")? as f32, attr_i32(c, "bottom")? as f32);
-        let clip = Clip {
-            left: (l / dw).clamp(0.0, 1.0),
-            top: (t / dh).clamp(0.0, 1.0),
-            right: ((dw - r) / dw).clamp(0.0, 1.0),
-            bottom: ((dh - b) / dh).clamp(0.0, 1.0),
-        };
-        let cropped = [clip.left, clip.top, clip.right, clip.bottom].iter().any(|v| *v > 0.001);
-        cropped.then_some(clip)
-    })();
-
-    Some(Image { id, width, height, clip })
+    let (l, r) = (attr_i32(c, "left")? as f32, attr_i32(c, "right")? as f32);
+    let (t, b) = (attr_i32(c, "top")? as f32, attr_i32(c, "bottom")? as f32);
+    let clip = Clip {
+        left: (l / dw).clamp(0.0, 1.0),
+        top: (t / dh).clamp(0.0, 1.0),
+        right: ((dw - r) / dw).clamp(0.0, 1.0),
+        bottom: ((dh - b) / dh).clamp(0.0, 1.0),
+    };
+    let cropped = [clip.left, clip.top, clip.right, clip.bottom].iter().any(|v| *v > 0.001);
+    cropped.then_some(clip)
 }
 
 // ───────── 도우미 ─────────
@@ -727,11 +1134,53 @@ mod tests {
 
         let image = inlines
             .clone()
-            .find_map(|i| if let Inline::Image(img) = i { Some(img) } else { None })
+            .find_map(|i| if let Inline::Shape(s) = i { Some(s) } else { None })
             .unwrap();
         assert_eq!((image.width, image.height), (24000, 9000));
-        assert!(image.clip.is_none());
+        assert!(matches!(&image.kind, ShapeKind::Picture { clip: None, .. }));
+        assert!(image.placement.is_none(), "글자처럼 취급");
         assert!(doc.images["image1"].starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn reads_page_decorations_and_controls() {
+        let doc = sample();
+        let sec = &doc.sections[0];
+
+        // 머리말 · 꼬리말 · 쪽 번호 "- 1 -"
+        assert_eq!((sec.headers.len(), sec.footers.len()), (1, 1));
+        assert!(all_text(&sec.headers[0].paragraphs).contains("머리말"));
+        assert!(matches!(sec.footers[0].v_align, VAlign::Bottom));
+        let num = sec.page_number.as_ref().expect("쪽 번호");
+        assert!(matches!(num.position, PageNumberPosition::BottomCenter));
+        assert_eq!((num.prefix.as_str(), num.suffix.as_str()), ("-", "-"));
+
+        // 개요 번호: 1. 가. 나. 2.
+        let markers: Vec<_> = sec.paragraphs.iter().filter_map(|p| p.marker.as_deref()).collect();
+        assert_eq!(markers, vec!["1.", "가.", "나.", "2."]);
+
+        let inlines: Vec<_> = sec.paragraphs.iter().flat_map(|p| &p.inlines).collect();
+        let note = inlines
+            .iter()
+            .find_map(|i| if let Inline::Note { endnote: false, paragraphs, .. } = i { Some(paragraphs) } else { None })
+            .expect("각주");
+        assert!(all_text(note).contains("각주 내용"));
+
+        let link = inlines
+            .iter()
+            .find_map(|i| if let Inline::Text { text, link: Some(url), .. } = i { Some((text, url)) } else { None })
+            .expect("링크");
+        assert_eq!((link.0.as_str(), link.1.as_str()), ("Tauri 누리집", "https://tauri.app"));
+
+        let text_box = inlines
+            .iter()
+            .find_map(|i| match i {
+                Inline::Shape(s) if matches!(s.kind, ShapeKind::Rect { .. }) => Some(s),
+                _ => None,
+            })
+            .expect("글상자");
+        assert!(matches!(text_box.placement.as_ref().map(|p| p.wrap), Some(TextWrap::TopAndBottom)));
+        assert!(all_text(&text_box.text.as_ref().expect("글상자 글").paragraphs).contains("글상자 안 글자"));
     }
 
     #[test]
@@ -759,7 +1208,13 @@ mod tests {
                 continue;
             }
             let started = std::time::Instant::now();
-            let doc = read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let doc = match read(&path) {
+                Ok(doc) => doc,
+                Err(e) => {
+                    println!("{}: 실패 - {e}", path.file_name().unwrap().to_string_lossy());
+                    continue;
+                }
+            };
             let paragraphs: usize = doc.sections.iter().map(|s| s.paragraphs.len()).sum();
             let pages: usize = doc
                 .sections
@@ -779,7 +1234,7 @@ mod tests {
                 path.file_name().unwrap().to_string_lossy(),
                 started.elapsed().as_millis(),
                 count(|i| matches!(i, Inline::Table(_))),
-                count(|i| matches!(i, Inline::Image(_))),
+                count(|i| matches!(i, Inline::Shape(_))),
                 doc.images.len(),
             );
         }

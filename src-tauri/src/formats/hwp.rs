@@ -10,6 +10,7 @@
 //! 결과는 HWPX와 같은 공통 모델(crate::model)이다. 참조 id도 HWPX와 같게 맞춘다
 //! (글자 · 문단 모양은 0부터, 테두리/배경은 1부터).
 
+use super::common::{apply_numbering, carry_page_decorations, HeadInfo, NumberLevel, Numbering};
 use super::resolve_col_widths;
 use crate::model::*;
 use base64::Engine;
@@ -113,14 +114,14 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         }
         let data = header.unpack(raw)?;
         let recs = records(&data)?;
-        outline_ids.push(outline_numbering_id(&recs));
+        outline_ids.push(outline_numbering_id(&recs) as u32);
         doc.sections.push(parse_section(&recs, &header));
     }
     if doc.sections.is_empty() {
         return Err("본문(BodyText)이 없는 문서입니다.".into());
     }
     carry_page_decorations(&mut doc.sections);
-    apply_numbering(&mut doc.sections, &info, &outline_ids);
+    apply_numbering(&mut doc.sections, &info.numbering, &outline_ids);
 
     for (index, bin) in info.bin_data.iter().enumerate() {
         let Some(bin) = bin else { continue };
@@ -346,24 +347,8 @@ struct BinItem {
     compress: u32,
 }
 
-/// 문단 번호 정의 한 수준: 형식 문자열("^1." 등) · 번호 모양 · 시작 번호
-struct NumberLevel {
-    format: String,
-    shape: NumberFormat,
-    start: u32,
-}
-
-/// 문단 모양의 머리 정보: 종류(1 개요 · 2 번호 · 3 글머리표) · 수준(0부터) · 번호 정의 번호(1부터)
-#[derive(Clone, Copy)]
-struct HeadInfo {
-    kind: u32,
-    level: usize,
-    numbering: u16,
-}
-
 struct DocInfo {
-    numberings: Vec<Vec<NumberLevel>>,
-    heads: Vec<HeadInfo>,
+    numbering: Numbering,
     char_styles: std::collections::BTreeMap<u32, CharStyle>,
     para_styles: std::collections::BTreeMap<u32, ParaStyle>,
     border_fills: std::collections::BTreeMap<u32, BorderFill>,
@@ -444,15 +429,20 @@ impl DocInfo {
             })
             .collect();
 
-        let heads = para_shapes
-            .iter()
-            .map(|d| {
-                let attr = u32_at(d, 0);
-                HeadInfo { kind: bits(attr, 23, 24), level: bits(attr, 25, 27) as usize, numbering: u16_at(d, 30) }
-            })
-            .collect();
+        // 문단 모양마다 머리 정보, 번호 정의는 1부터 센 번호로
+        let numbering = Numbering {
+            heads: para_shapes
+                .iter()
+                .enumerate()
+                .map(|(i, d)| {
+                    let attr = u32_at(d, 0);
+                    (i as u32, HeadInfo { kind: bits(attr, 23, 24), level: bits(attr, 25, 27) as usize, numbering: u16_at(d, 30) as u32 })
+                })
+                .collect(),
+            definitions: numberings.into_iter().enumerate().map(|(i, levels)| (i as u32 + 1, levels)).collect(),
+        };
 
-        Ok(Self { numberings, heads, char_styles, para_styles, border_fills, bin_data })
+        Ok(Self { numbering, char_styles, para_styles, border_fills, bin_data })
     }
 }
 
@@ -678,13 +668,17 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
                     _ => PageApply::Both,
                 };
                 let kids = children(recs, c);
-                let paragraphs = kids
-                    .iter()
-                    .position(|&j| recs[j].tag == TAG_LIST_HEADER)
-                    .map(|lh| list_paragraphs(recs, &kids, lh, header))
-                    .unwrap_or_default();
+                let lh = kids.iter().position(|&j| recs[j].tag == TAG_LIST_HEADER);
+                let paragraphs = lh.map(|lh| list_paragraphs(recs, &kids, lh, header)).unwrap_or_default();
+                // 문단 목록 머리 속성 5~6비트: 세로 정렬
+                let v_align = match lh.map(|lh| bits(u32_at(recs[kids[lh]].data, 4), 5, 6)) {
+                    Some(1) => VAlign::Middle,
+                    Some(2) => VAlign::Bottom,
+                    _ if id == CTRL_FOOTER_TEXT => VAlign::Bottom,
+                    _ => VAlign::Top,
+                };
                 let target = if id == CTRL_HEADER_TEXT { &mut headers } else { &mut footers };
-                target.push(HeaderFooter { apply, paragraphs });
+                target.push(HeaderFooter { apply, paragraphs, v_align });
             }
             CTRL_PAGE_NUMBER => page_number = parse_page_number(d),
             _ => {}
@@ -700,142 +694,6 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
         .map(|(count, gap)| Columns { count, gap });
 
     Section { page, paragraphs, headers, footers, page_number, columns }
-}
-
-/// 문단 번호 · 개요 번호를 문서 순서대로 세어 각 문단의 marker에 적는다.
-/// 번호 정의마다 수준별 카운터를 두고, 윗수준 번호가 오르면 아랫수준은 처음부터 다시 센다.
-fn apply_numbering(sections: &mut [Section], info: &DocInfo, outline_ids: &[u16]) {
-    let mut counters: HashMap<u16, [Option<u32>; 7]> = HashMap::new();
-
-    fn visit(
-        paragraphs: &mut [Paragraph],
-        outline_id: u16,
-        info: &DocInfo,
-        counters: &mut HashMap<u16, [Option<u32>; 7]>,
-    ) {
-        for p in paragraphs {
-            if let Some(head) = info.heads.get(p.style as usize) {
-                let id = match head.kind {
-                    1 => outline_id,
-                    2 => head.numbering,
-                    _ => 0,
-                };
-                if let Some(levels) = id.checked_sub(1).and_then(|i| info.numberings.get(i as usize)) {
-                    let level = head.level.min(6);
-                    let c = counters.entry(id).or_insert([None; 7]);
-                    c[level] = Some(c[level].map_or(levels[level].start, |n| n + 1));
-                    for deeper in c.iter_mut().skip(level + 1) {
-                        *deeper = None;
-                    }
-                    p.marker = Some(format_number_text(&levels[level].format, levels, c));
-                }
-            }
-            for inline in &mut p.inlines {
-                match inline {
-                    Inline::Table(t) => {
-                        for cell in t.rows.iter_mut().flatten() {
-                            visit(&mut cell.paragraphs, outline_id, info, counters);
-                        }
-                    }
-                    Inline::Shape(s) => {
-                        if let Some(text) = &mut s.text {
-                            visit(&mut text.paragraphs, outline_id, info, counters);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    for (section, &outline_id) in sections.iter_mut().zip(outline_ids) {
-        visit(&mut section.paragraphs, outline_id, info, &mut counters);
-    }
-}
-
-/// "^1.^2)" 같은 형식 문자열의 ^n 자리에 n수준 번호를 그 수준의 번호 모양으로 넣는다.
-/// 아직 세지 않은 윗수준은 시작 번호로 쓴다.
-fn format_number_text(format: &str, levels: &[NumberLevel], counters: &[Option<u32>; 7]) -> String {
-    let mut out = String::new();
-    let mut chars = format.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '^' {
-            if let Some(d) = chars.peek().and_then(|c| c.to_digit(10)).filter(|d| (1..=7).contains(d)) {
-                chars.next();
-                let i = d as usize - 1;
-                let n = counters[i].unwrap_or(levels[i].start);
-                out.push_str(&format_number(n, levels[i].shape));
-                continue;
-            }
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// 번호 모양대로 숫자를 글자로 (프런트엔드 numberShape.ts와 같은 규칙)
-fn format_number(n: u32, shape: NumberFormat) -> String {
-    const HANGUL: &[char] = &['가', '나', '다', '라', '마', '바', '사', '아', '자', '차', '카', '타', '파', '하'];
-    const JAMO: &[char] = &['ㄱ', 'ㄴ', 'ㄷ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅅ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
-    let circled = |base: u32, max: u32| if (1..=max).contains(&n) { char::from_u32(base + n - 1).map(String::from) } else { None };
-    let roman = |n: u32| {
-        let table = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")];
-        let mut n = n;
-        let mut s = String::new();
-        for (v, r) in table {
-            while n >= v {
-                s.push_str(r);
-                n -= v;
-            }
-        }
-        s
-    };
-    let latin = |base: u8| {
-        let ch = (base + ((n - 1) % 26) as u8) as char;
-        ch.to_string().repeat(((n - 1) / 26 + 1) as usize)
-    };
-    if n == 0 {
-        return "0".into();
-    }
-    let text = match shape {
-        NumberFormat::CircledDigit => circled(0x2460, 20),
-        NumberFormat::RomanUpper => Some(roman(n)),
-        NumberFormat::RomanLower => Some(roman(n).to_lowercase()),
-        NumberFormat::LatinUpper => Some(latin(b'A')),
-        NumberFormat::LatinLower => Some(latin(b'a')),
-        NumberFormat::CircledLatinUpper => circled(0x24B6, 26),
-        NumberFormat::CircledLatinLower => circled(0x24D0, 26),
-        NumberFormat::Hangul => Some(HANGUL[((n - 1) as usize) % HANGUL.len()].to_string()),
-        NumberFormat::CircledHangul => circled(0x326E, 14),
-        NumberFormat::HangulJamo => Some(JAMO[((n - 1) as usize) % JAMO.len()].to_string()),
-        NumberFormat::CircledHangulJamo => circled(0x3260, 14),
-        NumberFormat::CircledHanjaNumber => circled(0x3280, 10),
-        _ => None,
-    };
-    text.unwrap_or_else(|| n.to_string())
-}
-
-/// 머리말 · 꼬리말 · 쪽 번호는 새로 정하기 전까지 다음 구역에도 이어진다 (적용 쪽 종류별로).
-fn carry_page_decorations(sections: &mut [Section]) {
-    fn carry(prev: &[HeaderFooter], current: &mut Vec<HeaderFooter>) {
-        for item in prev {
-            let same = |h: &HeaderFooter| std::mem::discriminant(&h.apply) == std::mem::discriminant(&item.apply);
-            // 양쪽용을 새로 정했으면 짝수/홀수용도 그것으로 바뀐 것으로 본다
-            let overridden = current.iter().any(|h| same(h) || matches!(h.apply, PageApply::Both));
-            if !overridden {
-                current.push(item.clone());
-            }
-        }
-    }
-    for i in 1..sections.len() {
-        let (before, after) = sections.split_at_mut(i);
-        let (prev, cur) = (&before[i - 1], &mut after[0]);
-        carry(&prev.headers, &mut cur.headers);
-        carry(&prev.footers, &mut cur.footers);
-        if cur.page_number.is_none() {
-            cur.page_number = prev.page_number.clone();
-        }
-    }
 }
 
 /// kids[lh]의 문단 목록 머리(LIST_HEADER) 뒤에 형제로 이어지는 문단들
@@ -995,11 +853,15 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                                     4 => AutoNumberKind::Table,
                                     _ => AutoNumberKind::Equation,
                                 };
+                                // 번호(u16) 뒤로 사용자 기호 · 앞 · 뒤 장식 문자(u16)
+                                let ch = |p: usize| char::from_u32(u16_at(d, p) as u32).filter(|c| *c != '\0').map(String::from).unwrap_or_default();
                                 inlines.push(Inline::AutoNumber {
                                     style: run_style,
                                     kind,
                                     format: NumberFormat::from_hwp(bits(attr, 4, 11)),
                                     number: u16_at(d, 8) as u32,
+                                    prefix: ch(12),
+                                    suffix: ch(14),
                                 });
                             }
                             // 새 번호로 시작: 종류가 쪽 번호(0)일 때만 쓴다
@@ -1436,7 +1298,6 @@ fn fix_image_clips<R: Read + Seek>(doc: &mut FlowDocument, bins: &[Option<BinIte
         for p in paragraphs {
             for inline in &mut p.inlines {
                 match inline {
-                    Inline::Image(img) => fix(&img.id, &mut img.clip),
                     Inline::Shape(shape) => walk_shape(shape, fix),
                     Inline::Table(t) => {
                         for cell in t.rows.iter_mut().flatten() {
@@ -1565,10 +1426,10 @@ mod tests {
 
     #[test]
     fn carries_headers_and_page_number_to_next_sections() {
-        let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![] };
+        let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom };
         let mut sections = vec![
-            Section { page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![] }], footers: vec![footer], page_number: None, columns: None },
-            Section { page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![] }], footers: vec![], page_number: None, columns: None },
+            Section { page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top }], footers: vec![footer], page_number: None, columns: None },
+            Section { page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top }], footers: vec![], page_number: None, columns: None },
         ];
         sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
         carry_page_decorations(&mut sections);
@@ -1589,17 +1450,15 @@ mod tests {
             level("(^6)", NumberFormat::Hangul),
             level("^7", NumberFormat::CircledDigit),
         ];
-        let info = DocInfo {
-            numberings: vec![levels],
-            heads: vec![
-                HeadInfo { kind: 0, level: 0, numbering: 0 },
-                HeadInfo { kind: 1, level: 0, numbering: 0 },
-                HeadInfo { kind: 1, level: 1, numbering: 0 },
-            ],
-            char_styles: Default::default(),
-            para_styles: Default::default(),
-            border_fills: Default::default(),
-            bin_data: vec![],
+        let numbering = Numbering {
+            heads: [
+                (0, HeadInfo { kind: 0, level: 0, numbering: 0 }),
+                (1, HeadInfo { kind: 1, level: 0, numbering: 0 }),
+                (2, HeadInfo { kind: 1, level: 1, numbering: 0 }),
+            ]
+            .into_iter()
+            .collect(),
+            definitions: [(1, levels)].into_iter().collect(),
         };
         let para = |style| Paragraph::new(style, 0, false, vec![]);
         let mut sections = vec![Section {
@@ -1610,11 +1469,11 @@ mod tests {
             page_number: None,
             columns: None,
         }];
-        apply_numbering(&mut sections, &info, &[1]);
+        apply_numbering(&mut sections, &numbering, &[1]);
         let markers: Vec<_> = sections[0].paragraphs.iter().map(|p| p.marker.clone()).collect();
         let s = |v: &str| Some(v.to_string());
         assert_eq!(markers, vec![s("1."), s("가."), s("나."), None, s("2."), s("가.")]);
-        assert_eq!(format_number_text("^1.^2.", &info.numberings[0], &[Some(3), Some(2), None, None, None, None, None]), "3.나.");
+        assert_eq!(super::super::common::format_number_text("^1.^2.", &numbering.definitions[&1], &[Some(3), Some(2), None, None, None, None, None]), "3.나.");
     }
 
     #[test]
@@ -1664,7 +1523,7 @@ mod tests {
                         started.elapsed().as_millis(),
                         doc.sections.len(),
                         inlines().filter(|i| matches!(i, Inline::Table(_))).count(),
-                        inlines().filter(|i| matches!(i, Inline::Image(_))).count(),
+                        inlines().filter(|i| matches!(i, Inline::Shape(_))).count(),
                         doc.images.len(),
                         doc.char_styles.len(),
                         doc.para_styles.len(),

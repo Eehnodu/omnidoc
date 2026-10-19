@@ -1,22 +1,45 @@
 import { describe, expect, it } from "vitest";
-import { BlockMeasure, paginate, rowReach } from "./paginate";
+import { BlockMeasure, maxChunkHeight, paginate, rowReach, safeCut } from "./paginate";
 
 const text = (height: number, pageBreak = false): BlockMeasure => ({ height, pageBreak });
 
 const table = (
   rowHeights: number[],
-  opts: { top?: number; repeatRows?: number; spans?: number[][]; captionBelow?: number; tail?: number } = {},
+  opts: { top?: number; repeatRows?: number; spans?: number[][]; captionBelow?: number; tail?: number; units?: [number, number][] } = {},
 ): BlockMeasure => {
   const spans = opts.spans ?? rowHeights.map(() => [1]);
   const top = opts.top ?? 0;
   return {
     pageBreak: false,
     height: top + rowHeights.reduce((a, b) => a + b, 0),
-    table: { top, rowHeights, reach: rowReach(spans), repeatRows: opts.repeatRows ?? 0, captionBelow: opts.captionBelow ?? 0, tail: opts.tail ?? 0 },
+    table: { top, rowHeights, reach: rowReach(spans), repeatRows: opts.repeatRows ?? 0, captionBelow: opts.captionBelow ?? 0, tail: opts.tail ?? 0, units: opts.units },
   };
 };
 
 describe("paginate", () => {
+  it("한 쪽보다 큰 행은 줄 경계에서 잘라 여러 쪽에 나눈다", () => {
+    // 줄 높이 30짜리 80줄(2400) 한 칸 표 다음 문단
+    const units = Array.from({ length: 80 }, (_, i): [number, number] => [i * 30, i * 30 + 30]);
+    const pages = paginate([text(500), table([2400], { units }), text(50)], 1000);
+    expect(pages).toEqual([
+      [{ paragraph: 0 }, { paragraph: 1, rows: { start: 0, end: 1, header: false, clip: { from: 0, to: 480 } } }],
+      [{ paragraph: 1, rows: { start: 0, end: 1, header: false, clip: { from: 480, to: 1470 } } }],
+      [{ paragraph: 1, rows: { start: 0, end: 1, header: false, clip: { from: 1470 } } }, { paragraph: 2 }],
+    ]);
+  });
+
+  it("병합 셀로 묶인 행들은 한 덩어리로 잰다", () => {
+    expect(maxChunkHeight([100, 100, 100, 50], rowReach([[1], [2], [], [1]]))).toBe(200);
+    expect(maxChunkHeight([100, 100], rowReach([[1], [1]]))).toBe(100);
+  });
+
+  it("줄에 걸치면 그 줄 위에서 자른다", () => {
+    expect(safeCut([[0, 30], [30, 60], [60, 90]], 75)).toBe(60);
+    // 옆 칸의 줄과 엇갈리면 둘 다 안 걸치는 곳까지 올린다
+    expect(safeCut([[0, 30], [30, 60], [60, 90], [0, 30], [30, 50], [50, 90]], 75)).toBe(30);
+    expect(safeCut([], 75)).toBe(75);
+  });
+
   it("본문 높이를 넘으면 다음 쪽으로 넘긴다", () => {
     expect(paginate([text(400), text(400), text(400)], 1000)).toEqual([
       [{ paragraph: 0 }, { paragraph: 1 }],

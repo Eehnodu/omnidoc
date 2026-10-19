@@ -111,7 +111,22 @@ def para_pr(id_: int, align: str = "JUSTIFY", left: int = 0, intent: int = 0, pr
 
 
 CHAR = dict(normal=0, title=1, bold=2, italic=3, underline=4, red=5, heading=6, cell_head=7, big=8)
-PARA = dict(body=0, center=1, right=2, bullet=3, heading=4)
+PARA = dict(body=0, center=1, right=2, bullet=3, heading=4, outline1=5, outline2=6)
+
+# 한글 기본 개요 번호: 1. 가. 1) 가) (1) (가) ①
+OUTLINE_LEVELS = [
+    ("^1.", "DIGIT"), ("^2.", "HANGUL_SYLLABLE"), ("^3)", "DIGIT"), ("^4)", "HANGUL_SYLLABLE"),
+    ("(^5)", "DIGIT"), ("(^6)", "HANGUL_SYLLABLE"), ("^7", "CIRCLED_DIGIT"),
+]
+
+
+def numberings() -> str:
+    heads = "".join(
+        f'<hh:paraHead start="1" level="{i + 1}" align="LEFT" useInstWidth="0" autoIndent="1" widthAdjust="0" '
+        f'textOffsetType="PERCENT" textOffset="50" numFormat="{fmt}" charPrIDRef="4294967295" checkable="0">{text}</hh:paraHead>'
+        for i, (text, fmt) in enumerate(OUTLINE_LEVELS)
+    )
+    return f'<hh:numberings itemCnt="1"><hh:numbering id="1" start="0">{heads}</hh:numbering></hh:numberings>'
 
 
 def header_xml() -> str:
@@ -132,6 +147,8 @@ def header_xml() -> str:
         para_pr(2, align="RIGHT"),
         para_pr(3, left=2000, intent=-1000, heading='<hh:heading type="BULLET" idRef="1" level="0"/>'),
         para_pr(4, align="LEFT", prev=1200, next_=400),
+        para_pr(5, align="LEFT", left=0, heading='<hh:heading type="OUTLINE" idRef="0" level="0"/>'),
+        para_pr(6, align="LEFT", left=2000, heading='<hh:heading type="OUTLINE" idRef="0" level="1"/>'),
     ]
     return (
         f'{XML_HEAD}<hh:head {NS} version="1.5" secCnt="1">'
@@ -146,6 +163,7 @@ def header_xml() -> str:
         + "</hh:borderFills>"
         + f'<hh:charProperties itemCnt="{len(chars)}">{"".join(chars)}</hh:charProperties>'
         + '<hh:tabProperties itemCnt="1"><hh:tabPr id="0" autoTabLeft="0" autoTabRight="0"/></hh:tabProperties>'
+        + numberings()
         + '<hh:bullets itemCnt="1"><hh:bullet id="1" char="•" useImage="0">'
         '<hh:paraHead level="0" align="LEFT" useInstWidth="0" autoIndent="1" widthAdjust="0" textOffsetType="PERCENT" '
         'textOffset="50" numFormat="DIGIT" charPrIDRef="4294967295" checkable="0"/></hh:bullet></hh:bullets>'
@@ -175,7 +193,7 @@ def para(para_: str, *runs: str, page_break: bool = False) -> str:
 
 SEC_PR = (
     '<hp:secPr id="" textDirection="HORIZONTAL" spaceColumns="1134" tabStop="8000" tabStopVal="4000" '
-    'tabStopUnit="HWPUNIT" outlineShapeIDRef="0" memoShapeIDRef="0" textVerticalWidthHead="0" masterPageCnt="0">'
+    'tabStopUnit="HWPUNIT" outlineShapeIDRef="1" memoShapeIDRef="0" textVerticalWidthHead="0" masterPageCnt="0">'
     '<hp:grid lineGrid="0" charGrid="0" wonggojiFormat="0"/>'
     '<hp:startNum pageStartsOn="BOTH" page="0" pic="0" tbl="0" equation="0"/>'
     '<hp:visibility hideFirstHeader="0" hideFirstFooter="0" hideFirstMasterPage="0" border="SHOW_ALL" '
@@ -257,9 +275,77 @@ def picture() -> str:
     return f'<hp:run charPrIDRef="0">{pic}<hp:t/></hp:run>'
 
 
+def sub_list(*paras: str, v_align: str = "TOP") -> str:
+    return (
+        f'<hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="{v_align}" linkListIDRef="0" '
+        f'linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{"".join(paras)}</hp:subList>'
+    )
+
+
+def page_ctrls() -> str:
+    """머리말 · 꼬리말 · 쪽 번호 위치는 첫 문단의 컨트롤로 둔다 (한글과 같은 위치)"""
+    return (
+        '<hp:ctrl><hp:header id="1" applyPageType="BOTH">'
+        + sub_list(para("right", run("normal", "omnidoc 테스트 문서 · 머리말")))
+        + '</hp:header></hp:ctrl>'
+        '<hp:ctrl><hp:footer id="2" applyPageType="BOTH">'
+        + sub_list(para("body", run("normal", "omnidoc 샘플 꼬리말")), v_align="BOTTOM")
+        + '</hp:footer></hp:ctrl>'
+        '<hp:ctrl><hp:pageNum pos="BOTTOM_CENTER" formatType="DIGIT" sideChar="-"/></hp:ctrl>'
+    )
+
+
+def footnote_run() -> str:
+    note = (
+        '<hp:ctrl><hp:footNote number="1" suffixChar="41" instId="1">'
+        + sub_list(
+            '<hp:p id="0" paraPrIDRef="0" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">'
+            '<hp:run charPrIDRef="0"><hp:ctrl><hp:autoNum num="1" numType="FOOTNOTE">'
+            '<hp:autoNumFormat type="DIGIT" userChar="" prefixChar="" suffixChar=")" supscript="0"/></hp:autoNum></hp:ctrl>'
+            '<hp:t> 각주 내용입니다.</hp:t></hp:run></hp:p>'
+        )
+        + '</hp:footNote></hp:ctrl>'
+    )
+    return f'<hp:run charPrIDRef="0"><hp:t>각주가 붙는 문장</hp:t>{note}<hp:t>입니다.</hp:t></hp:run>'
+
+
+def link_runs() -> str:
+    begin = (
+        '<hp:ctrl><hp:fieldBegin id="1" type="HYPERLINK" name="" editable="0" dirty="0" zorder="-1" fieldid="1">'
+        '<hp:parameters cnt="2" name=""><hp:integerParam name="Prop">0</hp:integerParam>'
+        '<hp:stringParam name="Command">https\\://tauri.app;1;0;0;</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl>'
+    )
+    end = '<hp:ctrl><hp:fieldEnd beginIDRef="1" fieldid="1"/></hp:ctrl>'
+    return f'<hp:run charPrIDRef="0"><hp:t>링크: </hp:t>{begin}<hp:t>Tauri 누리집</hp:t>{end}<hp:t> (기본 브라우저로 열림)</hp:t></hp:run>'
+
+
+def text_box() -> str:
+    w, h = 30000, 6000
+    rect = (
+        '<hp:rect id="3" zOrder="2" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" '
+        'dropcapstyle="None" href="" groupLevel="0" instid="3" ratio="20">'
+        f'<hp:offset x="0" y="0"/><hp:orgSz width="{w}" height="{h}"/><hp:curSz width="{w}" height="{h}"/>'
+        '<hp:flip horizontal="0" vertical="0"/>'
+        f'<hp:rotationInfo angle="0" centerX="{w // 2}" centerY="{h // 2}" rotateimage="1"/>'
+        '<hp:lineShape color="#4C6EF5" width="57" style="SOLID" endCap="FLAT" headStyle="NORMAL" tailStyle="NORMAL" '
+        'headfill="1" tailfill="1" headSz="SMALL_SMALL" tailSz="SMALL_SMALL" outlineStyle="NORMAL" alpha="0"/>'
+        '<hc:fillBrush><hc:winBrush faceColor="#EEF2FF" hatchColor="#000000" alpha="0"/></hc:fillBrush>'
+        '<hp:shadow type="NONE" color="#B2B2B2" offsetX="0" offsetY="0" alpha="0"/>'
+        '<hp:drawText lastWidth="30000" name="" editable="0">'
+        + sub_list(para("center", run("bold", "글상자 안 글자")), v_align="CENTER")
+        + '<hp:textMargin left="283" right="283" top="283" bottom="283"/></hp:drawText>'
+        f'<hc:pt0 x="0" y="0"/><hc:pt1 x="{w}" y="0"/><hc:pt2 x="{w}" y="{h}"/><hc:pt3 x="0" y="{h}"/>'
+        f'<hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/>'
+        '<hp:pos treatAsChar="0" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" '
+        'vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="CENTER" vertOffset="0" horzOffset="0"/>'
+        '<hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>글상자입니다.</hp:shapeComment></hp:rect>'
+    )
+    return f'<hp:run charPrIDRef="0">{rect}<hp:t/></hp:run>'
+
+
 def section_xml() -> str:
     first = f'<hp:p id="0" paraPrIDRef="{PARA["center"]}" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">' \
-            f'<hp:run charPrIDRef="{CHAR["title"]}">{SEC_PR}<hp:t>omnidoc 테스트 문서</hp:t></hp:run></hp:p>'
+            f'<hp:run charPrIDRef="{CHAR["title"]}">{SEC_PR}{page_ctrls()}<hp:t>omnidoc 테스트 문서</hp:t></hp:run></hp:p>'
     body = [
         first,
         para("right", run("normal", "2026년 10월 19일 · omnidoc")),
@@ -292,6 +378,15 @@ def section_xml() -> str:
         para("center", run("normal", "가운데 정렬 문단")),
         para("right", run("normal", "오른쪽 정렬 문단")),
         para("body", run("normal", "한글 문서는 받은 그대로 고쳐서 다시 보내야 하는 경우가 많으니, 저장까지 지원한다. 이 문단은 여러 줄로 넘어가도록 일부러 길게 썼습니다. 줄 간격과 양쪽 정렬이 잘 보이는지 확인하는 용도입니다.")),
+        para("heading", run("heading", "6. 개요 번호 · 각주 · 링크 · 글상자")),
+        para("outline1", run("normal", "개요 첫째")),
+        para("outline2", run("normal", "개요 둘째 수준 하나")),
+        para("outline2", run("normal", "개요 둘째 수준 둘")),
+        para("outline1", run("normal", "개요 둘째")),
+        para("body", footnote_run()),
+        para("body", link_runs()),
+        para("body", text_box()),
+        para("body", run("normal", "글상자 아래 문단")),
     ]
     return f'{XML_HEAD}<hs:sec {NS}>{"".join(body)}</hs:sec>'
 

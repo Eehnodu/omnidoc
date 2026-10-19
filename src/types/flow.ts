@@ -24,6 +24,7 @@ export interface Section {
 export interface HeaderFooter {
   apply: "both" | "even" | "odd";
   paragraphs: Paragraph[];
+  vAlign: Cell["vAlign"];
 }
 
 export type NumberFormat =
@@ -83,7 +84,6 @@ export type Inline =
   | { type: "text"; style: number; text: string; link?: string }
   | { type: "tab"; style: number }
   | { type: "lineBreak" }
-  | ({ type: "image" } & Image)
   | ({ type: "table" } & Table)
   | ({ type: "shape" } & Shape)
   | {
@@ -92,6 +92,9 @@ export type Inline =
       kind: "page" | "footnote" | "endnote" | "picture" | "table" | "equation";
       format: NumberFormat;
       number: number;
+      /** 번호 앞뒤 문자 (예: 각주 "1)"의 ")") */
+      prefix: string;
+      suffix: string;
     }
   | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[] };
 
@@ -120,7 +123,7 @@ export type ShapeKind =
   | { type: "ellipse" }
   | { type: "line"; x1: number; y1: number; x2: number; y2: number }
   | { type: "polygon"; points: [number, number][]; closed: boolean }
-  | { type: "picture"; image: string; clip: Image["clip"] }
+  | { type: "picture"; image: string; clip: Clip }
   | { type: "group"; children: Shape[] };
 
 export type RelTo = "paper" | "page" | "column" | "para";
@@ -135,12 +138,8 @@ export interface Placement {
   wrap: "square" | "topAndBottom" | "behindText" | "inFrontOfText";
 }
 
-export interface Image {
-  id: string;
-  width: number;
-  height: number;
-  clip: { left: number; top: number; right: number; bottom: number } | null;
-}
+/** 그림에서 잘라 낸 영역 (원본 대비 비율 0~1) */
+export type Clip = { left: number; top: number; right: number; bottom: number } | null;
 
 export interface Table {
   width: number;
@@ -150,6 +149,8 @@ export interface Table {
   /** 쪽이 넘어갈 때 다시 그릴 머리글 행 수 */
   repeatRows: number;
   caption: { side: "left" | "right" | "top" | "bottom"; paragraphs: Paragraph[] } | null;
+  /** (화면 전용) 쪽 경계에서 행 안을 자른 조각: 머리글 header행 뒤의 행들을 from~to px만 보인다 */
+  clip?: { from: number; to?: number; header: number };
 }
 
 export interface Cell {

@@ -1,6 +1,5 @@
 import { createContext, CSSProperties, ReactNode, useContext, useLayoutEffect, useRef } from "react";
-import { ImageOff } from "lucide-react";
-import { FlowDocument, Image, Inline, Paragraph, Table } from "../../../types/flow";
+import { FlowDocument, Inline, Paragraph, Table } from "../../../types/flow";
 import { borderFillCss, charCss, paraCss, px } from "./style";
 import { FlowShapeInline, reservedHeight } from "./FlowShape";
 import { layoutTabs } from "./tabs";
@@ -74,8 +73,6 @@ function FlowInline({ inline }: { inline: Inline }) {
       return <span className="flow-tab" style={charCss(doc.charStyles[inline.style])} />;
     case "lineBreak":
       return <br />;
-    case "image":
-      return <FlowImage image={inline} />;
     case "table":
       return <FlowTable table={inline} />;
     case "shape":
@@ -128,7 +125,13 @@ function FlowAutoNumber({ inline }: { inline: Extract<Inline, { type: "autoNumbe
   const doc = useFlow();
   const page = useContext(PageNumberContext);
   const n = inline.kind === "page" ? page : inline.number;
-  return <span style={charCss(doc.charStyles[inline.style])}>{formatNumberShape(n, inline.format)}</span>;
+  return (
+    <span style={charCss(doc.charStyles[inline.style])}>
+      {inline.prefix ?? ""}
+      {formatNumberShape(n, inline.format)}
+      {inline.suffix ?? ""}
+    </span>
+  );
 }
 
 function FlowNoteRef({ inline }: { inline: Extract<Inline, { type: "note" }> }) {
@@ -142,32 +145,27 @@ function FlowNoteRef({ inline }: { inline: Extract<Inline, { type: "note" }> }) 
   );
 }
 
-function FlowImage({ image }: { image: Image }) {
-  const doc = useFlow();
-  const src = doc.images[image.id];
-  const size = { width: px(image.width), height: px(image.height) };
-
-  if (!src) {
-    // WMF · EMF 같이 브라우저가 못 그리는 그림이나 빠진 그림
-    return (
-      <span className="flow-image-missing" style={size} title={image.id}>
-        <ImageOff size={18} />
+function FlowTable({ table }: { table: Table }) {
+  const clip = table.clip;
+  if (!clip) return <TableBox table={table} />;
+  // 행 안을 자른 조각: 머리글 · 위 캡션 / 잘라 보이는 본문 행 / 아래 캡션
+  const head = table.rows.slice(0, clip.header);
+  const top = table.caption && table.caption.side !== "bottom" ? table.caption : null;
+  const bottom = table.caption?.side === "bottom" ? table.caption : null;
+  return (
+    <span className="flow-table-split" style={{ width: px(table.width) }}>
+      {(head.length > 0 || top) && <TableBox table={{ ...table, rows: head, caption: top }} />}
+      <span className="flow-table-split__clip" style={{ height: clip.to != null ? clip.to - clip.from : undefined }}>
+        <span className="flow-table-split__body" style={{ marginTop: -clip.from }}>
+          <TableBox table={{ ...table, rows: table.rows.slice(clip.header), caption: null }} />
+        </span>
       </span>
-    );
-  }
-
-  const c = image.clip;
-  const style: CSSProperties & { objectViewBox?: string } = {
-    ...size,
-    objectFit: "fill",
-    objectViewBox: c
-      ? `inset(${c.top * 100}% ${c.right * 100}% ${c.bottom * 100}% ${c.left * 100}%)`
-      : undefined,
-  };
-  return <img className="flow-image" src={src} style={style} alt="" draggable={false} />;
+      {bottom && <TableBox table={{ ...table, rows: [], caption: bottom }} />}
+    </span>
+  );
 }
 
-function FlowTable({ table }: { table: Table }) {
+function TableBox({ table }: { table: Table }) {
   const doc = useFlow();
   return (
     <table className="flow-table" style={{ width: px(table.width), ...borderFillCss(doc.borderFills[table.borderFill ?? -1]) }}>

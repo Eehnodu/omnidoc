@@ -1,0 +1,161 @@
+//! HWP · HWPX가 같이 쓰는 처리: 문단 번호 매기기, 머리말 · 꼬리말 · 쪽 번호 이어받기.
+
+use crate::model::*;
+use std::collections::HashMap;
+
+/// 문단 번호 정의 한 수준: 형식 문자열("^1." 등) · 번호 모양 · 시작 번호
+pub(crate) struct NumberLevel {
+    pub format: String,
+    pub shape: NumberFormat,
+    pub start: u32,
+}
+
+/// 문단 모양의 머리 정보: 종류(1 개요 · 2 번호 · 3 글머리표) · 수준(0부터) · 번호 정의 번호(1부터)
+#[derive(Clone, Copy)]
+pub(crate) struct HeadInfo {
+    pub kind: u32,
+    pub level: usize,
+    pub numbering: u32,
+}
+
+/// 문단 모양 → 머리 정보, 번호 정의 번호(1부터) → 수준 7개
+pub(crate) struct Numbering {
+    pub heads: HashMap<u32, HeadInfo>,
+    pub definitions: HashMap<u32, Vec<NumberLevel>>,
+}
+
+/// 문단 번호 · 개요 번호를 문서 순서대로 세어 각 문단의 marker에 적는다.
+/// 번호 정의마다 수준별 카운터를 두고, 윗수준 번호가 오르면 아랫수준은 처음부터 다시 센다.
+pub(crate) fn apply_numbering(sections: &mut [Section], info: &Numbering, outline_ids: &[u32]) {
+    let mut counters: HashMap<u32, [Option<u32>; 7]> = HashMap::new();
+
+    fn visit(
+        paragraphs: &mut [Paragraph],
+        outline_id: u32,
+        info: &Numbering,
+        counters: &mut HashMap<u32, [Option<u32>; 7]>,
+    ) {
+        for p in paragraphs {
+            if let Some(head) = info.heads.get(&p.style) {
+                let id = match head.kind {
+                    1 => outline_id,
+                    2 => head.numbering,
+                    _ => 0,
+                };
+                if let Some(levels) = info.definitions.get(&id).filter(|l| l.len() >= 7) {
+                    let level = head.level.min(6);
+                    let c = counters.entry(id).or_insert([None; 7]);
+                    c[level] = Some(c[level].map_or(levels[level].start, |n| n + 1));
+                    for deeper in c.iter_mut().skip(level + 1) {
+                        *deeper = None;
+                    }
+                    p.marker = Some(format_number_text(&levels[level].format, levels, c));
+                }
+            }
+            for inline in &mut p.inlines {
+                match inline {
+                    Inline::Table(t) => {
+                        for cell in t.rows.iter_mut().flatten() {
+                            visit(&mut cell.paragraphs, outline_id, info, counters);
+                        }
+                    }
+                    Inline::Shape(s) => {
+                        if let Some(text) = &mut s.text {
+                            visit(&mut text.paragraphs, outline_id, info, counters);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    for (section, &outline_id) in sections.iter_mut().zip(outline_ids) {
+        visit(&mut section.paragraphs, outline_id, info, &mut counters);
+    }
+}
+
+/// "^1.^2)" 같은 형식 문자열의 ^n 자리에 n수준 번호를 그 수준의 번호 모양으로 넣는다.
+/// 아직 세지 않은 윗수준은 시작 번호로 쓴다.
+pub(crate) fn format_number_text(format: &str, levels: &[NumberLevel], counters: &[Option<u32>; 7]) -> String {
+    let mut out = String::new();
+    let mut chars = format.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '^' {
+            if let Some(d) = chars.peek().and_then(|c| c.to_digit(10)).filter(|d| (1..=7).contains(d)) {
+                chars.next();
+                let i = d as usize - 1;
+                let n = counters[i].unwrap_or(levels[i].start);
+                out.push_str(&format_number(n, levels[i].shape));
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 번호 모양대로 숫자를 글자로 (프런트엔드 numberShape.ts와 같은 규칙)
+pub(crate) fn format_number(n: u32, shape: NumberFormat) -> String {
+    const HANGUL: &[char] = &['가', '나', '다', '라', '마', '바', '사', '아', '자', '차', '카', '타', '파', '하'];
+    const JAMO: &[char] = &['ㄱ', 'ㄴ', 'ㄷ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅅ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+    let circled = |base: u32, max: u32| if (1..=max).contains(&n) { char::from_u32(base + n - 1).map(String::from) } else { None };
+    let roman = |n: u32| {
+        let table = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")];
+        let mut n = n;
+        let mut s = String::new();
+        for (v, r) in table {
+            while n >= v {
+                s.push_str(r);
+                n -= v;
+            }
+        }
+        s
+    };
+    let latin = |base: u8| {
+        let ch = (base + ((n - 1) % 26) as u8) as char;
+        ch.to_string().repeat(((n - 1) / 26 + 1) as usize)
+    };
+    if n == 0 {
+        return "0".into();
+    }
+    let text = match shape {
+        NumberFormat::CircledDigit => circled(0x2460, 20),
+        NumberFormat::RomanUpper => Some(roman(n)),
+        NumberFormat::RomanLower => Some(roman(n).to_lowercase()),
+        NumberFormat::LatinUpper => Some(latin(b'A')),
+        NumberFormat::LatinLower => Some(latin(b'a')),
+        NumberFormat::CircledLatinUpper => circled(0x24B6, 26),
+        NumberFormat::CircledLatinLower => circled(0x24D0, 26),
+        NumberFormat::Hangul => Some(HANGUL[((n - 1) as usize) % HANGUL.len()].to_string()),
+        NumberFormat::CircledHangul => circled(0x326E, 14),
+        NumberFormat::HangulJamo => Some(JAMO[((n - 1) as usize) % JAMO.len()].to_string()),
+        NumberFormat::CircledHangulJamo => circled(0x3260, 14),
+        NumberFormat::CircledHanjaNumber => circled(0x3280, 10),
+        _ => None,
+    };
+    text.unwrap_or_else(|| n.to_string())
+}
+
+/// 머리말 · 꼬리말 · 쪽 번호는 새로 정하기 전까지 다음 구역에도 이어진다 (적용 쪽 종류별로).
+pub(crate) fn carry_page_decorations(sections: &mut [Section]) {
+    fn carry(prev: &[HeaderFooter], current: &mut Vec<HeaderFooter>) {
+        for item in prev {
+            let same = |h: &HeaderFooter| std::mem::discriminant(&h.apply) == std::mem::discriminant(&item.apply);
+            // 양쪽용을 새로 정했으면 짝수/홀수용도 그것으로 바뀐 것으로 본다
+            let overridden = current.iter().any(|h| same(h) || matches!(h.apply, PageApply::Both));
+            if !overridden {
+                current.push(item.clone());
+            }
+        }
+    }
+    for i in 1..sections.len() {
+        let (before, after) = sections.split_at_mut(i);
+        let (prev, cur) = (&before[i - 1], &mut after[0]);
+        carry(&prev.headers, &mut cur.headers);
+        carry(&prev.footers, &mut cur.footers);
+        if cur.page_number.is_none() {
+            cur.page_number = prev.page_number.clone();
+        }
+    }
+}

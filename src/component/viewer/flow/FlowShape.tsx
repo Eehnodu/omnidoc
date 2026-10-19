@@ -171,9 +171,8 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
       body = (
         <svg
           className="flow-shape__body"
-          viewBox={`0 0 ${w} ${h}`}
-          preserveAspectRatio="none"
-          style={{ overflow: "visible", filter: shadow ? `drop-shadow(${shadow.x}px ${shadow.y}px 0 ${shadow.color})` : undefined }}
+          // 좌표가 이미 px라 viewBox를 두지 않는다. 크기가 0인 SVG는 아예 그려지지 않아서(가로 · 세로선) 최소 1px.
+          style={{ overflow: "visible", minWidth: 1, minHeight: 1,filter: shadow ? `drop-shadow(${shadow.x}px ${shadow.y}px 0 ${shadow.color})` : undefined }}
         >
           {kind.type === "line" ? (
             <line x1={kind.x1 * w} y1={kind.y1 * h} x2={kind.x2 * w} y2={kind.y2 * h} {...stroke} />

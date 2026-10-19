@@ -76,6 +76,22 @@ impl Format {
         }
     }
 
+    /// 같은 프로그램의 다른 저장 형식 중 실제 내용(container)에 맞는 것
+    fn counterpart(self, actual: Container) -> Option<Self> {
+        let swapped = match self {
+            Self::Hwp => Self::Hwpx,
+            Self::Hwpx => Self::Hwp,
+            Self::Doc => Self::Docx,
+            Self::Docx => Self::Doc,
+            Self::Xls => Self::Xlsx,
+            Self::Xlsx => Self::Xls,
+            Self::Ppt => Self::Pptx,
+            Self::Pptx => Self::Ppt,
+            _ => return None,
+        };
+        (swapped.container() == actual).then_some(swapped)
+    }
+
     fn container(self) -> Container {
         match self {
             Self::Hwp | Self::Doc | Self::Xls | Self::Ppt => Container::Cfb,
@@ -122,14 +138,16 @@ pub fn inspect(path: &Path) -> Result<DocumentInfo, String> {
     let read = file.read(&mut head).map_err(|e| e.to_string())?;
 
     let expected = format.container();
-    match (expected, sniff_container(&head[..read])) {
-        (Container::Plain, None) => {}
+    let format = match (expected, sniff_container(&head[..read])) {
+        (Container::Plain, None) => format,
         (Container::Plain, Some(_)) => {
             return Err(format!(".{ext} 파일인데 내용이 텍스트가 아닙니다."));
         }
-        (want, Some(got)) if want == got => {}
+        (want, Some(got)) if want == got => format,
+        // 확장자만 신 · 구 형식이 바뀐 파일(예: 내용은 HWP인데 이름이 .hwpx)은 내용대로 연다
+        (_, Some(got)) => format.counterpart(got).ok_or_else(|| format!(".{ext} 파일의 실제 내용이 확장자와 다릅니다."))?,
         _ => return Err(format!(".{ext} 파일의 실제 내용이 확장자와 다릅니다.")),
-    }
+    };
 
     Ok(DocumentInfo {
         path: path.to_string_lossy().into_owned(),
@@ -169,6 +187,11 @@ mod tests {
         let fake = dir.join("fake.docx");
         std::fs::write(&fake, b"%PDF-1.7 not a docx").unwrap();
         assert!(inspect(&fake).is_err());
+
+        // 이름은 .hwpx인데 내용은 HWP(OLE)면 HWP로 연다
+        let swapped = dir.join("mislabeled.hwpx");
+        std::fs::write(&swapped, CFB_MAGIC).unwrap();
+        assert_eq!(inspect(&swapped).unwrap().format, Format::Hwp);
 
         let note = dir.join("note.md");
         std::fs::write(&note, b"# title").unwrap();

@@ -39,6 +39,9 @@ function separator(section: Section, style: number): Paragraph {
 function noteParagraphs(note: Note, number: number): Paragraph[] {
   const [first, ...rest] = note.paragraphs;
   if (!first) return [];
+  // 한글은 주석 첫머리에 번호(자동 번호)를 넣어 두므로, 이미 있으면 따로 붙이지 않는다
+  const hasNumber = first.inlines.some((i) => i.type === "autoNumber" && (i.kind === "footnote" || i.kind === "endnote"));
+  if (hasNumber) return [{ ...first, pageBreak: false }, ...rest];
   const label = note.endnote ? `${number}. ` : `${number}) `;
   return [{ ...first, pageBreak: false, inlines: [{ type: "text", style: first.charStyle, text: label }, ...first.inlines] }, ...rest];
 }

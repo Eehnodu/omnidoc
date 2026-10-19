@@ -45,6 +45,8 @@ pub struct Columns {
 pub struct HeaderFooter {
     pub apply: PageApply,
     pub paragraphs: Vec<Paragraph>,
+    /// 머리말은 보통 위, 꼬리말은 아래에 붙인다
+    pub v_align: VAlign,
 }
 
 /// 머리말 · 꼬리말을 적용할 쪽
@@ -210,11 +212,18 @@ pub enum Inline {
     },
     Tab { style: u32 },
     LineBreak,
-    Image(Image),
     Table(Table),
     Shape(Shape),
     /// 자동 번호. 쪽 번호는 그릴 때 그 쪽 번호로 바꾼다.
-    AutoNumber { style: u32, kind: AutoNumberKind, format: NumberFormat, number: u32 },
+    AutoNumber {
+        style: u32,
+        kind: AutoNumberKind,
+        format: NumberFormat,
+        number: u32,
+        /// 번호 앞뒤 문자 (예: 각주 "1)"의 ")")
+        prefix: String,
+        suffix: String,
+    },
     /// 각주 · 미주. 본문에는 번호만 찍고, 내용은 구역 끝에 모아 그린다.
     Note { style: u32, endnote: bool, paragraphs: Vec<Paragraph> },
 }
@@ -346,16 +355,7 @@ pub struct TextBox {
     pub v_align: VAlign,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Image {
-    pub id: String,
-    pub width: i32,
-    pub height: i32,
-    /// 잘라 낸 영역 (원본 대비 비율 0~1). 자르지 않았으면 None.
-    pub clip: Option<Clip>,
-}
-
+/// 그림에서 잘라 낸 영역 (원본 대비 비율 0~1)
 #[derive(Debug, Clone, Serialize)]
 pub struct Clip {
     pub left: f32,

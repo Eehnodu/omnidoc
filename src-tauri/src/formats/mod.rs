@@ -5,6 +5,7 @@
 //! Rust 쪽은 직접 구현이 필요한 한글 포맷과 LibreOffice 연동을 맡는다.
 //! 한글 두 포맷(HWPX · HWP)은 같은 공통 모델(crate::model)로 변환한다.
 
+pub(crate) mod common;
 pub mod hwp;
 pub mod hwpx;
 pub mod legacy;
