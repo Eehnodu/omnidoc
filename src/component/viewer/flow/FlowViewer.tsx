@@ -1,14 +1,16 @@
-import { CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { DocumentInfo } from "../../../types/document";
-import { FlowDocument, Inline, Paragraph, Section, Shape, Table } from "../../../types/flow";
+import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Shape, Table } from "../../../types/flow";
+import { formatNumberShape } from "../../../lib/numberShape";
 import ViewerShell, { Segmented, ViewerError, ViewerLoading } from "../ViewerShell";
-import { FlowContext, FlowParagraph } from "./FlowBlocks";
+import { FlowContext, FlowParagraph, NoteNumberContext, PageNumberContext } from "./FlowBlocks";
+import { withNotes } from "./notes";
 import { FlowPageShapes, isPageAnchored } from "./FlowShape";
 import { BlockMeasure, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
-import { px } from "./style";
+import { charCss, px } from "./style";
 
 type Zoom = "75" | "100" | "125" | "150";
 
@@ -27,49 +29,58 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
 
   useEffect(() => setPlans(null), [state]);
 
-  const pageCount = plans?.reduce((n, p) => n + p.length, 0) ?? 0;
+  // 각주 · 미주를 문단으로 이어 붙인 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
+  const prepared = useMemo(() => (state.status === "ready" ? withNotes(state.value) : null), [state]);
+  const pages = useMemo(() => (prepared && plans ? pageInfos(prepared.doc, plans) : []), [prepared, plans]);
+
   useEffect(() => {
-    if (plans) onStatus([`${formatNumber(pageCount)}쪽`, `${zoom}%`]);
-  }, [plans, pageCount, zoom, onStatus]);
+    if (plans) onStatus([`${formatNumber(pages.length)}쪽`, `${zoom}%`]);
+  }, [plans, pages, zoom, onStatus]);
 
   if (state.status === "loading") return <ViewerLoading />;
   if (state.status === "error") return <ViewerError message={state.message} />;
+  if (!prepared) return null;
 
-  const flow = state.value;
+  const flow = prepared.doc;
   return (
     <FlowContext.Provider value={flow}>
-      {!plans && (
-        <>
-          <ViewerLoading />
-          <FlowMeasure doc={flow} onMeasured={setPlans} />
-        </>
-      )}
-      {plans && (
-        <ViewerShell
-          bar={
-            <>
-              <ZoomIn size={16} className="viewer__bar-icon" />
-              <Segmented<Zoom>
-                value={zoom}
-                onChange={setZoom}
-                options={(["75", "100", "125", "150"] as Zoom[]).map((z) => ({ value: z, label: `${z}%` }))}
-              />
-            </>
-          }
-        >
-          {/* CSS zoom은 배율에 따라 줄바꿈이 달라져 잰 쪽 배치가 어긋난다. 그래서 다 그린 뒤
-              transform으로 키우고 줄이며, 바깥 상자 크기를 배율에 맞춰 스크롤 범위를 맞춘다. */}
-          <div className="flow-zoom" style={zoomBox(flow, plans, Number(zoom) / 100)}>
-            <div className="flow-pages" style={{ transform: `scale(${Number(zoom) / 100})` }}>
-              {flow.sections.flatMap((section, s) =>
-                plans[s].map((plan, i) => (
-                  <FlowPage key={`${s}-${i}`} section={section} plan={plan} number={pageNumber(plans, s, i)} />
-                )),
-              )}
+      <NoteNumberContext.Provider value={prepared.numbers}>
+        {!plans && (
+          <>
+            <ViewerLoading />
+            <FlowMeasure doc={flow} onMeasured={setPlans} />
+          </>
+        )}
+        {plans && (
+          <ViewerShell
+            bar={
+              <>
+                <ZoomIn size={16} className="viewer__bar-icon" />
+                <Segmented<Zoom>
+                  value={zoom}
+                  onChange={setZoom}
+                  options={(["75", "100", "125", "150"] as Zoom[]).map((z) => ({ value: z, label: `${z}%` }))}
+                />
+                {flow.copyProtected && <span className="viewer__bar-note">배포용 문서 · 복사 제한</span>}
+              </>
+            }
+          >
+            {/* CSS zoom은 배율에 따라 줄바꿈이 달라져 잰 쪽 배치가 어긋난다. 그래서 다 그린 뒤
+                transform으로 키우고 줄이며, 바깥 상자 크기를 배율에 맞춰 스크롤 범위를 맞춘다. */}
+            <div className="flow-zoom" style={zoomBox(flow, plans, Number(zoom) / 100)}>
+              <div
+                className={`flow-pages${flow.copyProtected ? " is-protected" : ""}`}
+                style={{ transform: `scale(${Number(zoom) / 100})` }}
+                onCopy={flow.copyProtected ? (e) => e.preventDefault() : undefined}
+              >
+                {pages.map((info) => (
+                  <FlowPage key={`${info.section}-${info.index}`} section={flow.sections[info.section]} info={info} />
+                ))}
+              </div>
             </div>
-          </div>
-        </ViewerShell>
-      )}
+          </ViewerShell>
+        )}
+      </NoteNumberContext.Provider>
     </FlowContext.Provider>
   );
 }
@@ -90,11 +101,40 @@ function zoomBox(doc: FlowDocument, plans: PagePlan[][], scale: number): CSSProp
   return { width: width * scale, height: height * scale };
 }
 
-function pageNumber(plans: PagePlan[][], section: number, index: number): number {
-  return plans.slice(0, section).reduce((n, p) => n + p.length, 0) + index + 1;
+// ───────── 쪽 ─────────
+
+interface PageInfo {
+  section: number;
+  index: number;
+  plan: PagePlan;
+  /** 쪽에 찍을 번호 (새 번호로 시작하면 다시 센다) */
+  number: number;
+  hide: { header: boolean; footer: boolean; pageNumber: boolean };
 }
 
-// ───────── 쪽 ─────────
+/** 쪽마다 번호 · 감추기를 정한다. 문단의 새 번호 · 감추기 표시는 그 문단이 놓인 쪽에 적용된다. */
+function pageInfos(doc: FlowDocument, plans: PagePlan[][]): PageInfo[] {
+  const out: PageInfo[] = [];
+  let number = 0;
+  doc.sections.forEach((section, s) => {
+    plans[s].forEach((plan, index) => {
+      number += 1;
+      const hide = { header: false, footer: false, pageNumber: false };
+      for (const slice of plan) {
+        if (slice.rows && slice.rows.start > 0) continue;
+        const p = section.paragraphs[slice.paragraph];
+        if (p.pageNumberReset != null) number = p.pageNumberReset;
+        if (p.hide) {
+          hide.header ||= p.hide.header;
+          hide.footer ||= p.hide.footer;
+          hide.pageNumber ||= p.hide.pageNumber;
+        }
+      }
+      out.push({ section: s, index, plan, number, hide });
+    });
+  });
+  return out;
+}
 
 function bodyBox(section: Section) {
   const { width, height, margin } = section.page;
@@ -105,24 +145,83 @@ function bodyBox(section: Section) {
   };
 }
 
-function FlowPage({ section, plan, number }: { section: Section; plan: PagePlan; number: number }) {
+/** 짝수 · 홀수 쪽용이 있으면 그것을, 없으면 양쪽용 */
+function pickFor(list: HeaderFooter[], number: number): HeaderFooter | undefined {
+  const parity = number % 2 === 0 ? "even" : "odd";
+  return list.find((h) => h.apply === parity) ?? list.find((h) => h.apply === "both");
+}
+
+function FlowPage({ section, info }: { section: Section; info: PageInfo }) {
   const { width, height, margin } = section.page;
+  const header = info.hide.header ? undefined : pickFor(section.headers, info.number);
+  const footer = info.hide.footer ? undefined : pickFor(section.footers, info.number);
+  const pageNumber = info.hide.pageNumber ? null : section.pageNumber;
+  const bodyWidth = bodyBox(section).width;
+
+  const headerBox: CSSProperties = { left: px(margin.left), top: px(margin.top), width: bodyWidth, height: px(margin.header) };
+  const footerBox: CSSProperties = {
+    left: px(margin.left),
+    top: px(height - margin.bottom - margin.footer),
+    width: bodyWidth,
+    height: px(margin.footer),
+  };
+  const numberAtTop = pageNumber ? pageNumber.position.startsWith("top") || pageNumber.position.endsWith("Top") : false;
+
   return (
-    <section
-      className="flow-page"
-      aria-label={`${number}쪽`}
-      style={{
-        width: px(width),
-        height: px(height),
-        padding: `${px(margin.top + margin.header)}px ${px(margin.right)}px ${px(margin.bottom + margin.footer)}px ${px(margin.left)}px`,
-      }}
-    >
-      {plan.map((slice, i) => (
-        <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
-      ))}
-      <FlowPageShapes page={section.page} shapes={pageShapes(section, plan)} />
-      <span className="flow-page__number">{number}</span>
-    </section>
+    <PageNumberContext.Provider value={info.number}>
+      <section
+        className="flow-page"
+        aria-label={`${info.number}쪽`}
+        style={{
+          width: px(width),
+          height: px(height),
+          padding: `${px(margin.top + margin.header)}px ${px(margin.right)}px ${px(margin.bottom + margin.footer)}px ${px(margin.left)}px`,
+        }}
+      >
+        {info.plan.map((slice, i) => (
+          <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
+        ))}
+        <FlowPageShapes page={section.page} shapes={pageShapes(section, info.plan)} />
+        {header && (
+          <div className="flow-page__header" style={headerBox}>
+            {header.paragraphs.map((p, i) => (
+              <FlowParagraph key={i} paragraph={p} />
+            ))}
+          </div>
+        )}
+        {footer && (
+          <div className="flow-page__footer" style={footerBox}>
+            {footer.paragraphs.map((p, i) => (
+              <FlowParagraph key={i} paragraph={p} />
+            ))}
+          </div>
+        )}
+        {pageNumber && <FlowPageNumber spec={pageNumber} number={info.number} box={numberAtTop ? headerBox : footerBox} />}
+        {!section.pageNumber && <span className="flow-page__label">{info.number}</span>}
+      </section>
+    </PageNumberContext.Provider>
+  );
+}
+
+/** 쪽 번호. 바깥쪽 · 안쪽은 홀수 쪽이면 오른쪽 · 왼쪽, 짝수 쪽이면 반대. */
+function FlowPageNumber({ spec, number, box }: { spec: PageNumberSpec; number: number; box: CSSProperties }) {
+  const doc = useContext(FlowContext);
+  const odd = number % 2 === 1;
+  const pos = spec.position;
+  const align: CSSProperties["textAlign"] = pos.endsWith("Center")
+    ? "center"
+    : pos.endsWith("Left")
+      ? "left"
+      : pos.endsWith("Right")
+        ? "right"
+        : pos.startsWith("outside") === odd
+          ? "right"
+          : "left";
+  const text = [spec.prefix, formatNumberShape(number, spec.format), spec.suffix].filter(Boolean).join(" ");
+  return (
+    <div className="flow-page__number" style={{ ...box, textAlign: align, ...charCss(doc?.charStyles[0]) }}>
+      {text}
+    </div>
   );
 }
 
@@ -148,7 +247,11 @@ function sliceParagraph(p: Paragraph, slice: PageSlice): Paragraph {
     inlines: p.inlines.flatMap((inline): Inline[] => {
       if (inline.type !== "table") return rows.start === 0 ? [inline] : [];
       const header = rows.header ? inline.rows.slice(0, inline.repeatRows) : [];
-      return [{ ...inline, rows: [...header, ...inline.rows.slice(rows.start, rows.end)] }];
+      // 캡션은 위쪽이면 첫 조각에만, 아래쪽이면 마지막 조각에만 그린다
+      const last = rows.end >= inline.rows.length;
+      const side = inline.caption?.side === "bottom" ? "bottom" : "top";
+      const caption = (side === "top" && rows.start === 0) || (side === "bottom" && last) ? inline.caption : null;
+      return [{ ...inline, caption, rows: [...header, ...inline.rows.slice(rows.start, rows.end)] }];
     }),
   };
 }
@@ -208,18 +311,22 @@ function measureBlocks(el: HTMLElement, section: Section, tables: (Table | null)
     const tableEl = model ? (node.querySelector(":scope > table") as HTMLTableElement | null) : null;
     if (!model || !tableEl) return { pageBreak: p.pageBreak, height };
 
+    // 캡션은 표 상자 안에 들어가므로 첫 행 위 · 마지막 행 아래를 기준으로 잰다
+    const rows = Array.from(tableEl.rows).map((tr) => tr.getBoundingClientRect());
+    if (rows.length === 0) return { pageBreak: p.pageBreak, height };
     const box = tableEl.getBoundingClientRect();
-    const rowHeights = Array.from(tableEl.rows).map((tr) => tr.getBoundingClientRect().height);
-    const top = box.top - tops[i];
+    const top = rows[0].top - tops[i];
+    const lastRowBottom = rows[rows.length - 1].bottom;
     return {
       pageBreak: p.pageBreak,
       height,
       table: {
         top,
-        rowHeights,
+        rowHeights: rows.map((r) => r.height),
         reach: rowReach(model.rows.map((row) => row.map((c) => c.rowSpan))),
         repeatRows: model.repeatRows,
-        after: Math.max(0, height - top - box.height),
+        captionBelow: Math.max(0, box.bottom - lastRowBottom),
+        tail: Math.max(0, height - (box.bottom - tops[i])),
       },
     };
   });

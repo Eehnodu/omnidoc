@@ -3,13 +3,16 @@ import { BlockMeasure, paginate, rowReach } from "./paginate";
 
 const text = (height: number, pageBreak = false): BlockMeasure => ({ height, pageBreak });
 
-const table = (rowHeights: number[], opts: { top?: number; repeatRows?: number; spans?: number[][] } = {}): BlockMeasure => {
+const table = (
+  rowHeights: number[],
+  opts: { top?: number; repeatRows?: number; spans?: number[][]; captionBelow?: number; tail?: number } = {},
+): BlockMeasure => {
   const spans = opts.spans ?? rowHeights.map(() => [1]);
   const top = opts.top ?? 0;
   return {
     pageBreak: false,
     height: top + rowHeights.reduce((a, b) => a + b, 0),
-    table: { top, rowHeights, reach: rowReach(spans), repeatRows: opts.repeatRows ?? 0, after: 0 },
+    table: { top, rowHeights, reach: rowReach(spans), repeatRows: opts.repeatRows ?? 0, captionBelow: opts.captionBelow ?? 0, tail: opts.tail ?? 0 },
   };
 };
 
@@ -51,6 +54,17 @@ describe("paginate", () => {
     expect(pages.map((p) => p[0].rows)).toEqual([
       { start: 0, end: 1, header: false },
       { start: 1, end: 4, header: false },
+    ]);
+  });
+
+  it("조각마다 붙는 줄 여백과 마지막 조각의 아래 캡션까지 넣어서 자른다", () => {
+    // 행 300 × 3, 줄 여백 50: 300+300+50 = 650 ≤ 700 이지만 세 행이면 950이라 둘째 행 뒤에서 자른다.
+    // 마지막 조각은 300 + 50 + 아래 캡션 100 = 450
+    const pages = paginate([table([300, 300, 300], { tail: 50, captionBelow: 100 }), text(300)], 700);
+    expect(pages).toEqual([
+      [{ paragraph: 0, rows: { start: 0, end: 2, header: false } }],
+      [{ paragraph: 0, rows: { start: 2, end: 3, header: false } }],
+      [{ paragraph: 1 }],
     ]);
   });
 

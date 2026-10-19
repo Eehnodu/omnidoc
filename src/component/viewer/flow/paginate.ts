@@ -13,8 +13,10 @@ export interface TableMeasure {
   reach: number[];
   /** 쪽마다 다시 그릴 머리글 행 수 */
   repeatRows: number;
-  /** 표 아래쪽부터 다음 문단 위쪽까지 */
-  after: number;
+  /** 아래쪽 캡션 높이 (마지막 조각에만 붙는다) */
+  captionBelow: number;
+  /** 표 상자 아래쪽부터 다음 문단 위쪽까지. 표가 글자처럼 줄 안에 있어서 조각마다 이만큼 줄 여백이 붙는다. */
+  tail: number;
 }
 
 export interface BlockMeasure {
@@ -88,6 +90,9 @@ export function paginate(blocks: BlockMeasure[], bodyHeight: number): PagePlan[]
       return r;
     };
 
+    // 조각 끝에 붙는 높이: 줄 여백, 마지막 조각이면 아래 캡션까지
+    const closing = (end: number) => t.tail + (end >= n ? t.captionBelow : 0);
+
     let start = 0;
     let part = 0;
     while (start < n) {
@@ -96,7 +101,7 @@ export function paginate(blocks: BlockMeasure[], bodyHeight: number): PagePlan[]
       const minHeight = lead + sum(t.rowHeights.slice(start, minEnd));
 
       // 가장 작은 조각도 이 쪽에 안 들어가면 새 쪽에서 시작한다
-      if (y + minHeight > bodyHeight && page.length) {
+      if (y + minHeight + closing(minEnd) > bodyHeight && page.length) {
         newPage();
         continue;
       }
@@ -106,14 +111,14 @@ export function paginate(blocks: BlockMeasure[], bodyHeight: number): PagePlan[]
       while (end < n) {
         const next = minChunkEnd(end);
         const h = sum(t.rowHeights.slice(end, next));
-        if (used + h > bodyHeight) break;
+        if (used + h + closing(next) > bodyHeight) break;
         used += h;
         end = next;
       }
 
       page.push({ paragraph: index, rows: { start, end, header: part > 0 && repeat > 0 } });
       if (end >= n) {
-        y = used + t.after;
+        y = used + closing(end);
         return;
       }
       newPage();

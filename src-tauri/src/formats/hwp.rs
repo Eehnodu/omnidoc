@@ -51,6 +51,14 @@ const fn ctrl_id(s: &[u8; 4]) -> u32 {
 const CTRL_TABLE: u32 = ctrl_id(b"tbl ");
 const CTRL_GSO: u32 = ctrl_id(b"gso ");
 const CTRL_SECTION: u32 = ctrl_id(b"secd");
+const CTRL_HEADER_TEXT: u32 = ctrl_id(b"head");
+const CTRL_FOOTER_TEXT: u32 = ctrl_id(b"foot");
+const CTRL_PAGE_NUMBER: u32 = ctrl_id(b"pgnp");
+const CTRL_AUTO_NUMBER: u32 = ctrl_id(b"atno");
+const CTRL_NEW_NUMBER: u32 = ctrl_id(b"nwno");
+const CTRL_PAGE_HIDE: u32 = ctrl_id(b"pghd");
+const CTRL_FOOTNOTE: u32 = ctrl_id(b"fn  ");
+const CTRL_ENDNOTE: u32 = ctrl_id(b"en  ");
 const SHAPE_PICTURE: u32 = ctrl_id(b"$pic");
 const SHAPE_RECT: u32 = ctrl_id(b"$rec");
 const SHAPE_ELLIPSE: u32 = ctrl_id(b"$ell");
@@ -73,9 +81,6 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
     if header.password {
         return Err("암호가 걸린 문서는 아직 열 수 없습니다.".into());
     }
-    if header.distribution {
-        return Err("배포용으로 보호된 문서는 아직 열 수 없습니다.".into());
-    }
 
     let doc_info = header.unpack(read_stream(&mut cfb, "/DocInfo")?)?;
     let info = DocInfo::parse(&records(&doc_info)?, &header)?;
@@ -87,17 +92,26 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         ..Default::default()
     };
 
+    // 배포용 문서는 본문이 ViewText 아래에 암호화돼 있다. 열람은 누구나 할 수 있게 만든 형식이라
+    // 풀어서 보여 주되, 작성자가 막아 둔 복사는 화면에서도 막는다(copy_protected).
+    doc.copy_protected = header.distribution;
+    let storage = if header.distribution { "ViewText" } else { "BodyText" };
     for i in 0.. {
-        let path = format!("/BodyText/Section{i}");
+        let path = format!("/{storage}/Section{i}");
         if !cfb.is_stream(&path) {
             break;
         }
-        let data = header.unpack(read_stream(&mut cfb, &path)?)?;
+        let mut raw = read_stream(&mut cfb, &path)?;
+        if header.distribution {
+            raw = decrypt_distribution(&raw)?;
+        }
+        let data = header.unpack(raw)?;
         doc.sections.push(parse_section(&records(&data)?, &header));
     }
     if doc.sections.is_empty() {
         return Err("본문(BodyText)이 없는 문서입니다.".into());
     }
+    carry_page_decorations(&mut doc.sections);
 
     for (index, bin) in info.bin_data.iter().enumerate() {
         let Some(bin) = bin else { continue };
@@ -153,6 +167,52 @@ fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
     DeflateDecoder::new(data)
         .read_to_end(&mut out)
         .map_err(|e| format!("압축 해제 실패: {e}"))?;
+    Ok(out)
+}
+
+/// 배포용 문서 본문 풀기.
+/// 첫 레코드(배포용 문서 데이터, 256바이트)를 시드로 만든 난수열과 XOR 해서 AES-128 키를 꺼내고,
+/// 나머지를 AES-128 ECB로 푼다. (한컴 공개 사양 "배포용 문서" 절)
+fn decrypt_distribution(raw: &[u8]) -> Result<Vec<u8>, String> {
+    use aes::cipher::{generic_array::GenericArray, BlockDecrypt, KeyInit};
+
+    const TAG_DISTRIBUTE_DOC_DATA: u32 = 0x1C;
+    let head = u32_at(raw, 0);
+    if head & 0x3FF != TAG_DISTRIBUTE_DOC_DATA || (head >> 20) != 256 || raw.len() < 260 {
+        return Err("배포용 문서의 암호 정보가 올바르지 않습니다.".into());
+    }
+    let data = &raw[4..260];
+
+    // MS C 런타임 rand()와 같은 선형 합동 생성기
+    let seed = u32_at(data, 0);
+    let mut state = seed;
+    let mut rand = || {
+        state = state.wrapping_mul(214013).wrapping_add(2531011);
+        (state >> 16) & 0x7FFF
+    };
+    let mut mask = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        let value = (rand() & 0xFF) as u8;
+        let times = (rand() & 0x0F) + 1;
+        for _ in 0..times {
+            if i == 256 {
+                break;
+            }
+            mask[i] = value;
+            i += 1;
+        }
+    }
+    let decoded: Vec<u8> = data.iter().zip(mask.iter()).map(|(d, m)| d ^ m).collect();
+    let offset = ((seed & 0xF) + 4) as usize;
+    let key = &decoded[offset..offset + 16];
+
+    let body = &raw[260..];
+    let cipher = aes::Aes128::new_from_slice(key).map_err(|e| e.to_string())?;
+    let mut out = body[..body.len() / 16 * 16].to_vec();
+    for block in out.chunks_exact_mut(16) {
+        cipher.decrypt_block(GenericArray::from_mut_slice(block));
+    }
     Ok(out)
 }
 
@@ -495,7 +555,93 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
     if let Some(first) = paragraphs.first_mut() {
         first.page_break = false;
     }
-    Section { page, paragraphs }
+
+    // 머리말 · 꼬리말 · 쪽 번호 위치는 본문 문단 안 컨트롤로 들어 있지만 구역 전체에 적용한다
+    let mut headers = Vec::new();
+    let mut footers = Vec::new();
+    let mut page_number = None;
+    for c in (0..recs.len()).filter(|&i| recs[i].tag == TAG_CTRL_HEADER) {
+        let d = recs[c].data;
+        match u32_at(d, 0) {
+            id @ (CTRL_HEADER_TEXT | CTRL_FOOTER_TEXT) => {
+                let apply = match bits(u32_at(d, 4), 0, 1) {
+                    1 => PageApply::Even,
+                    2 => PageApply::Odd,
+                    _ => PageApply::Both,
+                };
+                let kids = children(recs, c);
+                let paragraphs = kids
+                    .iter()
+                    .position(|&j| recs[j].tag == TAG_LIST_HEADER)
+                    .map(|lh| list_paragraphs(recs, &kids, lh, header))
+                    .unwrap_or_default();
+                let target = if id == CTRL_HEADER_TEXT { &mut headers } else { &mut footers };
+                target.push(HeaderFooter { apply, paragraphs });
+            }
+            CTRL_PAGE_NUMBER => page_number = parse_page_number(d),
+            _ => {}
+        }
+    }
+
+    Section { page, paragraphs, headers, footers, page_number }
+}
+
+/// 머리말 · 꼬리말 · 쪽 번호는 새로 정하기 전까지 다음 구역에도 이어진다 (적용 쪽 종류별로).
+fn carry_page_decorations(sections: &mut [Section]) {
+    fn carry(prev: &[HeaderFooter], current: &mut Vec<HeaderFooter>) {
+        for item in prev {
+            let same = |h: &HeaderFooter| std::mem::discriminant(&h.apply) == std::mem::discriminant(&item.apply);
+            // 양쪽용을 새로 정했으면 짝수/홀수용도 그것으로 바뀐 것으로 본다
+            let overridden = current.iter().any(|h| same(h) || matches!(h.apply, PageApply::Both));
+            if !overridden {
+                current.push(item.clone());
+            }
+        }
+    }
+    for i in 1..sections.len() {
+        let (before, after) = sections.split_at_mut(i);
+        let (prev, cur) = (&before[i - 1], &mut after[0]);
+        carry(&prev.headers, &mut cur.headers);
+        carry(&prev.footers, &mut cur.footers);
+        if cur.page_number.is_none() {
+            cur.page_number = prev.page_number.clone();
+        }
+    }
+}
+
+/// kids[lh]의 문단 목록 머리(LIST_HEADER) 뒤에 형제로 이어지는 문단들
+fn list_paragraphs(recs: &[Record], kids: &[usize], lh: usize, header: &FileHeader) -> Vec<Paragraph> {
+    let count = u32_at(recs[kids[lh]].data, 0) as usize;
+    kids[lh + 1..]
+        .iter()
+        .filter(|&&j| recs[j].tag == TAG_PARA_HEADER)
+        .take(count)
+        .map(|&j| {
+            let mut para = parse_paragraph(recs, j, header);
+            para.page_break = false;
+            para
+        })
+        .collect()
+}
+
+/// 쪽 번호 위치(pgnp): 속성(번호 모양 0~7비트 · 위치 8~11비트) · 사용자 기호 · 앞 · 뒤 장식 문자
+fn parse_page_number(d: &[u8]) -> Option<PageNumber> {
+    let attr = u32_at(d, 4);
+    let position = match bits(attr, 8, 11) {
+        1 => PageNumberPosition::TopLeft,
+        2 => PageNumberPosition::TopCenter,
+        3 => PageNumberPosition::TopRight,
+        4 => PageNumberPosition::BottomLeft,
+        5 => PageNumberPosition::BottomCenter,
+        6 => PageNumberPosition::BottomRight,
+        7 => PageNumberPosition::OutsideTop,
+        8 => PageNumberPosition::OutsideBottom,
+        9 => PageNumberPosition::InsideTop,
+        10 => PageNumberPosition::InsideBottom,
+        _ => return None,
+    };
+    let ch = |p: usize| char::from_u32(u16_at(d, p) as u32).filter(|c| *c != '\0').map(String::from).unwrap_or_default();
+    Some(PageNumber { position, format: NumberFormat::from_hwp(bits(attr, 0, 7)), prefix: ch(10), suffix: ch(12) })
 }
 
 fn parse_page_def(d: &[u8]) -> Page {
@@ -544,6 +690,8 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
     let mut run: Vec<u16> = Vec::new();
     let mut run_style = char_style_at(0);
     let mut next_ctrl = 0;
+    let mut new_page_number = None;
+    let mut hide = None;
     let mut pos: u32 = 0;
     let mut k = 0;
 
@@ -563,7 +711,10 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
         }
 
         if code > 31 {
-            run.push(code);
+            match hanyang_pua(code) {
+                Some(jamo) => run.extend_from_slice(jamo),
+                None => run.push(code),
+            }
             k += 1;
             pos += 1;
             continue;
@@ -589,11 +740,53 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                 let extended = matches!(code, 1 | 2 | 3 | 11 | 12 | 14..=18 | 21..=23);
                 if extended {
                     if let Some(&c) = ctrls.get(next_ctrl) {
-                        if code == 11 {
-                            if let Some(obj) = parse_object(recs, c, header) {
-                                flush(&mut run, run_style, &mut inlines);
-                                inlines.push(obj);
+                        let d = recs[c].data;
+                        match u32_at(d, 0) {
+                            CTRL_TABLE | CTRL_GSO => {
+                                if let Some(obj) = parse_object(recs, c, header) {
+                                    flush(&mut run, run_style, &mut inlines);
+                                    inlines.push(obj);
+                                }
                             }
+                            // 자동 번호: 속성(종류 0~3비트 · 번호 모양 4~11비트) · 번호(u16)
+                            CTRL_AUTO_NUMBER => {
+                                flush(&mut run, run_style, &mut inlines);
+                                let attr = u32_at(d, 4);
+                                let kind = match bits(attr, 0, 3) {
+                                    0 => AutoNumberKind::Page,
+                                    1 => AutoNumberKind::Footnote,
+                                    2 => AutoNumberKind::Endnote,
+                                    3 => AutoNumberKind::Picture,
+                                    4 => AutoNumberKind::Table,
+                                    _ => AutoNumberKind::Equation,
+                                };
+                                inlines.push(Inline::AutoNumber {
+                                    style: run_style,
+                                    kind,
+                                    format: NumberFormat::from_hwp(bits(attr, 4, 11)),
+                                    number: u16_at(d, 8) as u32,
+                                });
+                            }
+                            // 새 번호로 시작: 종류가 쪽 번호(0)일 때만 쓴다
+                            CTRL_NEW_NUMBER if bits(u32_at(d, 4), 0, 3) == 0 => {
+                                new_page_number = Some(u16_at(d, 8) as u32);
+                            }
+                            // 감추기: 0 머리말 · 1 꼬리말 · 5 쪽 번호
+                            CTRL_PAGE_HIDE => {
+                                let attr = u32_at(d, 4);
+                                hide = Some(PageHide { header: attr & 1 != 0, footer: attr & 2 != 0, page_number: attr & 0x20 != 0 });
+                            }
+                            id @ (CTRL_FOOTNOTE | CTRL_ENDNOTE) => {
+                                flush(&mut run, run_style, &mut inlines);
+                                let kids = children(recs, c);
+                                let paragraphs = kids
+                                    .iter()
+                                    .position(|&j| recs[j].tag == TAG_LIST_HEADER)
+                                    .map(|lh| list_paragraphs(recs, &kids, lh, header))
+                                    .unwrap_or_default();
+                                inlines.push(Inline::Note { style: run_style, endnote: id == CTRL_ENDNOTE, paragraphs });
+                            }
+                            _ => {}
                         }
                     }
                     next_ctrl += 1;
@@ -608,7 +801,20 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
     }
     flush(&mut run, run_style, &mut inlines);
 
-    Paragraph { style, char_style: char_style_at(0), page_break: breaks & 0b0100 != 0, inlines }
+    let mut para = Paragraph::new(style, char_style_at(0), breaks & 0b0100 != 0, inlines);
+    para.page_number_reset = new_page_number;
+    para.hide = hide;
+    para
+}
+
+/// 한컴 옛한글 사용자 정의 영역(한양 PUA) 글자 → 첫가끝 자모.
+/// 전체 표는 아직 넣지 않았고, 한컴 문서 제목에 자주 나오는 글자만 옮긴다.
+fn hanyang_pua(code: u16) -> Option<&'static [u16]> {
+    Some(match code {
+        // ᄒᆞᆫ (ᄒᆞᆫ글)
+        0xF53A => &[0x1112, 0x119E, 0x11AB],
+        _ => return None,
+    })
 }
 
 fn push_text(out: &mut Vec<Inline>, style: u32, s: &str) {
@@ -774,21 +980,10 @@ fn parse_shape(recs: &[Record], i: usize, top_level: bool, header: &FileHeader) 
     };
 
     // 글상자: 문단 목록 머리 뒤에 그 문단들이 형제로 이어진다
-    let text = child(TAG_LIST_HEADER).map(|lh| {
-        let l = recs[lh].data;
-        let count = u32_at(l, 0) as usize;
+    let text = kids.iter().position(|&j| recs[j].tag == TAG_LIST_HEADER).map(|lh_pos| {
+        let l = recs[kids[lh_pos]].data;
         let attr = u32_at(l, 4);
-        let start = kids.iter().position(|&j| j == lh).unwrap_or(0) + 1;
-        let paragraphs = kids[start..]
-            .iter()
-            .filter(|&&j| recs[j].tag == TAG_PARA_HEADER)
-            .take(count)
-            .map(|&j| {
-                let mut para = parse_paragraph(recs, j, header);
-                para.page_break = false;
-                para
-            })
-            .collect();
+        let paragraphs = list_paragraphs(recs, &kids, lh_pos, header);
         TextBox {
             paragraphs,
             // 왼쪽 · 오른쪽 · 위 · 아래 (i16)
@@ -854,11 +1049,23 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
     // 표 기본 안쪽 여백: 왼쪽 · 오른쪽 · 위 · 아래 (i16)
     let table_padding = [i16_at(t, 14) as i32, i16_at(t, 12) as i32, i16_at(t, 16) as i32, i16_at(t, 10) as i32];
 
+    // 표 레코드보다 앞에 있는 문단 목록은 캡션이다. 목록 머리 뒤 캡션 속성 0~1비트가 방향.
+    let table_at = kids.iter().position(|&j| recs[j].tag == TAG_TABLE)?;
+    let caption = kids[..table_at].iter().position(|&j| recs[j].tag == TAG_LIST_HEADER).map(|lh| Caption {
+        side: match bits(u32_at(recs[kids[lh]].data, 8), 0, 1) {
+            0 => CaptionSide::Left,
+            1 => CaptionSide::Right,
+            2 => CaptionSide::Top,
+            _ => CaptionSide::Bottom,
+        },
+        paragraphs: list_paragraphs(recs, &kids, lh, header),
+    });
+
     // 셀: 문단 목록 머리(LIST_HEADER) 다음에 그 셀의 문단들이 형제로 이어진다
     let mut cells: Vec<(u16, bool, Cell)> = Vec::new();
     let mut col_widths: Vec<Option<i32>> = vec![None; col_count];
     let mut spans = Vec::new();
-    let mut idx = 0;
+    let mut idx = table_at + 1;
     while idx < kids.len() {
         let j = kids[idx];
         idx += 1;
@@ -930,6 +1137,7 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
         rows,
         // 머리글 반복이 켜져 있으면 맨 위의 제목 셀 행들을 쪽마다 다시 그린다
         repeat_rows: if attr & (1 << 2) != 0 { header_rows.iter().take_while(|h| **h).count() } else { 0 },
+        caption,
     })
 }
 
@@ -1104,6 +1312,20 @@ mod tests {
     }
 
     #[test]
+    fn carries_headers_and_page_number_to_next_sections() {
+        let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![] };
+        let mut sections = vec![
+            Section { page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![] }], footers: vec![footer], page_number: None },
+            Section { page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![] }], footers: vec![], page_number: None },
+        ];
+        sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
+        carry_page_decorations(&mut sections);
+        assert_eq!(sections[1].headers.len(), 2, "홀수용은 이어받고 짝수용은 새것");
+        assert_eq!(sections[1].footers.len(), 1);
+        assert!(matches!(sections[1].page_number.as_ref().map(|p| p.position), Some(PageNumberPosition::BottomCenter)));
+    }
+
+    #[test]
     fn opens_all_hwp_rs_samples() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/hwp-rs");
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -1174,4 +1396,35 @@ fn export_json() {
     let dst = std::env::var("OMNIDOC_EXPORT_DST").expect("OMNIDOC_EXPORT_DST");
     let doc = read(Path::new(&src)).unwrap();
     std::fs::write(dst, serde_json::to_string(&doc).unwrap()).unwrap();
+}
+
+/// 진단용: 폴더 안 HWP들에 어떤 컨트롤이 몇 개씩 들어 있는지 센다.
+///   OMNIDOC_HWP_DIR=... cargo test hwp::control_census -- --ignored --nocapture
+#[cfg(test)]
+#[test]
+#[ignore]
+fn control_census() {
+    let dir = std::env::var("OMNIDOC_HWP_DIR").expect("OMNIDOC_HWP_DIR");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("hwp") {
+            continue;
+        }
+        let Ok(mut cfb) = cfb::CompoundFile::open(File::open(&path).unwrap()) else { continue };
+        let Ok(header) = FileHeader::parse(&read_stream(&mut cfb, "/FileHeader").unwrap()) else { continue };
+        let mut counts = std::collections::BTreeMap::new();
+        for i in 0.. {
+            let storage = if header.distribution { "ViewText" } else { "BodyText" };
+            let Ok(mut raw) = read_stream(&mut cfb, &format!("/{storage}/Section{i}")) else { break };
+            if header.distribution {
+                raw = decrypt_distribution(&raw).unwrap();
+            }
+            let body = header.unpack(raw).unwrap();
+            for r in records(&body).unwrap().iter().filter(|r| r.tag == TAG_CTRL_HEADER) {
+                let id = String::from_utf8_lossy(&u32_at(r.data, 0).to_be_bytes()).to_string();
+                *counts.entry(id).or_insert(0) += 1;
+            }
+        }
+        println!("{}: {counts:?}", path.file_name().unwrap().to_string_lossy());
+    }
 }

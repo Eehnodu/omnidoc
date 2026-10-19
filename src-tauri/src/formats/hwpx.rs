@@ -349,7 +349,7 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         first.page_break = false;
     }
 
-    Section { page, paragraphs }
+    Section { page, paragraphs, headers: Vec::new(), footers: Vec::new(), page_number: None }
 }
 
 fn parse_page(pp: Node) -> Page {
@@ -406,7 +406,7 @@ fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph
         }
     }
 
-    Paragraph { style, char_style, page_break, inlines }
+    Paragraph::new(style, char_style, page_break, inlines)
 }
 
 fn parse_text(t: Node, style: u32, out: &mut Vec<Inline>) {
@@ -520,6 +520,17 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
         } else {
             0
         },
+        caption: child(tbl, NS_HP, "caption").map(|c| Caption {
+            side: match c.attribute("side") {
+                Some("LEFT") => CaptionSide::Left,
+                Some("RIGHT") => CaptionSide::Right,
+                Some("TOP") => CaptionSide::Top,
+                _ => CaptionSide::Bottom,
+            },
+            paragraphs: child(c, NS_HP, "subList")
+                .map(|s| s.children().filter(|n| is(n, NS_HP, "p")).map(|p| parse_paragraph(p, para_styles)).collect())
+                .unwrap_or_default(),
+        }),
     }
 }
 

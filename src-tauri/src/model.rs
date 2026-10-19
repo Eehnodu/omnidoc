@@ -15,6 +15,8 @@ pub struct FlowDocument {
     pub border_fills: BTreeMap<u32, BorderFill>,
     /// 이미지 id → data URL
     pub images: HashMap<String, String>,
+    /// 작성자가 복사를 막아 둔 문서 (배포용 문서)
+    pub copy_protected: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -22,6 +24,105 @@ pub struct FlowDocument {
 pub struct Section {
     pub page: Page,
     pub paragraphs: Vec<Paragraph>,
+    pub headers: Vec<HeaderFooter>,
+    pub footers: Vec<HeaderFooter>,
+    /// 쪽 번호 표시 위치 · 모양 (없으면 쪽 번호를 찍지 않는다)
+    pub page_number: Option<PageNumber>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeaderFooter {
+    pub apply: PageApply,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+/// 머리말 · 꼬리말을 적용할 쪽
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PageApply {
+    Both,
+    Even,
+    Odd,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageNumber {
+    pub position: PageNumberPosition,
+    pub format: NumberFormat,
+    /// 번호 앞뒤에 붙는 장식 문자 (예: "- 1 -")
+    pub prefix: String,
+    pub suffix: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PageNumberPosition {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+    /// 바깥쪽 · 안쪽은 짝수/홀수 쪽에 따라 좌우가 바뀐다
+    OutsideTop,
+    OutsideBottom,
+    InsideTop,
+    InsideBottom,
+}
+
+/// 번호 모양
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NumberFormat {
+    Digit,
+    CircledDigit,
+    RomanUpper,
+    RomanLower,
+    LatinUpper,
+    LatinLower,
+    CircledLatinUpper,
+    CircledLatinLower,
+    Hangul,
+    CircledHangul,
+    HangulJamo,
+    CircledHangulJamo,
+    HangulNumber,
+    HanjaNumber,
+    CircledHanjaNumber,
+}
+
+impl NumberFormat {
+    /// HWP 번호 모양 번호 → 모양. 모르는 값은 아라비아 숫자로.
+    pub fn from_hwp(v: u32) -> Self {
+        match v {
+            1 => Self::CircledDigit,
+            2 => Self::RomanUpper,
+            3 => Self::RomanLower,
+            4 => Self::LatinUpper,
+            5 => Self::LatinLower,
+            6 => Self::CircledLatinUpper,
+            7 => Self::CircledLatinLower,
+            8 => Self::Hangul,
+            9 => Self::CircledHangul,
+            10 => Self::HangulJamo,
+            11 => Self::CircledHangulJamo,
+            12 => Self::HangulNumber,
+            13 => Self::HanjaNumber,
+            14 => Self::CircledHanjaNumber,
+            _ => Self::Digit,
+        }
+    }
+}
+
+/// 쪽 감추기: 이 문단이 놓인 쪽에서 감출 것들
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageHide {
+    pub header: bool,
+    pub footer: bool,
+    pub page_number: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +171,18 @@ pub struct Paragraph {
     /// 이 문단 앞에서 새 쪽을 시작한다.
     pub page_break: bool,
     pub inlines: Vec<Inline>,
+    /// 이 문단이 놓인 쪽부터 쪽 번호를 이 값으로 새로 시작한다
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_number_reset: Option<u32>,
+    /// 이 문단이 놓인 쪽에서 머리말 · 꼬리말 · 쪽 번호 감추기
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide: Option<PageHide>,
+}
+
+impl Paragraph {
+    pub fn new(style: u32, char_style: u32, page_break: bool, inlines: Vec<Inline>) -> Self {
+        Self { style, char_style, page_break, inlines, page_number_reset: None, hide: None }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +194,21 @@ pub enum Inline {
     Image(Image),
     Table(Table),
     Shape(Shape),
+    /// 자동 번호. 쪽 번호는 그릴 때 그 쪽 번호로 바꾼다.
+    AutoNumber { style: u32, kind: AutoNumberKind, format: NumberFormat, number: u32 },
+    /// 각주 · 미주. 본문에는 번호만 찍고, 내용은 구역 끝에 모아 그린다.
+    Note { style: u32, endnote: bool, paragraphs: Vec<Paragraph> },
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AutoNumberKind {
+    Page,
+    Footnote,
+    Endnote,
+    Picture,
+    Table,
+    Equation,
 }
 
 /// 그리기 개체: 사각형 · 타원 · 선 · 다각형 · 그림 · 묶음. 글상자는 text가 있는 도형이다.
@@ -226,6 +354,24 @@ pub struct Table {
     pub rows: Vec<Vec<Cell>>,
     /// 쪽이 넘어갈 때 다시 그릴 머리글 행 수 (표 머리글 반복이 꺼져 있으면 0)
     pub repeat_rows: usize,
+    pub caption: Option<Caption>,
+}
+
+/// 표 · 그림 캡션
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Caption {
+    pub side: CaptionSide,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptionSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
 }
 
 #[derive(Debug, Clone, Serialize)]

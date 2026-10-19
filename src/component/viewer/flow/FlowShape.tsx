@@ -31,12 +31,23 @@ export function FlowShapeInline({ shape }: { shape: Shape }) {
       </span>
     );
   }
-  // 자리 차지 · 어울림: 문단 안에서 자기 높이만큼 자리를 차지하게 둔다
+  // 자리 차지 · 어울림: 문단 기준 자기 위치에 놓고, 그 아래까지 문단 높이를 잡아 둔다(reservedHeight)
   return (
-    <span className="flow-shape-block" style={{ marginLeft: horizontalOffset(p, w), marginTop: px(p.y) }}>
+    <span className="flow-shape-float" style={relativePosition(p, w, h)}>
       <FlowShapeBox shape={shape} />
     </span>
   );
+}
+
+/** 문단 기준으로 띄운 자리 차지 · 어울림 개체들이 차지하는 높이 (문단 위쪽부터 가장 아래 개체 끝까지) */
+export function reservedHeight(shapes: Shape[]): number {
+  let bottom = 0;
+  for (const shape of shapes) {
+    const p = shape.placement;
+    if (!p || isPageAnchored(shape) || p.wrap === "behindText" || p.wrap === "inFrontOfText") continue;
+    bottom = Math.max(bottom, Math.max(0, px(p.y)) + px(shape.height));
+  }
+  return bottom;
 }
 
 function horizontalOffset(p: Placement, w: number): string {

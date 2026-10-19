@@ -7,11 +7,55 @@ export interface FlowDocument {
   borderFills: Record<number, BorderFill>;
   /** 이미지 id → data URL */
   images: Record<string, string>;
+  /** 작성자가 복사를 막아 둔 문서 (배포용) */
+  copyProtected: boolean;
 }
 
 export interface Section {
   page: Page;
   paragraphs: Paragraph[];
+  headers: HeaderFooter[];
+  footers: HeaderFooter[];
+  pageNumber: PageNumber | null;
+}
+
+export interface HeaderFooter {
+  apply: "both" | "even" | "odd";
+  paragraphs: Paragraph[];
+}
+
+export type NumberFormat =
+  | "digit"
+  | "circledDigit"
+  | "romanUpper"
+  | "romanLower"
+  | "latinUpper"
+  | "latinLower"
+  | "circledLatinUpper"
+  | "circledLatinLower"
+  | "hangul"
+  | "circledHangul"
+  | "hangulJamo"
+  | "circledHangulJamo"
+  | "hangulNumber"
+  | "hanjaNumber"
+  | "circledHanjaNumber";
+
+export interface PageNumber {
+  position:
+    | "topLeft"
+    | "topCenter"
+    | "topRight"
+    | "bottomLeft"
+    | "bottomCenter"
+    | "bottomRight"
+    | "outsideTop"
+    | "outsideBottom"
+    | "insideTop"
+    | "insideBottom";
+  format: NumberFormat;
+  prefix: string;
+  suffix: string;
 }
 
 export interface Page {
@@ -25,6 +69,10 @@ export interface Paragraph {
   charStyle: number;
   pageBreak: boolean;
   inlines: Inline[];
+  /** 이 문단이 놓인 쪽부터 쪽 번호를 이 값으로 새로 시작 */
+  pageNumberReset?: number;
+  /** 이 문단이 놓인 쪽에서 감출 것들 */
+  hide?: { header: boolean; footer: boolean; pageNumber: boolean };
 }
 
 export type Inline =
@@ -33,7 +81,15 @@ export type Inline =
   | { type: "lineBreak" }
   | ({ type: "image" } & Image)
   | ({ type: "table" } & Table)
-  | ({ type: "shape" } & Shape);
+  | ({ type: "shape" } & Shape)
+  | {
+      type: "autoNumber";
+      style: number;
+      kind: "page" | "footnote" | "endnote" | "picture" | "table" | "equation";
+      format: NumberFormat;
+      number: number;
+    }
+  | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[] };
 
 export interface Shape {
   kind: ShapeKind;
@@ -89,6 +145,7 @@ export interface Table {
   rows: Cell[][];
   /** 쪽이 넘어갈 때 다시 그릴 머리글 행 수 */
   repeatRows: number;
+  caption: { side: "left" | "right" | "top" | "bottom"; paragraphs: Paragraph[] } | null;
 }
 
 export interface Cell {

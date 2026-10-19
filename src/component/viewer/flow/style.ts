@@ -7,7 +7,8 @@ export const px = (hwpunit: number) => hwpunit / 75;
 const PT_TO_PX = 96 / 72;
 
 // 한컴 글꼴(함초롬 등)이 없는 PC가 대부분이라 계열별로 비슷한 시스템 글꼴을 뒤에 붙인다.
-const SERIF_FALLBACK = '"Batang", "바탕", "Noto Serif KR", serif';
+// 옛한글(아래아 등)은 바탕이 조합하지 못해 맑은 고딕을 뒤에 붙여 그 글자만 대신 그리게 한다
+const SERIF_FALLBACK = '"Batang", "바탕", "Noto Serif KR", "Malgun Gothic", serif';
 const SANS_FALLBACK = '"Malgun Gothic", "맑은 고딕", "Pretendard Variable", sans-serif';
 
 export function charCss(s: CharStyle | undefined): CSSProperties {

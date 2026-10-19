@@ -44,7 +44,33 @@
   box-shadow: none;
 }
 
+/* 머리말 · 꼬리말 · 쪽 번호: 종이 좌표로 놓는다 */
+.flow-page__header,
+.flow-page__footer,
 .flow-page__number {
+  position: absolute;
+  text-indent: 0;
+}
+
+.flow-page__number {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* 복사를 막아 둔 문서(배포용) */
+.flow-pages.is-protected {
+  user-select: none;
+}
+
+.viewer__bar-note {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+/* 문서에 쪽 번호가 없을 때 보여 주는 보기용 쪽 번호 */
+.flow-page__label {
   position: absolute;
   bottom: 12px;
   right: 16px;
@@ -121,6 +147,12 @@
   text-indent: 0;
 }
 
+.flow-note-ref {
+  font-size: 0.7em;
+  vertical-align: super;
+  line-height: 0;
+}
+
 .flow-bullet {
   display: inline-block;
   text-indent: 0;
@@ -136,6 +168,10 @@
 }
 
 /* 한컴 글꼴이 없어 대체 글꼴이 조금 더 넓으면 줄 끝이 몇 px 넘친다. 잘라 내지 않고 보이게 둔다. */
+.flow-caption {
+  padding: 4px 0;
+}
+
 .flow-table td {
   overflow: visible;
   /* 칸이 단어보다 좁으면 한글처럼 글자 단위로 끊는다 */
