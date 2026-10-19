@@ -64,7 +64,8 @@ cd src-tauri && cargo test    # Rust (파서)
 | sample.docx · doc · pdf · xlsx · xls · pptx · ppt | MS Office 자동화 (`scripts/make-office-samples.ps1`) |
 | sample.hwpx | OWPML 구조를 직접 작성 (`scripts/make_sample_hwpx.py`), 한컴오피스로 만든 파일 아님 |
 | sample.csv (EUC-KR) · txt · md | 직접 작성 |
-| sample.hwp | 아직 없음 |
+| hwp-rs/*.hwp | [hwp-rs](https://github.com/hahnlee/hwp-rs) 프로젝트의 기능별 테스트 파일 (Apache-2.0, 원본 그대로) — [출처 · 목록](test_file/hwp-rs/README.md) |
+| sample.hwp | 아직 없음 (sample.hwpx와 같은 내용으로 한컴독스에서 변환 예정) |
 
 외부에 올리면 안 되는 실제 문서는 `test_file/private/`에 두면 커밋되지 않는다.
 실제 한글 파일로 파서 확인:
@@ -82,3 +83,8 @@ OMNIDOC_HWP_DIR=/path/to/dir cargo test hwp::tests::real_files -- --ignored --no
   - 쪽 나눔은 화면에서 실제 높이를 재서 정한다 (한컴 글꼴이 없으면 한글과 쪽 수가 다를 수 있음)
   - 아직 없음: 머리말 · 꼬리말, 각주, 글상자 · 도형, 다단, 번호 문단, 배포용 · 암호 문서, 한글 97 이전 HWP
 - 나머지 포맷은 열기 · 포맷 판별까지
+
+## 서드파티 라이선스
+
+- `test_file/hwp-rs/`: hwp-rs 테스트 파일, Apache License 2.0 (원문: `test_file/hwp-rs/LICENSE`)
+- HWP 파서(`src-tauri/src/formats/hwp.rs`)는 한컴 공개 사양을 바탕으로 새로 작성했고, 실제 파일과 사양이 다른 부분은 hwp-rs의 주석을 참고했다 (코드 복사 없음)

@@ -452,8 +452,19 @@ fn parse_border_fill(d: &[u8]) -> BorderFill {
         })
     };
     let fill_at = 2 + 5 * 6;
+    // 채우기 종류 비트: 1 단색, 2 그림, 4 그러데이션
     let fill_kind = u32_at(d, fill_at);
-    let background = (fill_kind & 1 != 0).then(|| color(u32_at(d, fill_at + 4))).flatten();
+    let background = if fill_kind & 1 != 0 {
+        color(u32_at(d, fill_at + 4))
+    } else if fill_kind & 4 != 0 {
+        // 그러데이션은 HWPX처럼 첫 색으로 대신한다.
+        // 종류(u8) · 각도 · 중심 X · 중심 Y · 번짐(u32 ×4) · 색 수(u32) · [색이 3개 이상이면 변곡점 u32] · 색들
+        let g = fill_at + 4;
+        let count = u32_at(d, g + 17);
+        color(u32_at(d, g + 21 + if count > 2 { 4 } else { 0 }))
+    } else {
+        None
+    };
     BorderFill { left: border(0), right: border(1), top: border(2), bottom: border(3), background }
 }
 
@@ -803,6 +814,40 @@ mod tests {
     fn decodes_colorref() {
         assert_eq!(color(0x00332211).as_deref(), Some("#112233"));
         assert_eq!(color(0xFFFFFFFF), None);
+    }
+
+    fn sample(name: &str) -> FlowDocument {
+        read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/hwp-rs").join(name)).unwrap()
+    }
+
+    #[test]
+    fn reads_hello_world() {
+        let doc = sample("hello_world.hwp");
+        let page = &doc.sections[0].page;
+        assert_eq!((page.width, page.height), (59528, 84186), "A4 세로");
+        let text: String = doc.sections[0].paragraphs[0]
+            .inlines
+            .iter()
+            .filter_map(|i| if let Inline::Text { text, .. } = i { Some(text.as_str()) } else { None })
+            .collect();
+        assert_eq!(text, "Hello World!");
+    }
+
+    #[test]
+    fn reads_gradation_fill_as_first_color() {
+        let doc = sample("gradation_fill.hwp");
+        assert!(doc.border_fills.values().any(|b| b.background.is_some()));
+    }
+
+    #[test]
+    fn opens_all_hwp_rs_samples() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/hwp-rs");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) == Some("hwp") {
+                read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            }
+        }
     }
 
     #[test]
