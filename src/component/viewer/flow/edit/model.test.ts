@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CharStyle, FlowDocument, Inline, Paragraph, ParaStyle } from "../../../../types/flow";
 import {
   applyCharStyle,
+  applyLink,
   applyMark,
   applyParaStyle,
   backspace,
@@ -9,6 +10,7 @@ import {
   deleteForward,
   enter,
   getParagraph,
+  pageBreak,
   paragraphText,
   selectedText,
   typeText,
@@ -197,6 +199,28 @@ describe("편집 모델", () => {
     expect(typed.doc.sections[0].paragraphs[0].inlines[1]).toEqual({ ...text("나다X"), mark: "#FFFF00" });
     const cleared = applyMark(r.doc, { anchor: { path: "0:0", offset: 0 }, focus: { path: "0:0", offset: 4 } }, null);
     expect(cleared.doc.sections[0].paragraphs[0].inlines).toEqual([text("가나다라")]);
+  });
+
+  it("하이퍼링크: 고른 글자에 달고, 커서만 두면 그 링크 전체를 지우고, 링크 밖이면 주소를 넣는다", () => {
+    const d = doc(para(text("가나다라마")));
+    const linked = applyLink(d, { anchor: { path: "0:0", offset: 1 }, focus: { path: "0:0", offset: 3 } }, "https://a.kr");
+    const spans = (x: FlowDocument) => x.sections[0].paragraphs[0].inlines.map((i) => (i.type === "text" ? `${i.text}|${i.link ?? ""}` : i.type));
+    expect(spans(linked.doc)).toEqual(["가|", "나다|https://a.kr", "라마|"]);
+    expect(spans(applyLink(linked.doc, at("0:0", 2), null).doc)).toEqual(["가나다라마|"]);
+    const inserted = applyLink(d, at("0:0", 5), "https://b.kr");
+    expect(spans(inserted.doc)).toEqual(["가나다라마|", "https://b.kr|https://b.kr"]);
+    expect(inserted.sel.focus.offset).toBe(5 + "https://b.kr".length);
+  });
+
+  it("쪽 나누기: 가운데면 나눈 뒤 문단을, 맨 앞이면 그 문단을 새 쪽에서", () => {
+    const d = doc(para(text("가나다라")), para(text("마바")));
+    const mid = pageBreak(d, at("0:0", 2));
+    expect(texts(mid.doc)).toEqual(["가나", "다라", "마바"]);
+    expect(mid.doc.sections[0].paragraphs.map((p) => p.pageBreak)).toEqual([false, true, false]);
+    expect(mid.sel.focus).toEqual({ path: "0:1", offset: 0 });
+    const start = pageBreak(d, at("0:1", 0));
+    expect(texts(start.doc)).toEqual(["가나다라", "마바"]);
+    expect(start.doc.sections[0].paragraphs[1].pageBreak).toBe(true);
   });
 
   it("위치 비교는 문서 순서를 따른다", () => {

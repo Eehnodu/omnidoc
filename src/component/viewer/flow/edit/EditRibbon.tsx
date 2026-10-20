@@ -11,6 +11,7 @@ import {
   ImagePlus,
   MessageSquareQuote,
   Italic,
+  Link2,
   IndentDecrease,
   IndentIncrease,
   List,
@@ -21,14 +22,15 @@ import {
   Redo2,
   Save,
   SaveAll,
+  SeparatorHorizontal,
   Strikethrough,
   Type,
   Underline,
   Undo2,
 } from "lucide-react";
 import { CharStyle, ParaStyle } from "../../../../types/flow";
-import { CharDialog, FONTS, looksSerif, PageDialog, ParaDialog } from "./Dialogs";
-import { applyCharStyle, applyMark, applyParaStyle, currentCharStyle, currentParaStyle, insertNote, isCollapsed, sectionOf, setPage } from "./model";
+import { CharDialog, FONTS, LinkDialog, looksSerif, PageDialog, ParaDialog } from "./Dialogs";
+import { applyCharStyle, applyLink, applyMark, applyParaStyle, currentCharStyle, currentParaStyle, insertNote, isCollapsed, linkAt, pageBreak, sectionOf, setPage } from "./model";
 import { Editor } from "./useEditor";
 import TableMenu from "./TableMenu";
 import { insertPicture } from "./objects";
@@ -52,7 +54,7 @@ const LINE_MULTIPLES = [100, 115, 150, 200, 250, 300];
 /** 한컴독스 리본의 [편집] 탭에 해당하는 도구: 저장 · 되돌리기 · 글자 모양 · 문단 모양 */
 export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props) {
   const sel = editor.sel;
-  const [dialog, setDialog] = useState<"char" | "para" | "page" | null>(null);
+  const [dialog, setDialog] = useState<"char" | "para" | "page" | "link" | null>(null);
   // 형광펜 색 (한글 기본 노랑)
   const [markColor, setMarkColor] = useState("#FFFF00");
   // 한글과 같은 단축키: Alt+L 글자 모양, Alt+T 문단 모양
@@ -62,6 +64,12 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
       if (e.key === "F7" && !e.altKey && !e.ctrlKey) {
         e.preventDefault();
         setDialog("page");
+        return;
+      }
+      // Ctrl+K: 하이퍼링크
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyK") {
+        e.preventDefault();
+        setDialog("link");
         return;
       }
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
@@ -269,6 +277,16 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
         </Tool>
         <TableMenu editor={editor} refocus={refocus} />
         <Tool
+          label="쪽 나누기 (Ctrl+Enter)"
+          disabled={!sel}
+          onClick={() => {
+            editor.apply(pageBreak);
+            refocus();
+          }}
+        >
+          <SeparatorHorizontal size={16} />
+        </Tool>
+        <Tool
           label="각주 (Ctrl+N, N)"
           disabled={!sel}
           onClick={() => {
@@ -277,6 +295,9 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
           }}
         >
           <MessageSquareQuote size={16} />
+        </Tool>
+        <Tool label="하이퍼링크 (Ctrl+K)" disabled={!sel} onClick={() => setDialog("link")}>
+          <Link2 size={16} />
         </Tool>
         <Tool
           label="그림 넣기"
@@ -321,6 +342,20 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
           onApply={(page) => {
             setDialog(null);
             editor.apply((d, s) => setPage(d, s, page));
+            refocus();
+          }}
+        />
+      )}
+      {dialog === "link" && sel && (
+        <LinkDialog
+          url={linkAt(editor.doc, sel)}
+          onClose={() => {
+            setDialog(null);
+            refocus();
+          }}
+          onApply={(url) => {
+            setDialog(null);
+            editor.apply((d, s) => applyLink(d, s, url));
             refocus();
           }}
         />

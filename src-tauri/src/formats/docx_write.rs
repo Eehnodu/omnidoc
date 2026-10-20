@@ -772,7 +772,9 @@ impl Ctx<'_> {
         if !mark.is_empty() {
             ppr = insert_in(&ppr, "w:pPr", &mark);
         }
-        if p.page_break && p.src.is_none() && !self.doc.para_styles.get(&p.style).is_some_and(|s| s.page_break_before) {
+        // 쪽 나누기: 문단 모양에 있거나 문단 안 쪽 나누기 글자(w:br page)로 이미 나뉘면 더하지 않는다.
+        // (앞 문단 끝의 쪽 나누기로 이미 새 쪽이면 "앞에서 쪽 나누기"는 아무 일도 하지 않는다)
+        if p.page_break && !self.doc.para_styles.get(&p.style).is_some_and(|s| s.page_break_before) && !self.has_page_br(inlines)? {
             ppr = insert_in(&ppr, "w:pPr", "<w:pageBreakBefore/>");
         }
         let mut body = String::new();
@@ -864,6 +866,19 @@ impl Ctx<'_> {
             }
         }
         Ok(format!("<w:p>{ppr}{body}</w:p>"))
+    }
+
+    /// 숨김 조각에 쪽 나누기 글자(w:br w:type="page")가 있나
+    fn has_page_br(&self, inlines: &[Inline]) -> Result<bool, String> {
+        for i in inlines {
+            if let Inline::Hidden { src, .. } = i {
+                let x = self.slice(*src)?;
+                if tag_of(x) == "w:br" && x.contains(r#"w:type="page""#) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// 변경 내용 추적으로 넣은 글이면 w:ins로 감싼다 (고친 문단을 새로 써도 넣은 표시가 남게)
@@ -1678,6 +1693,13 @@ mod tests {
         }
         let back = docx::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
         check(&back);
+    }
+
+    #[test]
+    fn hyperlink_round_trip() {
+        let read = |b: &[u8]| docx::read_from(Cursor::new(b.to_vec())).unwrap();
+        let write = |b: &[u8], d: &FlowDocument| write(b, d, &no_images).unwrap();
+        super::super::common::link_round_trip(&sample(), &read, &write);
     }
 
     #[test]

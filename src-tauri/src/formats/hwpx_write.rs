@@ -8,7 +8,7 @@
 //!   고쳤으면(dirty) 글자 묶음을 모델에서 새로 쓴다. 그리지 않는 조각(Hidden)과 개체는 원본을 옮긴다.
 //! - 편집으로 새로 만든 글자 · 문단 모양은 바탕 모양의 정의를 고쳐 header.xml에 더한다.
 
-use super::common::hwp_format;
+use super::common::{hwp_format, hyperlink_command, link_plan, wanted_link, FieldMark, LinkAct};
 use std::collections::HashMap;
 use super::hwpx::read_package;
 use crate::model::*;
@@ -54,7 +54,7 @@ pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result
         return Err("구역 수가 원본과 달라 저장할 수 없습니다.".into());
     }
 
-    let mut ctx = Ctx { parts: &parts, doc, extras: Vec::new() };
+    let mut ctx = Ctx { parts: &parts, doc, extras: Vec::new(), next_field: std::cell::Cell::new(1_900_000_000) };
     ctx.extras = ctx.header_footer_lists()?;
     let mut replaced: Vec<(String, String)> = vec![(package.header.clone(), write_header(&ctx)?)];
     if !added.is_empty() {
@@ -149,6 +149,8 @@ struct Ctx<'a> {
     /// 고친 머리말 · 꼬리말 문단 목록 (원본 위치, 새 XML). 본문 문단 안 컨트롤에 들어 있어서
     /// 그 문단을 옮겨 쓸 때 함께 바꿔 끼운다.
     extras: Vec<(Src, String)>,
+    /// 새 하이퍼링크 필드 번호
+    next_field: std::cell::Cell<u32>,
 }
 
 impl Ctx<'_> {
@@ -416,6 +418,22 @@ impl Ctx<'_> {
     }
 
     /// 고친 문단을 모델에서 새로 쓴다. 원본 문단의 id · 스타일 등은 이어받는다.
+    /// 원본 조각이 하이퍼링크 필드 시작 · 끝인가
+    fn field_mark(&self, inline: &Inline) -> FieldMark {
+        let Inline::Hidden { src, .. } = inline else { return FieldMark::Other };
+        let Ok(x) = self.slice(*src) else { return FieldMark::Other };
+        if x.contains("<hp:fieldBegin") && x.contains(r#"type="HYPERLINK""#) {
+            let command = x.split(r#"name="Command">"#).nth(1).and_then(|r| r.split('<').next()).unwrap_or("");
+            let url = command.split(';').next().unwrap_or("").replace("\\:", ":");
+            let lower = url.to_ascii_lowercase();
+            FieldMark::Begin((lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")).then_some(url))
+        } else if x.contains("<hp:fieldEnd") {
+            FieldMark::End
+        } else {
+            FieldMark::Other
+        }
+    }
+
     fn regenerate(&self, p: &Paragraph) -> Result<String, String> {
         let start_tag = match p.src {
             Some(src) => {
@@ -454,9 +472,41 @@ impl Ctx<'_> {
             }
         };
 
+        // 하이퍼링크: 원본 필드는 그대로 두되 지우거나 주소를 바꾼 것은 고치고, 새로 단 링크는 필드를 만든다
+        let plan = link_plan(&p.inlines, |x| self.field_mark(x));
+        let mut open_link: Option<String> = None;
+        let mut open_id: Option<u32> = None;
+
         // 형광펜은 글자(hp:t) 안의 시작 · 끝 표시. 글자 밖 개체를 만나면 끝내고 뒤에서 다시 시작한다.
         let mut mark: Option<&str> = None;
-        for inline in &p.inlines {
+        for (k, inline) in p.inlines.iter().enumerate() {
+            let want = wanted_link(inline, plan.covered[k], open_link.as_deref()).map(String::from);
+            if want != open_link {
+                let style = match inline {
+                    Inline::Text { style, .. } | Inline::Tab { style } => *style,
+                    _ => run.unwrap_or(p.char_style),
+                };
+                if mark.is_some() && in_text {
+                    out.push_str("<hp:markpenEnd/>");
+                    mark = None;
+                }
+                if let Some(id) = open_id.take() {
+                    let now = run.unwrap_or(style);
+                    open_run(&mut out, &mut run, &mut in_text, now);
+                    close_text(&mut out, &mut in_text);
+                    out.push_str(&format!(r#"<hp:ctrl><hp:fieldEnd beginIDRef="{id}" fieldid="{id}"/></hp:ctrl>"#));
+                }
+                open_link = None;
+                if let Some(url) = want {
+                    let id = self.next_field.get();
+                    self.next_field.set(id + 1);
+                    open_run(&mut out, &mut run, &mut in_text, style);
+                    close_text(&mut out, &mut in_text);
+                    out.push_str(&hyperlink_begin(id, &url));
+                    open_link = Some(url);
+                    open_id = Some(id);
+                }
+            }
             let next_mark = match inline {
                 Inline::Text { mark, .. } => mark.as_deref(),
                 Inline::Tab { .. } | Inline::LineBreak => mark,
@@ -505,6 +555,14 @@ impl Ctx<'_> {
                     }
                     out.push_str("<hp:lineBreak/>");
                 }
+                Inline::Hidden { src, .. } if plan.acts[k] != LinkAct::Keep => {
+                    if let LinkAct::Retarget(url) = &plan.acts[k] {
+                        let style = run.unwrap_or(p.char_style);
+                        open_run(&mut out, &mut run, &mut in_text, style);
+                        close_text(&mut out, &mut in_text);
+                        out.push_str(&retarget_hyperlink(self.slice(*src)?, url));
+                    }
+                }
                 other => {
                     // 원본 위치가 없는 개체는 새로 만든 표만 쓴다 (나머지는 아직 새로 만들 수 없다)
                     let new_object = matches!(
@@ -523,6 +581,10 @@ impl Ctx<'_> {
         }
         if mark.is_some() && in_text {
             out.push_str("<hp:markpenEnd/>");
+        }
+        if let Some(id) = open_id.take() {
+            close_text(&mut out, &mut in_text);
+            out.push_str(&format!(r#"<hp:ctrl><hp:fieldEnd beginIDRef="{id}" fieldid="{id}"/></hp:ctrl>"#));
         }
         close_text(&mut out, &mut in_text);
         match run {
@@ -889,6 +951,32 @@ fn ensure_bullet(header: &mut String, ch: &str) -> Result<u32, String> {
         header.insert_str(at, &format!(r#"<hh:bullets itemCnt="1">{item}</hh:bullets>"#));
     }
     Ok(id)
+}
+
+/// 새 하이퍼링크 필드 시작 (한글이 쓰는 매개변수 그대로)
+fn hyperlink_begin(id: u32, url: &str) -> String {
+    format!(
+        r#"<hp:ctrl><hp:fieldBegin id="{id}" type="HYPERLINK" name="" editable="0" dirty="1" zorder="-1" fieldid="{id}" metaTag=""><hp:parameters cnt="6" name=""><hp:integerParam name="Prop">0</hp:integerParam><hp:stringParam name="Command">{}</hp:stringParam><hp:stringParam name="Path">{}</hp:stringParam><hp:stringParam name="Category">HWPHYPERLINK_TYPE_URL</hp:stringParam><hp:stringParam name="TargetType">HWPHYPERLINK_TARGET_BOOKMARK</hp:stringParam><hp:stringParam name="DocOpenType">HWPHYPERLINK_JUMP_CURRENTTAB</hp:stringParam></hp:parameters></hp:fieldBegin></hp:ctrl>"#,
+        escape(&hyperlink_command(url)),
+        escape(url)
+    )
+}
+
+/// 원본 하이퍼링크 필드 시작의 주소만 바꾼다 (명령 · 경로)
+fn retarget_hyperlink(xml: &str, url: &str) -> String {
+    let replace_param = |xml: &str, name: &str, value: &str| -> String {
+        let open = format!(r#"name="{name}">"#);
+        match xml.find(&open) {
+            Some(at) => {
+                let start = at + open.len();
+                let end = xml[start..].find('<').map_or(xml.len(), |e| start + e);
+                format!("{}{}{}", &xml[..start], escape(value), &xml[end..])
+            }
+            None => xml.to_string(),
+        }
+    };
+    let xml = replace_param(xml, "Command", &hyperlink_command(url));
+    replace_param(&xml, "Path", url)
 }
 
 /// 목록 정의를 새 문단 번호 정의(hh:numbering)로 더하고 그 번호를 돌려준다
@@ -1496,6 +1584,13 @@ mod tests {
         let back = hwpx::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
         let markers: Vec<_> = back.sections[0].paragraphs[1..5].iter().map(|p| p.marker.clone().unwrap_or_default()).collect();
         assert_eq!(markers, ["1.", "가.", "2.", "A)"]);
+    }
+
+    #[test]
+    fn hyperlink_round_trip() {
+        let read = |b: &[u8]| hwpx::read_from(Cursor::new(b.to_vec())).unwrap();
+        let write = |b: &[u8], d: &FlowDocument| write(b, d, &no_images).unwrap();
+        super::super::common::link_round_trip(&sample_bytes(), &read, &write);
     }
 
     fn clone_char(s: &CharStyle) -> CharStyle {

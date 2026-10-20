@@ -309,6 +309,32 @@ const PAPERS: { name: string; w: number; h: number }[] = [
   { name: "Legal", w: 215.9, h: 355.6 },
 ];
 
+/** 하이퍼링크 (Ctrl+K): 주소를 넣거나 고치고, 링크 지우기 */
+export function LinkDialog({ url, onApply, onClose }: { url: string | undefined; onApply: (url: string | null) => void; onClose: () => void }) {
+  const [value, setValue] = useState(url ?? "https://");
+  const apply = () => {
+    const v = value.trim();
+    if (!v || v === "https://") return onApply(null);
+    // 주소 꼴이 아니면 웹 주소로 본다 (메일 주소는 mailto:)
+    const normalized = /^(https?:|mailto:)/i.test(v) ? v : v.includes("@") && !v.includes("/") ? `mailto:${v}` : `https://${v}`;
+    onApply(normalized);
+  };
+  return (
+    <Modal title="하이퍼링크" onClose={onClose} onApply={apply}>
+      <Field label="주소">
+        <input className="dialog__input" style={{ width: 280 }} value={value} onChange={(e) => setValue(e.target.value)} placeholder="https://" />
+      </Field>
+      {url && (
+        <div className="dialog__checks">
+          <button className="dialog__btn" onClick={() => onApply(null)}>
+            링크 지우기
+          </button>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 export function PageDialog({ page, onApply, onClose }: { page: Page; onApply: (page: Page) => void; onClose: () => void }) {
   const mm = (hwp: number) => Math.round((hwp / MM) * 10) / 10;
   const hwp = (v: number) => Math.round(v * MM);

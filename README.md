@@ -111,7 +111,8 @@ OMNIDOC_HWP_DIR=/path/to/dir cargo test hwp::tests::real_files -- --ignored --no
   - 문단 번호(1. 가. 1) …): 켜고 끄기, 수준 바꾸기(Tab · Shift+Tab, 리본), 빈 번호 문단에서 Enter로 목록 끝내기.
     문단을 넣고 지우면 번호를 바로 다시 매기고, 저장할 때 각 형식의 번호 정의(numbering · 문단 머리)로 쓴다
   - 표: 칸을 골라 만들기, 줄 · 칸 넣기/지우기, 셀 합치기/나누기, 표 지우기, Tab으로 칸 이동
-  - 그림 넣기, 각주 넣기(Ctrl+N, N), 편집 용지(F7: 용지 · 방향 · 여백)
+  - 그림 넣기, 각주 넣기(Ctrl+N, N), 편집 용지(F7: 용지 · 방향 · 여백), 쪽 나누기(Ctrl+Enter)
+  - 하이퍼링크(Ctrl+K): 고른 글자에 주소 달기 · 주소 바꾸기 · 링크 지우기 (HWP · HWPX 필드, DOCX w:hyperlink로 저장)
   - 찾기(Ctrl+F) · 찾아 바꾸기(Ctrl+H): 대소문자 구분 · 온전한 낱말 · 모두 바꾸기
   - 인쇄(Ctrl+P): 화면 배율과 상관없이 쪽마다 문서 용지 크기 그대로
   - 저장(Ctrl+S): HWPX는 HWPX로, HWP는 HWP로, DOCX는 DOCX로. 원본을 보존하며 고친 부분만 새로 쓴다

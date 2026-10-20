@@ -152,6 +152,49 @@ fn mutate_with(doc: &mut FlowDocument, seed: u64, count: usize, word: bool) {
         }
     }
     toggle_lists(doc, &mut rng, count / 4 + 1, word);
+    toggle_links(doc, &mut rng, count / 5 + 1);
+}
+
+/// 하이퍼링크를 달거나 지우거나 주소를 바꾼다 (본문 문단의 글자 조각 하나 통째로)
+fn toggle_links(doc: &mut FlowDocument, rng: &mut Rng, times: usize) {
+    for n in 0..times {
+        let ps = &mut doc.sections[0].paragraphs;
+        let i = rng.below(ps.len());
+        let texts: Vec<usize> = ps[i].inlines.iter().enumerate().filter(|(_, x)| matches!(x, Inline::Text { .. })).map(|(k, _)| k).collect();
+        if texts.is_empty() {
+            continue;
+        }
+        let k = texts[rng.below(texts.len())];
+        let choice = rng.below(3);
+        if let Inline::Text { link, .. } = &mut ps[i].inlines[k] {
+            *link = match (choice, link.is_some()) {
+                (0, true) => None,
+                _ => Some(format!("https://fuzz.example/{n}/{}", rng.below(100))),
+            };
+        }
+        ps[i].dirty = true;
+    }
+}
+
+/// 문단마다 (링크, 글) 이어진 덩어리
+fn link_spans(ps: &[Paragraph]) -> Vec<Vec<(Option<String>, String)>> {
+    ps.iter()
+        .map(|p| {
+            let mut out: Vec<(Option<String>, String)> = Vec::new();
+            for i in &p.inlines {
+                if let Inline::Text { text, link, .. } = i {
+                    if text.is_empty() {
+                        continue;
+                    }
+                    match out.last_mut() {
+                        Some((l, t)) if l == link => t.push_str(text),
+                        _ => out.push((link.clone(), text.clone())),
+                    }
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 /// 편집기처럼 문단 번호 · 글머리표를 켜고 끄고 수준을 바꾼다 (바탕 모양에서 새 문단 모양을 만든다)
@@ -239,6 +282,7 @@ fn check_hwpx(name: &str, bytes: &[u8], seeds: u64, count: usize) {
         let back = hwpx::read_from(Cursor::new(saved)).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 다시 읽기 실패 {e}"));
         assert_eq!(texts(&back.sections[0].paragraphs), texts(&doc.sections[0].paragraphs), "{name} 씨앗 {seed}");
         assert_eq!(table_texts(&back), table_texts(&doc), "{name} 씨앗 {seed} 표 칸");
+        assert_eq!(link_spans(&back.sections[0].paragraphs), link_spans(&doc.sections[0].paragraphs), "{name} 씨앗 {seed} 링크");
         for (a, b) in back.sections[0].paragraphs.iter().zip(&doc.sections[0].paragraphs) {
             assert_eq!(a.style, b.style, "{name} 씨앗 {seed} 문단 모양");
             assert_eq!(list_value(&back, a.style), list_value(&doc, b.style), "{name} 씨앗 {seed} 문단 번호");
@@ -258,6 +302,7 @@ fn check_hwp(name: &str, bytes: &[u8], seeds: u64, count: usize) {
         let back = hwp::read_from(Cursor::new(saved)).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 다시 읽기 실패 {e}"));
         assert_eq!(texts(&back.sections[0].paragraphs), texts(&doc.sections[0].paragraphs), "{name} 씨앗 {seed}");
         assert_eq!(table_texts(&back), table_texts(&doc), "{name} 씨앗 {seed} 표 칸");
+        assert_eq!(link_spans(&back.sections[0].paragraphs), link_spans(&doc.sections[0].paragraphs), "{name} 씨앗 {seed} 링크");
         for (a, b) in back.sections[0].paragraphs.iter().zip(&doc.sections[0].paragraphs) {
             assert_eq!(a.style, b.style, "{name} 씨앗 {seed} 문단 모양");
             assert_eq!(list_value(&back, a.style), list_value(&doc, b.style), "{name} 씨앗 {seed} 문단 번호");
@@ -318,6 +363,7 @@ fn check_docx(name: &str, bytes: &[u8], seeds: u64, count: usize) {
         let back = docx::read_from(Cursor::new(saved)).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 다시 읽기 실패 {e}"));
         assert_eq!(texts(&back.sections[0].paragraphs), texts(&doc.sections[0].paragraphs), "{name} 씨앗 {seed}");
         assert_eq!(table_texts(&back), table_texts(&doc), "{name} 씨앗 {seed} 표 칸");
+        assert_eq!(link_spans(&back.sections[0].paragraphs), link_spans(&doc.sections[0].paragraphs), "{name} 씨앗 {seed} 링크");
         for (a, b) in back.sections[0].paragraphs.iter().zip(&doc.sections[0].paragraphs) {
             assert_eq!(para_style_value(&back, a.style), para_style_value(&doc, b.style), "{name} 씨앗 {seed} 문단 모양");
         }

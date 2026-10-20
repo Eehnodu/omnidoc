@@ -8,7 +8,7 @@
 //! - 새 글자 · 문단 모양 · 글꼴 · 글머리표 · 테두리는 DocInfo 끝에 더하고 개수(ID_MAPPINGS)를 늘린다
 //! - 편집 용지는 구역 정의의 PAGE_DEF를 고친다
 
-use super::common::hwp_format;
+use super::common::{hwp_format, hyperlink_command, link_plan, wanted_link, FieldMark, LinkAct};
 use std::collections::HashMap;
 use super::hwp::{records, INLINE_CTRL, RANGE_MARKPEN, TAG_PARA_RANGE_TAG};
 use crate::model::*;
@@ -39,6 +39,9 @@ const fn ctrl_id(s: &[u8; 4]) -> u32 {
 }
 const CTRL_TABLE: u32 = ctrl_id(b"tbl ");
 const CTRL_FOOTNOTE: u32 = ctrl_id(b"fn  ");
+const FIELD_HYPERLINK: u32 = ctrl_id(b"%hlk");
+/// 하이퍼링크 필드 끝 글자 (인라인 컨트롤 4). 한글이 쓰는 그대로: id 자리에 "klh\0"
+const FIELD_END_UNITS: [u16; 8] = [4, 0x6C6B, 0x0068, 0, 0, 0, 0, 4];
 const CTRL_ENDNOTE: u32 = ctrl_id(b"en  ");
 const CTRL_AUTO_NUMBER: u32 = ctrl_id(b"atno");
 const CTRL_GSO: u32 = ctrl_id(b"gso ");
@@ -201,7 +204,7 @@ pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result
         });
     }
 
-    let mut ctx = Ctx { parts: &parts, recs: &recs, doc, extras: Vec::new(), new_bins: &new_bins };
+    let mut ctx = Ctx { parts: &parts, recs: &recs, doc, extras: Vec::new(), new_bins: &new_bins, next_field: std::cell::Cell::new(0x6D00_0000) };
     ctx.extras = ctx.header_footer_lists()?;
 
     let mut streams: Vec<(String, Vec<u8>)> = vec![("/DocInfo".into(), pack(&write_doc_info(&ctx)?)?)];
@@ -254,6 +257,8 @@ struct Ctx<'a> {
     new_bins: &'a [NewBin],
     /// 고친 머리말 · 꼬리말 목록 (원본 위치, 새 바이트)
     extras: Vec<(Src, Vec<u8>)>,
+    /// 새 하이퍼링크 필드 번호
+    next_field: std::cell::Cell<u32>,
 }
 
 impl Ctx<'_> {
@@ -683,6 +688,22 @@ impl Ctx<'_> {
         Err("컨트롤 글자를 찾을 수 없습니다.".into())
     }
 
+    /// 원본 조각이 하이퍼링크 필드 시작(컨트롤 레코드) · 끝(인라인 컨트롤 4)인가
+    fn field_mark(&self, inline: &Inline) -> FieldMark {
+        let Inline::Hidden { src, .. } = inline else { return FieldMark::Other };
+        let Ok(bytes) = self.slice(*src) else { return FieldMark::Other };
+        if src.part & INLINE_CTRL != 0 {
+            return if u16_at(bytes, 0) == 4 { FieldMark::End } else { FieldMark::Other };
+        }
+        let data = &bytes[record_head_len(bytes).min(bytes.len())..];
+        if data.len() < 11 || u32_at(data, 0) != FIELD_HYPERLINK {
+            return FieldMark::Other;
+        }
+        let url = field_command(data).map(|(c, _)| c.split(';').next().unwrap_or("").replace("\\:", ":")).unwrap_or_default();
+        let lower = url.to_ascii_lowercase();
+        FieldMark::Begin((lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")).then_some(url))
+    }
+
     /// 고친 문단을 새로 쓴다
     fn regenerate(&self, p: &Paragraph, level: u16, last: bool) -> Result<Vec<u8>, String> {
         // 문단 머리: 원본이 있으면 그것을, 없으면 같은 문서의 첫 문단 머리를 바탕으로
@@ -718,8 +739,42 @@ impl Ctx<'_> {
             }
         };
 
-        for inline in &p.inlines {
+        // 하이퍼링크: 원본 필드는 그대로 두되 지우거나 주소를 바꾼 것은 고치고, 새로 단 링크는 필드를 만든다
+        let plan = link_plan(&p.inlines, |x| self.field_mark(x));
+        let mut open_link: Option<String> = None;
+        for (k, inline) in p.inlines.iter().enumerate() {
+            let want = wanted_link(inline, plan.covered[k], open_link.as_deref()).map(String::from);
+            if want != open_link {
+                let style = match inline {
+                    Inline::Text { style, .. } | Inline::Tab { style } => *style,
+                    _ => style_now,
+                };
+                if open_link.take().is_some() {
+                    set_style(&mut shapes, units.len(), style_now);
+                    units.extend_from_slice(&FIELD_END_UNITS);
+                    mask |= 1 << 4;
+                }
+                if let Some(url) = want {
+                    let id = self.next_field.get();
+                    self.next_field.set(id + 1);
+                    set_style(&mut shapes, units.len(), style);
+                    units.extend_from_slice(&ctrl_text(3, FIELD_HYPERLINK));
+                    mask |= 1 << 3;
+                    ctrls.extend(record(TAG_CTRL_HEADER, level + 1, &hyperlink_record(&url, id, None)));
+                    open_link = Some(url);
+                }
+            }
             match inline {
+                Inline::Hidden { src, .. } if plan.acts[k] != LinkAct::Keep => {
+                    if let LinkAct::Retarget(url) = &plan.acts[k] {
+                        let bytes = self.slice(*src)?;
+                        let data = &bytes[record_head_len(bytes)..];
+                        set_style(&mut shapes, units.len(), style_now);
+                        units.extend_from_slice(&ctrl_text(3, FIELD_HYPERLINK));
+                        mask |= 1 << 3;
+                        ctrls.extend(record(TAG_CTRL_HEADER, level + 1, &hyperlink_record(url, 0, Some(data))));
+                    }
+                }
                 Inline::Text { style, text, mark, .. } => {
                     style_now = *style;
                     set_style(&mut shapes, units.len(), *style);
@@ -774,6 +829,11 @@ impl Ctx<'_> {
                     ctrls.extend(self.object_bytes_at(other, level + 1)?);
                 }
             }
+        }
+        if open_link.is_some() {
+            set_style(&mut shapes, units.len(), style_now);
+            units.extend_from_slice(&FIELD_END_UNITS);
+            mask |= 1 << 4;
         }
         units.push(13);
         if shapes.is_empty() {
@@ -1381,6 +1441,39 @@ fn numbering_bytes(levels: &[(String, u32, u32)], model: Option<&[u8]>) -> Vec<u
     d
 }
 
+/// 필드 컨트롤의 명령 문자열과 그 끝 위치 (id 4 · 속성 4 · 기타 속성 1 · 길이 2 · 글자)
+fn field_command(data: &[u8]) -> Option<(String, usize)> {
+    let len = data.get(9..11).map(|b| u16::from_le_bytes([b[0], b[1]]))? as usize;
+    let units: Vec<u16> = data.get(11..11 + len * 2)?.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Some((String::from_utf16_lossy(&units), 11 + len * 2))
+}
+
+/// 하이퍼링크 필드 컨트롤 레코드. 원본이 있으면 속성 · 필드 id 등은 그대로 두고 명령만 바꾼다.
+fn hyperlink_record(url: &str, id: u32, original: Option<&[u8]>) -> Vec<u8> {
+    let command: Vec<u16> = hyperlink_command(url).encode_utf16().collect();
+    let mut d = Vec::new();
+    match original.filter(|o| o.len() >= 11) {
+        Some(o) => d.extend_from_slice(&o[..9]),
+        None => {
+            d.extend_from_slice(&FIELD_HYPERLINK.to_le_bytes());
+            d.extend_from_slice(&0x0000_8800u32.to_le_bytes());
+            d.push(0);
+        }
+    }
+    d.extend_from_slice(&(command.len() as u16).to_le_bytes());
+    for u in command {
+        d.extend_from_slice(&u.to_le_bytes());
+    }
+    match original.and_then(|o| field_command(o).map(|(_, end)| &o[end.min(o.len())..])) {
+        Some(rest) => d.extend_from_slice(rest),
+        None => {
+            d.extend_from_slice(&id.to_le_bytes());
+            d.extend_from_slice(&[0u8; 4]);
+        }
+    }
+    d
+}
+
 fn bullet_bytes(ch: u16) -> Vec<u8> {
     let mut d = vec![0u8; 24];
     put_u16(&mut d, 6, 50); // 본문과의 거리 (%)
@@ -1589,6 +1682,13 @@ mod tests {
     }
 
     #[test]
+    fn hyperlink_round_trip() {
+        let read = |b: &[u8]| hwp::read_from(Cursor::new(b.to_vec())).unwrap();
+        let write = |b: &[u8], d: &FlowDocument| write(b, d, &no_images).unwrap();
+        super::super::common::link_round_trip(&sample("hello_world.hwp"), &read, &write);
+    }
+
+    #[test]
     fn markpen_round_trip() {
         let bytes = sample("hello_world.hwp");
         let mut doc = hwp::read_from(Cursor::new(bytes.clone())).unwrap();
@@ -1790,6 +1890,40 @@ mod tests {
             if r.tag == TAG_PARA_TEXT && seen.insert(format!("text{}", seen.len())) && seen.len() < 6 {
                 let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 println!("text {:?}", &units[..units.len().min(40)]);
+            }
+        }
+    }
+
+    /// 진단: 하이퍼링크 필드 레코드와 그 문단 글자 (OMNIDOC_HWP_FILE)
+    #[test]
+    #[ignore]
+    fn print_hyperlink() {
+        let bytes = std::fs::read(std::env::var("OMNIDOC_HWP_FILE").unwrap()).unwrap();
+        let mut cfb = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+        let fh = read_stream(&mut cfb, "/FileHeader").unwrap();
+        let raw = read_stream(&mut cfb, "/BodyText/Section0").unwrap();
+        let data = if u32_at(&fh, 36) & 1 != 0 { inflate(&raw).unwrap() } else { raw };
+        let recs = rec_list(&data).unwrap();
+        for (i, r) in recs.iter().enumerate() {
+            let d = &data[r.data_start..r.end];
+            if r.tag == TAG_CTRL_HEADER && &d[..4] == b"klh%" {
+                println!("hlk level {} {:02x?}", r.level, d);
+                let parent = (0..i).rev().find(|&k| recs[k].tag == TAG_PARA_HEADER && recs[k].level + 1 == r.level).unwrap();
+                for k in parent..i {
+                    let c = recs[k];
+                    let cd = &data[c.data_start..c.end];
+                    if c.tag == TAG_PARA_TEXT {
+                        let units: Vec<u16> = cd.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                        println!("text {:?}", units);
+                    }
+                }
+                for k in i + 1..recs.len().min(i + 4) {
+                    if recs[k].level <= r.level {
+                        break;
+                    }
+                    println!("child {:#x}", recs[k].tag);
+                }
+                break;
             }
         }
     }

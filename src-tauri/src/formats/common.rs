@@ -128,6 +128,133 @@ pub(crate) fn add_list_paragraphs(doc: &mut FlowDocument) {
     }
 }
 
+/// 한글 하이퍼링크 필드 명령: "http\://주소;1;0;0;" (콜론은 \: 로)
+pub(crate) fn hyperlink_command(url: &str) -> String {
+    format!("{};1;0;0;", url.replace(':', "\\:"))
+}
+
+/// 고친 문단의 원본 하이퍼링크 필드 처리
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LinkAct {
+    Keep,
+    /// 링크를 지웠다: 필드 시작 · 끝을 빼고 쓴다
+    Skip,
+    /// 주소를 바꿨다: 필드 시작을 새 주소로
+    Retarget(String),
+}
+
+/// 원본 필드 표시
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FieldMark {
+    /// 하이퍼링크 필드 시작 (원래 주소: 문서 밖 주소가 아니면 None)
+    Begin(Option<String>),
+    End,
+    Other,
+}
+
+/// 하이퍼링크 계획: 원본 필드마다 할 일, 그리고 원본 필드 안에 든 조각 (새 필드를 만들지 않는다)
+pub(crate) struct LinkPlan {
+    pub acts: Vec<LinkAct>,
+    pub covered: Vec<bool>,
+}
+
+pub(crate) fn link_plan(inlines: &[Inline], mark: impl Fn(&Inline) -> FieldMark) -> LinkPlan {
+    let n = inlines.len();
+    let mut acts = vec![LinkAct::Keep; n];
+    let mut covered = vec![false; n];
+    let marks: Vec<FieldMark> = inlines.iter().map(mark).collect();
+    let mut i = 0;
+    while i < n {
+        let FieldMark::Begin(orig) = &marks[i] else {
+            i += 1;
+            continue;
+        };
+        let end = (i + 1..n).find(|&k| marks[k] == FieldMark::End);
+        let stop = end.unwrap_or(n);
+        for c in covered.iter_mut().take(stop).skip(i + 1) {
+            *c = true;
+        }
+        let first = inlines[i + 1..stop].iter().find_map(|x| match x {
+            Inline::Text { link, .. } => Some(link.clone()),
+            _ => None,
+        });
+        match (first, orig) {
+            // 문서 밖 주소 링크를 지웠다
+            (Some(None), Some(_)) => {
+                acts[i] = LinkAct::Skip;
+                if let Some(e) = end {
+                    acts[e] = LinkAct::Skip;
+                }
+            }
+            (Some(Some(u)), o) if o.as_deref() != Some(u.as_str()) => acts[i] = LinkAct::Retarget(u),
+            _ => {}
+        }
+        i = stop + 1;
+    }
+    LinkPlan { acts, covered }
+}
+
+/// 원본 필드 밖에서 새 하이퍼링크가 필요한 주소 (글자 · 탭 · 줄바꿈은 앞 링크를 잇는다)
+pub(crate) fn wanted_link<'a>(inline: &'a Inline, covered: bool, open: Option<&'a str>) -> Option<&'a str> {
+    if covered {
+        return None;
+    }
+    match inline {
+        Inline::Text { link, .. } => link.as_deref(),
+        Inline::Tab { .. } | Inline::LineBreak => open,
+        _ => None,
+    }
+}
+
+/// 시험용: 하이퍼링크를 달고 → 주소를 바꾸고 → 지우는 왕복 (각 단계 저장 · 다시 읽기)
+#[cfg(test)]
+pub(crate) fn link_round_trip(bytes: &[u8], read: &dyn Fn(&[u8]) -> FlowDocument, write: &dyn Fn(&[u8], &FlowDocument) -> Vec<u8>) {
+    fn texts_with_link(doc: &FlowDocument) -> Vec<(String, Option<String>)> {
+        doc.sections[0].paragraphs.iter().flat_map(|p| p.inlines.iter()).filter_map(|i| match i {
+            Inline::Text { text, link, .. } => Some((text.clone(), link.clone())),
+            _ => None,
+        }).collect()
+    }
+    fn set_link(doc: &mut FlowDocument, text: &str, url: Option<&str>) {
+        for p in &mut doc.sections[0].paragraphs {
+            for i in &mut p.inlines {
+                if let Inline::Text { text: t, link, .. } = i {
+                    if t == text {
+                        *link = url.map(String::from);
+                        p.dirty = true;
+                        return;
+                    }
+                }
+            }
+        }
+        panic!("{text} 없음");
+    }
+    let mut doc = read(bytes);
+    let style = doc.sections[0].paragraphs[0].char_style;
+    let mut p = Paragraph::new(doc.sections[0].paragraphs[0].style, style, false, vec![
+        Inline::Text { style, text: "앞 ".into(), link: None, mark: None },
+        Inline::Text { style, text: "링크 글".into(), link: Some("https://example.com/a?b=1".into()), mark: None },
+        Inline::Text { style, text: " 뒤".into(), link: None, mark: None },
+    ]);
+    p.dirty = true;
+    doc.sections[0].paragraphs.insert(1, p);
+    let saved = write(bytes, &doc);
+    let mut back = read(&saved);
+    let has = |doc: &FlowDocument, url: Option<&str>| texts_with_link(doc).into_iter().any(|(t, l)| t == "링크 글" && l.as_deref() == url);
+    assert!(has(&back, Some("https://example.com/a?b=1")), "새 링크 {:?}", texts_with_link(&back));
+    assert!(texts_with_link(&back).iter().any(|(t, l)| t == " 뒤" && l.is_none()));
+    // 주소 바꾸기
+    set_link(&mut back, "링크 글", Some("mailto:me@example.com"));
+    let saved2 = write(&saved, &back);
+    let mut back2 = read(&saved2);
+    assert!(has(&back2, Some("mailto:me@example.com")), "바꾼 링크 {:?}", texts_with_link(&back2));
+    // 지우기
+    set_link(&mut back2, "링크 글", None);
+    let saved3 = write(&saved2, &back2);
+    let back3 = read(&saved3);
+    assert!(texts_with_link(&back3).iter().any(|(t, l)| t.contains("링크 글") && l.is_none()), "지운 링크 {:?}", texts_with_link(&back3));
+}
+
 /// 한글 번호 형식 "^1.^2)" → 목록 틀 "%1.%2)"
 pub(crate) fn hwp_template(format: &str) -> String {
     let mut out = String::new();

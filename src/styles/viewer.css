@@ -747,6 +747,8 @@
 }
 
 .dialog input[type="number"],
+.dialog input[type="text"],
+.dialog .dialog__input,
 .dialog select {
   height: 28px;
   padding: 0 6px;

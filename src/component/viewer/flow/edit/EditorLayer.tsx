@@ -20,6 +20,7 @@ import {
   isCollapsed,
   joinPath,
   lineBreak,
+  pageBreak,
   orderedRange,
   paragraphLength,
   paragraphText,
@@ -333,6 +334,7 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
         return stop(e, () => run(deleteForward, "other"));
       case "Enter":
         if (e.shiftKey) return stop(e, () => run(lineBreak));
+        if (e.ctrlKey || e.metaKey) return stop(e, () => run(pageBreak));
         // 빈 목록 문단에서 Enter면 목록을 끝낸다
         return stop(e, () => run((d, s) => endListOnEmpty(d, s) ?? enter(d, s)));
       case "Tab":

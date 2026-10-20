@@ -397,6 +397,15 @@ export function enter(doc: FlowDocument, sel: Selection): EditResult {
   return { doc: r.doc, sel: caret(r.pos) };
 }
 
+/** Ctrl+Enter: 쪽 나누기 (본문에서만). 문단 맨 앞이면 그 문단을, 아니면 나눈 뒤 문단을 새 쪽에서 시작한다. */
+export function pageBreak(doc: FlowDocument, sel: Selection): EditResult {
+  const { doc: d, pos } = deleteSelection(doc, sel);
+  if (!/^\d+$/.test(splitPath(pos.path).container)) return { doc, sel };
+  if (pos.offset === 0) return { doc: updateParagraph(d, pos.path, (p) => ({ ...p, pageBreak: true })), sel: caret(pos) };
+  const r = breakParagraph(d, pos);
+  return { doc: updateParagraph(r.doc, r.pos.path, (p) => ({ ...p, pageBreak: true })), sel: caret(r.pos) };
+}
+
 /** 글을 넣고, 넣은 글에 글자 모양을 바로 적용한다 (커서만 둔 채 진하게 등을 누른 뒤 치는 글자) */
 export function typeStyled(doc: FlowDocument, sel: Selection, text: string, patch: Partial<CharStyle> | null): EditResult {
   const r = typeText(doc, sel, text);
@@ -578,6 +587,71 @@ export function applyMark(doc: FlowDocument, sel: Selection, color: string | nul
     });
   }
   return { doc: d, sel };
+}
+
+/**
+ * 하이퍼링크: 고른 글자에 주소를 단다 (url이 null이면 링크를 지운다).
+ * 커서만 있으면 커서가 놓인 링크 전체를 바꾸고, 링크 밖이면 주소 글자를 링크로 넣는다.
+ */
+export function applyLink(doc: FlowDocument, sel: Selection, url: string | null): EditResult {
+  if (isCollapsed(sel)) {
+    const p = getParagraph(doc, sel.focus.path);
+    const here = p ? styleAt(p, sel.focus.offset).link : undefined;
+    if (here) {
+      // 커서가 놓인 링크 조각 전체
+      let at = 0;
+      let start = -1;
+      let end = -1;
+      for (const inline of p!.inlines) {
+        const len = inlineLength(inline);
+        const linked = inline.type === "text" && inline.link === here;
+        if (linked && at <= sel.focus.offset && sel.focus.offset <= at + len) {
+          start = start < 0 ? at : start;
+          end = at + len;
+        } else if (linked && start >= 0 && at === end) {
+          end = at + len;
+        } else if (start >= 0 && at >= end) break;
+        at += len;
+      }
+      if (start < 0) return { doc, sel };
+      const range = { anchor: { path: sel.focus.path, offset: start }, focus: { path: sel.focus.path, offset: end } };
+      return { doc: applyLink(doc, range, url).doc, sel };
+    }
+    if (!url) return { doc, sel };
+    const style = p ? styleAt(p, sel.focus.offset).style : 0;
+    const d = updateParagraph(doc, sel.focus.path, (q) => insertInlines(q, sel.focus.offset, [{ type: "text", style, text: url, link: url }]));
+    const pos = { path: sel.focus.path, offset: sel.focus.offset + url.length };
+    return { doc: d, sel: { anchor: pos, focus: pos } };
+  }
+  const { start, end } = orderedRange(doc, sel);
+  const { container, index: i } = splitPath(start.path);
+  const j = splitPath(end.path).index;
+  let d = doc;
+  for (let k = i; k <= j; k++) {
+    d = updateParagraph(d, joinPath(container, k), (p) => {
+      const a = k === i ? start.offset : 0;
+      const b = k === j ? end.offset : paragraphLength(p);
+      if (b <= a) return p;
+      const first = cut(p.inlines, a);
+      const second = cut(first.inlines, b);
+      const inlines = second.inlines.map((inline, n): Inline => {
+        if (n < first.index || n >= second.index || inline.type !== "text") return inline;
+        const { link: _old, ...rest } = inline;
+        void _old;
+        return url ? { ...rest, link: url } : rest;
+      });
+      return { ...p, inlines: normalize(inlines) };
+    });
+  }
+  return { doc: d, sel };
+}
+
+/** 커서 · 선택 첫 글자의 링크 주소 */
+export function linkAt(doc: FlowDocument, sel: Selection): string | undefined {
+  const { start } = orderedRange(doc, sel);
+  const p = getParagraph(doc, start.path);
+  if (!p) return undefined;
+  return styleAt(p, start.offset).link ?? (isCollapsed(sel) ? undefined : styleAt(p, start.offset + 1).link);
 }
 
 /** 커서 · 선택이 걸친 문단들의 문단 모양을 바꾼다 */
