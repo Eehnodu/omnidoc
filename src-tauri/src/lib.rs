@@ -6,6 +6,7 @@ mod packages;
 mod text;
 
 use std::path::PathBuf;
+use tauri::{Emitter, Manager};
 
 #[tauri::command]
 fn inspect_document(path: PathBuf) -> Result<document::DocumentInfo, String> {
@@ -144,6 +145,16 @@ fn serve_image(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 앱이 이미 켜져 있을 때 탐색기에서 문서를 열면 새 창을 띄우지 않고 켜진 창에서 연다
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if let Some(path) = args.iter().skip(1).map(PathBuf::from).find(|p| p.is_file()) {
+                let _ = app.emit("open-path", path.to_string_lossy().into_owned());
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .register_uri_scheme_protocol("omnidoc", |_ctx, request| serve_image(request))

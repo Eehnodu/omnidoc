@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { DocumentInfo, SUPPORTED_EXTENSIONS, TextContent } from "../types/document";
 import { FlowDocument } from "../types/flow";
 
@@ -47,6 +47,14 @@ export async function pickImagePath(): Promise<string | null> {
     filters: [{ name: "그림", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"] }],
   });
   return typeof selected === "string" ? selected : null;
+}
+
+/** 다른 이름으로 저장할 경로 고르기 (같은 형식만). 취소하면 null. */
+export async function pickSavePath(current: string, format: string): Promise<string | null> {
+  const label = format === "hwp" ? "한글 문서" : format === "hwpx" ? "한글 문서 (HWPX)" : format.toUpperCase();
+  const path = await save({ defaultPath: current, filters: [{ name: label, extensions: [format] }] });
+  if (!path) return null;
+  return path.toLowerCase().endsWith(`.${format}`) ? path : `${path}.${format}`;
 }
 
 /** 파일 선택 창을 띄운다. 취소하면 null. */

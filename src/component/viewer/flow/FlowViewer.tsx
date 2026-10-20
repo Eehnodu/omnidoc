@@ -3,7 +3,7 @@ import { Search, ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
-import { saveHwpDocument, saveHwpxDocument } from "../../../api/document";
+import { pickSavePath, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
 import { DocumentInfo } from "../../../types/document";
 import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Shape, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -24,20 +24,39 @@ interface Props {
   doc: DocumentInfo;
   load: (path: string) => Promise<FlowDocument>;
   onStatus: (details: string[]) => void;
+  onModified?: (modified: boolean) => void;
+  onReopen?: (path: string) => void;
 }
 
 /** 워드프로세서 문서(HWPX · HWP)를 쪽 단위로 그리고 고친다. */
-export default function FlowViewer({ doc, load, onStatus }: Props) {
+export default function FlowViewer({ doc, load, onStatus, onModified, onReopen }: Props) {
   const state = useLoaded(load, doc.path);
   if (state.status === "loading") return <ViewerLoading />;
   if (state.status === "error") return <ViewerError message={state.message} />;
-  return <FlowEditorView info={doc} initial={state.value} onStatus={onStatus} />;
+  return <FlowEditorView info={doc} initial={state.value} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
 }
 
 type Prepared = ReturnType<typeof withNotes>;
 
-function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initial: FlowDocument; onStatus: Props["onStatus"] }) {
+function FlowEditorView({
+  info,
+  initial,
+  onStatus,
+  onModified,
+  onReopen,
+}: {
+  info: DocumentInfo;
+  initial: FlowDocument;
+  onStatus: Props["onStatus"];
+  onModified?: Props["onModified"];
+  onReopen?: Props["onReopen"];
+}) {
   const editor = useEditor(initial);
+  // 저장하지 않은 고침이 있는지 앱에 알린다 (다른 문서를 열거나 창을 닫을 때 묻는다)
+  useEffect(() => {
+    onModified?.(editor.modified);
+  }, [editor.modified, onModified]);
+  useEffect(() => () => onModified?.(false), [onModified]);
   const [zoom, setZoom] = useState<Zoom>("100");
   const [notice, setNotice] = useState<string | null>(null);
   const pagesRef = useRef<HTMLDivElement>(null);
@@ -114,21 +133,33 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
     return () => window.clearTimeout(t);
   }, [notice]);
 
-  const save = useCallback(async () => {
-    if (editor.doc.source == null) {
-      setNotice("이 문서는 저장할 수 없어요. (배포용 문서)");
-      return;
-    }
-    setNotice("저장하는 중…");
-    try {
-      if (info.format === "hwp") await saveHwpDocument(editor.doc, info.path);
-      else await saveHwpxDocument(editor.doc, info.path);
-      editor.markSaved();
-      setNotice("저장했어요");
-    } catch (e) {
-      setNotice(`저장하지 못했어요: ${String(e)}`);
-    }
-  }, [info, editor]);
+  const writeTo = useCallback(
+    async (path: string) => {
+      if (editor.doc.source == null) {
+        setNotice("이 문서는 저장할 수 없어요. (배포용 문서)");
+        return false;
+      }
+      setNotice("저장하는 중…");
+      try {
+        if (info.format === "hwp") await saveHwpDocument(editor.doc, path);
+        else await saveHwpxDocument(editor.doc, path);
+        editor.markSaved();
+        setNotice("저장했어요");
+        return true;
+      } catch (e) {
+        setNotice(`저장하지 못했어요: ${String(e)}`);
+        return false;
+      }
+    },
+    [info, editor],
+  );
+  const save = useCallback(() => writeTo(info.path), [writeTo, info.path]);
+  // 다른 이름으로 저장: 같은 형식으로 새 파일에 쓰고, 그 파일로 다시 연다
+  const saveAs = useCallback(async () => {
+    const path = await pickSavePath(info.path, info.format);
+    if (!path) return;
+    if ((await writeTo(path)) && path !== info.path) onReopen?.(path);
+  }, [info, writeTo, onReopen]);
 
   const flow = prepared.doc;
   const scale = Number(zoom) / 100;
@@ -141,7 +172,9 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
           <ViewerShell
             bar={
               <>
-                {editable && <EditRibbon editor={editor} onSave={save} refocus={() => inputRef.current?.focus({ preventScroll: true })} />}
+                {editable && (
+                  <EditRibbon editor={editor} onSave={save} onSaveAs={saveAs} refocus={() => inputRef.current?.focus({ preventScroll: true })} />
+                )}
                 <button className="ribbon__tool" title="찾기 (Ctrl+F)" aria-label="찾기" onClick={() => setFind({ replace: false })}>
                   <Search size={16} />
                 </button>
@@ -194,6 +227,7 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
                   scale={scale}
                   inputRef={inputRef}
                   onSave={save}
+                  onSaveAs={saveAs}
                   copyProtected={flow.copyProtected}
                   readOnly={!editable}
                 />

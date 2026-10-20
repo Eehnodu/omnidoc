@@ -143,6 +143,10 @@ export function installMockTauri() {
           const name = String(args?.path).split("\\").pop() ?? "";
           return { text: SAMPLES[name]?.text ?? "", encoding: "UTF-8" };
         }
+        case "plugin:dialog|ask":
+          return window.confirm(String(args?.message ?? ""));
+        case "plugin:dialog|save":
+          return null;
         case "plugin:dialog|open":
           // 열 때마다 샘플을 하나씩 돌아가며 고른다.
           return `${SAMPLE_DIR}\\${names[pickIndex++ % names.length]}`;

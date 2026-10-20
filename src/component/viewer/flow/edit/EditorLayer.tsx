@@ -39,6 +39,7 @@ interface Props {
   scale: number;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onSave: () => void;
+  onSaveAs: () => void;
   /** 배포용 문서: 복사 · 잘라내기를 막는다 */
   copyProtected: boolean;
   /** 보기 전용: 커서 · 선택 · 찾기만 되고 고치지 않는다 */
@@ -54,7 +55,7 @@ interface Box {
 
 const caret = (pos: Pos): Selection => ({ anchor: pos, focus: pos });
 
-export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave, copyProtected, readOnly }: Props) {
+export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave, onSaveAs, copyProtected, readOnly }: Props) {
   const { view } = editor;
   const [caretBox, setCaretBox] = useState<Box | null>(null);
   const [selBoxes, setSelBoxes] = useState<Box[]>([]);
@@ -267,7 +268,7 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
         chord.current = "n";
         return stop(e, () => undefined);
       }
-      if (k === "s") return stop(e, onSave);
+      if (k === "s") return stop(e, e.shiftKey ? onSaveAs : onSave);
       if (k === "z" && !e.shiftKey) return stop(e, ed.undo);
       if (k === "y" || (k === "z" && e.shiftKey)) return stop(e, ed.redo);
       if (!sel) return;

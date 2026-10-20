@@ -15,6 +15,7 @@ import {
   Plus,
   Redo2,
   Save,
+  SaveAll,
   Strikethrough,
   Type,
   Underline,
@@ -31,6 +32,7 @@ import { loadImage, pickImagePath } from "../../../../api/document";
 interface Props {
   editor: Editor;
   onSave: () => void;
+  onSaveAs: () => void;
   /** 버튼을 누른 뒤 입력창으로 초점을 돌려 커서 · 선택을 이어 간다 */
   refocus: () => void;
 }
@@ -41,7 +43,7 @@ const LINE_SPACINGS = [100, 130, 160, 180, 200, 250, 300];
 const BULLET_INDENT = 1500;
 
 /** 한컴독스 리본의 [편집] 탭에 해당하는 도구: 저장 · 되돌리기 · 글자 모양 · 문단 모양 */
-export default function EditRibbon({ editor, onSave, refocus }: Props) {
+export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props) {
   const sel = editor.sel;
   const [dialog, setDialog] = useState<"char" | "para" | "page" | null>(null);
   // 한글과 같은 단축키: Alt+L 글자 모양, Alt+T 문단 모양
@@ -102,6 +104,9 @@ export default function EditRibbon({ editor, onSave, refocus }: Props) {
       >
         <Tool label="저장 (Ctrl+S)" onClick={onSave} active={editor.modified}>
           <Save size={16} />
+        </Tool>
+        <Tool label="다른 이름으로 저장 (Ctrl+Shift+S)" onClick={onSaveAs}>
+          <SaveAll size={16} />
         </Tool>
         <Tool label="되돌리기 (Ctrl+Z)" onClick={editor.undo} disabled={!editor.canUndo}>
           <Undo2 size={16} />

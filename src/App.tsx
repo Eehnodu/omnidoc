@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { FileDown, X } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { inspectDocument, pickDocumentPath, startupPath } from "./api/document";
 import { useRecentDocuments } from "./hooks/useRecentDocuments";
 import { DocumentInfo } from "./types/document";
@@ -13,6 +16,16 @@ import "./styles/app.css";
 import "./styles/viewer.css";
 import "./styles/flow.css";
 
+/** 저장하지 않은 고침을 버리고 계속할지 묻는다 */
+async function confirmDiscard(): Promise<boolean> {
+  return ask("저장하지 않은 고친 내용이 있어요.\n저장하지 않고 계속할까요? (Ctrl+S로 저장할 수 있어요)", {
+    title: "omnidoc",
+    kind: "warning",
+    okLabel: "저장하지 않음",
+    cancelLabel: "취소",
+  });
+}
+
 function App() {
   const recent = useRecentDocuments();
   const [doc, setDoc] = useState<DocumentInfo | null>(null);
@@ -21,9 +34,17 @@ function App() {
   const [dragging, setDragging] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
+  // 지금 문서에 저장하지 않은 고침이 있나 (편집 뷰어가 알려 준다)
+  const dirty = useRef(false);
+  const onModified = useCallback((m: boolean) => {
+    dirty.current = m;
+  }, []);
+
   const { add: addRecent } = recent;
   const openPath = useCallback(
-    async (path: string) => {
+    async (path: string, force = false) => {
+      if (!force && dirty.current && !(await confirmDiscard())) return;
+      dirty.current = false;
       try {
         const info = await inspectDocument(path);
         setDoc(info);
@@ -63,6 +84,24 @@ function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [openFromDialog]);
+
+  // 앱이 켜져 있을 때 탐색기에서 다른 문서를 열면 이 창에서 연다
+  useEffect(() => {
+    const unlisten = listen<string>("open-path", (event) => openPath(event.payload));
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [openPath]);
+
+  // 창을 닫을 때도 저장하지 않은 고침이 있으면 묻는다
+  useEffect(() => {
+    const unlisten = getCurrentWindow().onCloseRequested(async (event) => {
+      if (dirty.current && !(await confirmDiscard())) event.preventDefault();
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
 
   useEffect(() => {
     const unlisten = getCurrentWebview().onDragDropEvent((event) => {
@@ -110,7 +149,7 @@ function App() {
           )}
 
           {doc ? (
-            <ViewerHost doc={doc} onStatus={setDetails} />
+            <ViewerHost doc={doc} onStatus={setDetails} onModified={onModified} onReopen={(path) => openPath(path, true)} />
           ) : (
             <EmptyState onOpen={openFromDialog} />
           )}

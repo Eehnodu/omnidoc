@@ -12,6 +12,10 @@ import ViewerBoundary from "./ViewerBoundary";
 interface Props {
   doc: DocumentInfo;
   onStatus: (details: string[]) => void;
+  /** 편집 뷰어: 저장하지 않은 고침이 생기거나 없어질 때 */
+  onModified?: (modified: boolean) => void;
+  /** 다른 이름으로 저장한 뒤 그 파일로 다시 열기 */
+  onReopen?: (path: string) => void;
 }
 
 /** 포맷에 맞는 뷰어를 고른다. 그리기 오류는 뷰어 안에서 막는다. */
@@ -23,7 +27,7 @@ export default function ViewerHost(props: Props) {
   );
 }
 
-function PickViewer({ doc, onStatus }: Props) {
+function PickViewer({ doc, onStatus, onModified, onReopen }: Props) {
   switch (doc.format) {
     case "txt":
       return <TextViewer key={doc.path} doc={doc} onStatus={onStatus} />;
@@ -32,9 +36,9 @@ function PickViewer({ doc, onStatus }: Props) {
     case "csv":
       return <CsvViewer key={doc.path} doc={doc} onStatus={onStatus} />;
     case "hwpx":
-      return <FlowViewer key={doc.path} doc={doc} load={readHwpxDocument} onStatus={onStatus} />;
+      return <FlowViewer key={doc.path} doc={doc} load={readHwpxDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "hwp":
-      return <FlowViewer key={doc.path} doc={doc} load={readHwpDocument} onStatus={onStatus} />;
+      return <FlowViewer key={doc.path} doc={doc} load={readHwpDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     default:
       return <ComingSoon doc={doc} />;
   }
