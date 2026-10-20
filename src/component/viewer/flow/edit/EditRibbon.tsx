@@ -1,4 +1,4 @@
-import { ReactNode } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import {
   AlignCenter,
   AlignJustify,
@@ -6,16 +6,20 @@ import {
   AlignRight,
   Bold,
   Italic,
+  List,
   Minus,
+  Pilcrow,
   Plus,
   Redo2,
   Save,
   Strikethrough,
+  Type,
   Underline,
   Undo2,
 } from "lucide-react";
 import { CharStyle, ParaStyle } from "../../../../types/flow";
-import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle } from "./model";
+import { CharDialog, FONTS, looksSerif, ParaDialog } from "./Dialogs";
+import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, isCollapsed } from "./model";
 import { Editor } from "./useEditor";
 
 interface Props {
@@ -27,15 +31,34 @@ interface Props {
 
 const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
 const LINE_SPACINGS = [100, 130, 160, 180, 200, 250, 300];
+/** 글머리표를 켤 때 내어쓰기 폭 (HWPUNIT) */
+const BULLET_INDENT = 1500;
 
 /** 한컴독스 리본의 [편집] 탭에 해당하는 도구: 저장 · 되돌리기 · 글자 모양 · 문단 모양 */
 export default function EditRibbon({ editor, onSave, refocus }: Props) {
   const sel = editor.sel;
-  const char = sel ? currentCharStyle(editor.doc, sel) : undefined;
+  const [dialog, setDialog] = useState<"char" | "para" | null>(null);
+  // 한글과 같은 단축키: Alt+L 글자 모양, Alt+T 문단 모양
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "l" || k === "t") {
+        e.preventDefault();
+        setDialog(k === "l" ? "char" : "para");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const base = sel ? currentCharStyle(editor.doc, sel) : undefined;
+  // 커서만 둔 채 고른 모양(다음에 칠 글자)까지 합쳐 보여 준다
+  const char = base && { ...base, ...editor.pending };
   const para = sel ? currentParaStyle(editor.doc, sel) : undefined;
 
   const setChar = (patch: Partial<CharStyle>) => {
-    editor.apply((d, s) => applyCharStyle(d, s, patch));
+    if (sel && isCollapsed(sel)) editor.setPending({ ...editor.pending, ...patch });
+    else editor.apply((d, s) => applyCharStyle(d, s, patch));
     refocus();
   };
   const setPara = (patch: Partial<ParaStyle>) => {
@@ -48,86 +71,154 @@ export default function EditRibbon({ editor, onSave, refocus }: Props) {
     setChar({ size: next });
   };
   const spacing = para?.lineSpacing.kind === "percent" ? para.lineSpacing.value : null;
+  const face = char?.fonts[char.fonts.length - 1] ?? "";
+
+  const toggleBullet = () => {
+    if (!para) return;
+    if (para.bullet) setPara({ bullet: null, ...(para.indent === -BULLET_INDENT ? { indent: 0, left: Math.max(0, para.left - BULLET_INDENT) } : {}) });
+    else setPara({ bullet: "●", ...(para.indent >= 0 ? { indent: -BULLET_INDENT, left: para.left + BULLET_INDENT } : {}) });
+  };
 
   return (
-    <div className="ribbon" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "SELECT" && (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()}>
-      <Tool label="저장 (Ctrl+S)" onClick={onSave} active={editor.modified}>
-        <Save size={16} />
-      </Tool>
-      <Tool label="되돌리기 (Ctrl+Z)" onClick={editor.undo} disabled={!editor.canUndo}>
-        <Undo2 size={16} />
-      </Tool>
-      <Tool label="다시 실행 (Ctrl+Y)" onClick={editor.redo} disabled={!editor.canRedo}>
-        <Redo2 size={16} />
-      </Tool>
-      <span className="ribbon__sep" />
-
-      <Tool label="글자 크기 줄이기" onClick={() => step(-1)} disabled={!sel}>
-        <Minus size={14} />
-      </Tool>
-      <select
-        className="ribbon__select ribbon__size"
-        aria-label="글자 크기"
-        value={SIZES.includes(size) ? size : ""}
-        disabled={!sel}
-        onChange={(e) => setChar({ size: Number(e.target.value) })}
+    <>
+      <div
+        className="ribbon"
+        onMouseDown={(e) => {
+          const tag = (e.target as HTMLElement).tagName;
+          if (tag !== "SELECT" && tag !== "INPUT" && tag !== "OPTION") e.preventDefault();
+        }}
       >
-        {!SIZES.includes(size) && <option value="">{size}</option>}
-        {SIZES.map((s) => (
-          <option key={s} value={s}>
-            {s}
-          </option>
-        ))}
-      </select>
-      <Tool label="글자 크기 키우기" onClick={() => step(1)} disabled={!sel}>
-        <Plus size={14} />
-      </Tool>
-      <Tool label="진하게 (Ctrl+B)" pressed={char?.bold} onClick={() => setChar({ bold: !char?.bold })} disabled={!sel}>
-        <Bold size={16} />
-      </Tool>
-      <Tool label="기울임 (Ctrl+I)" pressed={char?.italic} onClick={() => setChar({ italic: !char?.italic })} disabled={!sel}>
-        <Italic size={16} />
-      </Tool>
-      <Tool label="밑줄 (Ctrl+U)" pressed={char?.underline} onClick={() => setChar({ underline: !char?.underline })} disabled={!sel}>
-        <Underline size={16} />
-      </Tool>
-      <Tool label="취소선" pressed={char?.strike} onClick={() => setChar({ strike: !char?.strike })} disabled={!sel}>
-        <Strikethrough size={16} />
-      </Tool>
-      <label className="ribbon__color" title="글자 색">
-        <span style={{ borderBottomColor: char?.color ?? "#000000" }}>가</span>
-        <input type="color" value={char?.color ?? "#000000"} disabled={!sel} onChange={(e) => setChar({ color: e.target.value.toUpperCase() })} />
-      </label>
-      <span className="ribbon__sep" />
-
-      {(
-        [
-          ["left", "왼쪽 정렬", <AlignLeft size={16} key="l" />],
-          ["center", "가운데 정렬", <AlignCenter size={16} key="c" />],
-          ["right", "오른쪽 정렬", <AlignRight size={16} key="r" />],
-          ["justify", "양쪽 정렬", <AlignJustify size={16} key="j" />],
-        ] as [ParaStyle["align"], string, ReactNode][]
-      ).map(([align, label, icon]) => (
-        <Tool key={align} label={label} pressed={para?.align === align} onClick={() => setPara({ align })} disabled={!sel}>
-          {icon}
+        <Tool label="저장 (Ctrl+S)" onClick={onSave} active={editor.modified}>
+          <Save size={16} />
         </Tool>
-      ))}
-      <select
-        className="ribbon__select"
-        aria-label="줄 간격"
-        title="줄 간격"
-        value={spacing != null && LINE_SPACINGS.includes(spacing) ? spacing : ""}
-        disabled={!sel}
-        onChange={(e) => setPara({ lineSpacing: { kind: "percent", value: Number(e.target.value) } })}
-      >
-        {(spacing == null || !LINE_SPACINGS.includes(spacing)) && <option value="">{spacing != null ? `${spacing}%` : "줄 간격"}</option>}
-        {LINE_SPACINGS.map((v) => (
-          <option key={v} value={v}>
-            {v}%
-          </option>
+        <Tool label="되돌리기 (Ctrl+Z)" onClick={editor.undo} disabled={!editor.canUndo}>
+          <Undo2 size={16} />
+        </Tool>
+        <Tool label="다시 실행 (Ctrl+Y)" onClick={editor.redo} disabled={!editor.canRedo}>
+          <Redo2 size={16} />
+        </Tool>
+        <span className="ribbon__sep" />
+
+        <select
+          className="ribbon__select ribbon__font"
+          aria-label="글꼴"
+          title="글꼴"
+          value={FONTS.includes(face) ? face : ""}
+          disabled={!sel}
+          onChange={(e) => setChar({ fonts: [e.target.value], serif: looksSerif(e.target.value) })}
+        >
+          {!FONTS.includes(face) && <option value="">{face || "글꼴"}</option>}
+          {FONTS.map((f) => (
+            <option key={f} value={f}>
+              {f}
+            </option>
+          ))}
+        </select>
+        <Tool label="글자 크기 줄이기" onClick={() => step(-1)} disabled={!sel}>
+          <Minus size={14} />
+        </Tool>
+        <select
+          className="ribbon__select ribbon__size"
+          aria-label="글자 크기"
+          value={SIZES.includes(size) ? size : ""}
+          disabled={!sel}
+          onChange={(e) => setChar({ size: Number(e.target.value) })}
+        >
+          {!SIZES.includes(size) && <option value="">{size}</option>}
+          {SIZES.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+        <Tool label="글자 크기 키우기" onClick={() => step(1)} disabled={!sel}>
+          <Plus size={14} />
+        </Tool>
+        <Tool label="진하게 (Ctrl+B)" pressed={char?.bold} onClick={() => setChar({ bold: !char?.bold })} disabled={!sel}>
+          <Bold size={16} />
+        </Tool>
+        <Tool label="기울임 (Ctrl+I)" pressed={char?.italic} onClick={() => setChar({ italic: !char?.italic })} disabled={!sel}>
+          <Italic size={16} />
+        </Tool>
+        <Tool label="밑줄 (Ctrl+U)" pressed={char?.underline} onClick={() => setChar({ underline: !char?.underline })} disabled={!sel}>
+          <Underline size={16} />
+        </Tool>
+        <Tool label="취소선" pressed={char?.strike} onClick={() => setChar({ strike: !char?.strike })} disabled={!sel}>
+          <Strikethrough size={16} />
+        </Tool>
+        <label className="ribbon__color" title="글자 색">
+          <span style={{ borderBottomColor: char?.color ?? "#000000" }}>가</span>
+          <input type="color" value={char?.color ?? "#000000"} disabled={!sel} onChange={(e) => setChar({ color: e.target.value.toUpperCase() })} />
+        </label>
+        <Tool label="글자 모양 (Alt+L)" onClick={() => setDialog("char")} disabled={!char}>
+          <Type size={16} />
+        </Tool>
+        <span className="ribbon__sep" />
+
+        {(
+          [
+            ["left", "왼쪽 정렬", <AlignLeft size={16} key="l" />],
+            ["center", "가운데 정렬", <AlignCenter size={16} key="c" />],
+            ["right", "오른쪽 정렬", <AlignRight size={16} key="r" />],
+            ["justify", "양쪽 정렬", <AlignJustify size={16} key="j" />],
+          ] as [ParaStyle["align"], string, ReactNode][]
+        ).map(([align, label, icon]) => (
+          <Tool key={align} label={label} pressed={para?.align === align} onClick={() => setPara({ align })} disabled={!sel}>
+            {icon}
+          </Tool>
         ))}
-      </select>
-    </div>
+        <select
+          className="ribbon__select"
+          aria-label="줄 간격"
+          title="줄 간격"
+          value={spacing != null && LINE_SPACINGS.includes(spacing) ? spacing : ""}
+          disabled={!sel}
+          onChange={(e) => setPara({ lineSpacing: { kind: "percent", value: Number(e.target.value) } })}
+        >
+          {(spacing == null || !LINE_SPACINGS.includes(spacing)) && <option value="">{spacing != null ? `${spacing}%` : "줄 간격"}</option>}
+          {LINE_SPACINGS.map((v) => (
+            <option key={v} value={v}>
+              {v}%
+            </option>
+          ))}
+        </select>
+        <Tool label="글머리표" pressed={!!para?.bullet} onClick={toggleBullet} disabled={!sel}>
+          <List size={16} />
+        </Tool>
+        <Tool label="문단 모양 (Alt+T)" onClick={() => setDialog("para")} disabled={!para}>
+          <Pilcrow size={16} />
+        </Tool>
+      </div>
+
+      {dialog === "char" && char && (
+        <CharDialog
+          style={char}
+          onClose={() => {
+            setDialog(null);
+            refocus();
+          }}
+          onApply={(patch) => {
+            setDialog(null);
+            if (Object.keys(patch).length) setChar(patch);
+            else refocus();
+          }}
+        />
+      )}
+      {dialog === "para" && para && (
+        <ParaDialog
+          style={para}
+          onClose={() => {
+            setDialog(null);
+            refocus();
+          }}
+          onApply={(patch) => {
+            setDialog(null);
+            if (Object.keys(patch).length) setPara(patch);
+            else refocus();
+          }}
+        />
+      )}
+    </>
   );
 }
 

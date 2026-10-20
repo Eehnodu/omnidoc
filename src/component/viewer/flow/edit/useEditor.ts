@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { FlowDocument } from "../../../../types/flow";
-import { EditResult, Selection, typeText } from "./model";
+import { CharStyle, FlowDocument } from "../../../../types/flow";
+import { EditResult, Selection, typeStyled } from "./model";
 
 interface Snapshot {
   doc: FlowDocument;
@@ -33,6 +33,9 @@ export interface Editor {
   /** 한글 등 조합 중인 글자 (확정 전) */
   compose: (text: string | null) => void;
   markSaved: () => void;
+  /** 커서만 둔 채 고른 글자 모양 (다음에 치는 글자에 적용). 커서를 옮기면 사라진다. */
+  pending: Partial<CharStyle> | null;
+  setPending: (patch: Partial<CharStyle> | null) => void;
 }
 
 export function useEditor(initial: FlowDocument): Editor {
@@ -46,10 +49,12 @@ export function useEditor(initial: FlowDocument): Editor {
     reveal: 0,
   }));
   const [composing, setComposing] = useState<string | null>(null);
+  const [pending, setPending] = useState<Partial<CharStyle> | null>(null);
   const last = useRef({ kind: "", time: 0 });
 
   const setSelection = useCallback((sel: Selection | null, reveal = false) => {
     last.current.kind = "";
+    setPending(null);
     setState((s) => ({ ...s, sel, reveal: reveal ? s.reveal + 1 : s.reveal }));
   }, []);
 
@@ -88,8 +93,8 @@ export function useEditor(initial: FlowDocument): Editor {
 
   const view = useMemo(() => {
     if (!composing || !state.sel) return { doc: state.doc, sel: state.sel };
-    return typeText(state.doc, state.sel, composing);
-  }, [state.doc, state.sel, composing]);
+    return typeStyled(state.doc, state.sel, composing, pending);
+  }, [state.doc, state.sel, composing, pending]);
 
   return {
     doc: state.doc,
@@ -105,5 +110,7 @@ export function useEditor(initial: FlowDocument): Editor {
     redo,
     compose: setComposing,
     markSaved,
+    pending,
+    setPending,
   };
 }

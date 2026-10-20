@@ -34,6 +34,20 @@ export default function FindBar({ editor, replace: initialReplace, readOnly, rev
     inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
+
+  // 모두 바꾸기 뒤 버튼이 꺼지면 초점이 막대 밖으로 나가므로 Esc는 창 전체에서 받는다
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        closeRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   useEffect(() => setShowReplace((v) => v || (initialReplace && !readOnly)), [initialReplace, readOnly]);
 
   const matches = useMemo(() => findAll(editor.doc, query, { matchCase, wholeWord }), [editor.doc, query, matchCase, wholeWord]);
@@ -73,10 +87,7 @@ export default function FindBar({ editor, replace: initialReplace, readOnly, rev
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      onClose();
-    } else if (e.key === "Enter" && (e.target as HTMLElement).dataset.role === "query") {
+    if (e.key === "Enter" && (e.target as HTMLElement).dataset.role === "query") {
       e.preventDefault();
       go(e.shiftKey ? -1 : 1);
     } else if (e.key === "Enter" && (e.target as HTMLElement).dataset.role === "replacement") {

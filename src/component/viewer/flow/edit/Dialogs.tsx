@@ -1,0 +1,249 @@
+/**
+ * 글자 모양(Alt+L) · 문단 모양(Alt+T) 창. 값은 pt로 보여 주고 모델에는 HWPUNIT(1pt = 100)으로 넣는다.
+ */
+import { ReactNode, useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { CharStyle, ParaStyle } from "../../../../types/flow";
+
+export const FONTS = [
+  "함초롬바탕",
+  "함초롬돋움",
+  "맑은 고딕",
+  "바탕",
+  "돋움",
+  "굴림",
+  "궁서",
+  "나눔고딕",
+  "나눔명조",
+  "HY헤드라인M",
+  "Arial",
+  "Times New Roman",
+];
+
+/** 명조 계열이면 대체 글꼴도 명조로 */
+export const looksSerif = (face: string) => /바탕|명조|궁서|Times|Batang|Myeongjo|serif/i.test(face);
+
+function Modal({ title, onClose, onApply, children }: { title: string; onClose: () => void; onApply: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>("input, select")?.focus();
+  }, []);
+  return (
+    <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        ref={ref}
+        className="dialog"
+        role="dialog"
+        aria-label={title}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") onClose();
+          if (e.key === "Enter" && (e.target as HTMLElement).tagName !== "BUTTON") {
+            e.preventDefault();
+            onApply();
+          }
+        }}
+      >
+        <div className="dialog__head">
+          <span>{title}</span>
+          <button className="dialog__close" aria-label="닫기" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="dialog__body">{children}</div>
+        <div className="dialog__foot">
+          <button className="dialog__btn" onClick={onClose}>
+            취소
+          </button>
+          <button className="dialog__btn dialog__btn--primary" onClick={onApply}>
+            설정
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="dialog__field">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function PtInput({ value, onChange, min, step = 0.5 }: { value: number; onChange: (v: number) => void; min?: number; step?: number }) {
+  return (
+    <span className="dialog__unit">
+      <input type="number" value={Math.round(value * 10) / 10} step={step} min={min} onChange={(e) => onChange(Number(e.target.value))} />
+      pt
+    </span>
+  );
+}
+
+export function CharDialog({ style, onApply, onClose }: { style: CharStyle; onApply: (patch: Partial<CharStyle>) => void; onClose: () => void }) {
+  const [v, setV] = useState(style);
+  const set = (patch: Partial<CharStyle>) => setV((s) => ({ ...s, ...patch }));
+  const face = v.fonts[v.fonts.length - 1] ?? "";
+  const apply = () => {
+    const patch: Partial<CharStyle> = {};
+    for (const k of Object.keys(v) as (keyof CharStyle)[]) {
+      if (JSON.stringify(v[k]) !== JSON.stringify(style[k])) (patch as Record<string, unknown>)[k] = v[k];
+    }
+    onApply(patch);
+  };
+  return (
+    <Modal title="글자 모양" onClose={onClose} onApply={apply}>
+      <div className="dialog__grid">
+        <Field label="글꼴">
+          <select value={FONTS.includes(face) ? face : ""} onChange={(e) => set({ fonts: [e.target.value], serif: looksSerif(e.target.value) })}>
+            {!FONTS.includes(face) && <option value="">{face || "(문서 글꼴)"}</option>}
+            {FONTS.map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="크기">
+          <PtInput value={v.size} min={1} onChange={(size) => set({ size: Math.max(1, size) })} />
+        </Field>
+        <Field label="자간">
+          <span className="dialog__unit">
+            <input type="number" value={v.letterSpacing} min={-50} max={50} onChange={(e) => set({ letterSpacing: Number(e.target.value) })} />%
+          </span>
+        </Field>
+        <Field label="글자 색">
+          <input type="color" value={v.color} onChange={(e) => set({ color: e.target.value.toUpperCase() })} />
+        </Field>
+        <Field label="형광펜">
+          <span className="dialog__inline">
+            <input type="checkbox" checked={!!v.shade} onChange={(e) => set({ shade: e.target.checked ? "#FFFF00" : null })} />
+            {v.shade && <input type="color" value={v.shade} onChange={(e) => set({ shade: e.target.value.toUpperCase() })} />}
+          </span>
+        </Field>
+      </div>
+      <div className="dialog__checks">
+        {(
+          [
+            ["bold", "진하게"],
+            ["italic", "기울임"],
+            ["underline", "밑줄"],
+            ["strike", "취소선"],
+            ["superscript", "위 첨자"],
+            ["subscript", "아래 첨자"],
+          ] as [keyof CharStyle, string][]
+        ).map(([k, label]) => (
+          <label key={k}>
+            <input
+              type="checkbox"
+              checked={!!v[k]}
+              onChange={(e) =>
+                set({
+                  [k]: e.target.checked,
+                  // 위 · 아래 첨자는 하나만
+                  ...(k === "superscript" && e.target.checked ? { subscript: false } : {}),
+                  ...(k === "subscript" && e.target.checked ? { superscript: false } : {}),
+                })
+              }
+            />
+            {label}
+          </label>
+        ))}
+      </div>
+      <div className="dialog__preview" style={{ fontFamily: face, fontSize: `${Math.min(v.size, 28)}pt`, color: v.color, fontWeight: v.bold ? 700 : 400, fontStyle: v.italic ? "italic" : "normal", textDecoration: [v.underline && "underline", v.strike && "line-through"].filter(Boolean).join(" ") || "none", background: v.shade ?? undefined }}>
+        한글 Abc 123
+      </div>
+    </Modal>
+  );
+}
+
+const SPACING_KINDS: { kind: ParaStyle["lineSpacing"]["kind"]; label: string }[] = [
+  { kind: "percent", label: "글자에 따라 (%)" },
+  { kind: "fixed", label: "고정 값 (pt)" },
+  { kind: "betweenLines", label: "여백만 지정 (pt)" },
+  { kind: "atLeast", label: "최소 (pt)" },
+];
+
+export function ParaDialog({ style, onApply, onClose }: { style: ParaStyle; onApply: (patch: Partial<ParaStyle>) => void; onClose: () => void }) {
+  const [v, setV] = useState(style);
+  const set = (patch: Partial<ParaStyle>) => setV((s) => ({ ...s, ...patch }));
+  const pt = (hwp: number) => hwp / 100;
+  const hwp = (p: number) => Math.round(p * 100);
+  const first = v.indent >= 0 ? "indent" : "outdent";
+  const apply = () => {
+    const patch: Partial<ParaStyle> = {};
+    for (const k of Object.keys(v) as (keyof ParaStyle)[]) {
+      if (JSON.stringify(v[k]) !== JSON.stringify(style[k])) (patch as Record<string, unknown>)[k] = v[k];
+    }
+    onApply(patch);
+  };
+  const ls = v.lineSpacing;
+  return (
+    <Modal title="문단 모양" onClose={onClose} onApply={apply}>
+      <div className="dialog__grid">
+        <Field label="정렬">
+          <select value={v.align} onChange={(e) => set({ align: e.target.value as ParaStyle["align"] })}>
+            <option value="justify">양쪽</option>
+            <option value="left">왼쪽</option>
+            <option value="center">가운데</option>
+            <option value="right">오른쪽</option>
+            <option value="distribute">배분</option>
+          </select>
+        </Field>
+        <Field label="왼쪽 여백">
+          <PtInput value={pt(v.left)} onChange={(x) => set({ left: hwp(x) })} />
+        </Field>
+        <Field label="오른쪽 여백">
+          <PtInput value={pt(v.right)} onChange={(x) => set({ right: hwp(x) })} />
+        </Field>
+        <Field label="첫 줄">
+          <span className="dialog__inline">
+            <select value={first} onChange={(e) => set({ indent: (e.target.value === "indent" ? 1 : -1) * Math.abs(v.indent) })}>
+              <option value="indent">들여쓰기</option>
+              <option value="outdent">내어쓰기</option>
+            </select>
+            <PtInput value={pt(Math.abs(v.indent))} min={0} onChange={(x) => set({ indent: (first === "indent" ? 1 : -1) * hwp(Math.abs(x)) })} />
+          </span>
+        </Field>
+        <Field label="문단 위">
+          <PtInput value={pt(v.before)} min={0} onChange={(x) => set({ before: hwp(x) })} />
+        </Field>
+        <Field label="문단 아래">
+          <PtInput value={pt(v.after)} min={0} onChange={(x) => set({ after: hwp(x) })} />
+        </Field>
+        <Field label="줄 간격">
+          <span className="dialog__inline">
+            <select
+              value={ls.kind}
+              onChange={(e) => {
+                const kind = e.target.value as ParaStyle["lineSpacing"]["kind"];
+                set({ lineSpacing: { kind, value: kind === "percent" ? 160 : 1600 } as ParaStyle["lineSpacing"] });
+              }}
+            >
+              {SPACING_KINDS.map((k) => (
+                <option key={k.kind} value={k.kind}>
+                  {k.label}
+                </option>
+              ))}
+            </select>
+            {ls.kind === "percent" ? (
+              <span className="dialog__unit">
+                <input type="number" value={ls.value} min={50} max={500} step={10} onChange={(e) => set({ lineSpacing: { kind: "percent", value: Number(e.target.value) } })} />%
+              </span>
+            ) : (
+              <PtInput value={pt(ls.value)} min={0} onChange={(x) => set({ lineSpacing: { kind: ls.kind, value: hwp(x) } as ParaStyle["lineSpacing"] })} />
+            )}
+          </span>
+        </Field>
+      </div>
+      <div className="dialog__checks">
+        <label>
+          <input type="checkbox" checked={v.pageBreakBefore} onChange={(e) => set({ pageBreakBefore: e.target.checked })} />
+          문단 앞에서 항상 쪽 나눔
+        </label>
+      </div>
+    </Modal>
+  );
+}

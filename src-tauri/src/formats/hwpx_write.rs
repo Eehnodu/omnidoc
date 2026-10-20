@@ -367,8 +367,19 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
         if style.src.is_some() {
             continue;
         }
-        let Some(base) = style.base.and_then(|b| doc.char_styles.get(&b)).and_then(|b| b.src) else { continue };
-        chars.push_str(&char_pr_xml(ctx.slice(base)?, id, style));
+        let Some(base_style) = style.base.and_then(|b| doc.char_styles.get(&b)) else { continue };
+        let Some(base) = base_style.src else { continue };
+        let mut xml = char_pr_xml(ctx.slice(base)?, id, style);
+        // 글꼴을 바꿨으면 모든 언어 글꼴 목록에 그 글꼴을 (없으면 더해) 가리킨다
+        if style.fonts != base_style.fonts {
+            if let Some(face) = style.fonts.last() {
+                for (lang, key) in FONT_LANGS {
+                    let font_id = ensure_font(&mut header, lang, face)?;
+                    xml = set_attr_all(&xml, "hh:fontRef", key, &font_id.to_string());
+                }
+            }
+        }
+        chars.push_str(&xml);
         char_count += 1;
     }
     let mut paras = String::new();
@@ -377,8 +388,20 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
         if style.src.is_some() {
             continue;
         }
-        let Some(base) = style.base.and_then(|b| doc.para_styles.get(&b)).and_then(|b| b.src) else { continue };
-        paras.push_str(&para_pr_xml(ctx.slice(base)?, id, style));
+        let Some(base_style) = style.base.and_then(|b| doc.para_styles.get(&b)) else { continue };
+        let Some(base) = base_style.src else { continue };
+        let mut xml = para_pr_xml(ctx.slice(base)?, id, style);
+        // 글머리표를 켜거나 끄거나 바꿨으면 머리(heading)를 고친다 (번호 · 개요 문단은 끌 때만 건드린다)
+        if style.bullet != base_style.bullet {
+            xml = match &style.bullet {
+                Some(ch) => {
+                    let bullet_id = ensure_bullet(&mut header, ch)?;
+                    set_heading(&xml, &format!(r#"<hh:heading type="BULLET" idRef="{bullet_id}" level="0"/>"#))
+                }
+                None => set_heading(&xml, r#"<hh:heading type="NONE" idRef="0" level="0"/>"#),
+            };
+        }
+        paras.push_str(&xml);
         para_count += 1;
     }
 
@@ -389,6 +412,89 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
         header = append_items(&header, "hh:paraProperties", &paras, para_count)?;
     }
     Ok(header)
+}
+
+const FONT_LANGS: [(&str, &str); 7] = [
+    ("HANGUL", "hangul"),
+    ("LATIN", "latin"),
+    ("HANJA", "hanja"),
+    ("JAPANESE", "japanese"),
+    ("OTHER", "other"),
+    ("SYMBOL", "symbol"),
+    ("USER", "user"),
+];
+
+/// 언어별 글꼴 목록(hh:fontface lang=...)에서 글꼴 번호를 찾고, 없으면 끝에 더한다
+fn ensure_font(header: &mut String, lang: &str, face: &str) -> Result<u32, String> {
+    let open = format!(r#"<hh:fontface lang="{lang}""#);
+    let Some(start) = header.find(&open) else { return Ok(0) };
+    let end = start + header[start..].find("</hh:fontface>").ok_or("header.xml의 글꼴 목록이 닫히지 않았습니다.")?;
+    let block = &header[start..end];
+    let escaped = escape_attr(face);
+    let mut count = 0;
+    let mut rest = block;
+    while let Some(at) = rest.find("<hh:font ") {
+        let tag_end = rest[at..].find('>').map_or(rest.len(), |e| at + e);
+        let tag = &rest[at..tag_end];
+        if attr_in_tag(tag, "face").as_deref() == Some(escaped.as_str()) {
+            return Ok(attr_in_tag(tag, "id").and_then(|v| v.parse().ok()).unwrap_or(count));
+        }
+        count += 1;
+        rest = &rest[tag_end..];
+    }
+    let tag_end = start + header[start..].find('>').unwrap_or(0) + 1;
+    let open_tag = set_attr(&header[start..tag_end], "fontCnt", &(count + 1).to_string());
+    let font = format!(r#"<hh:font id="{count}" face="{escaped}" type="TTF" isEmbedded="0"/>"#);
+    *header = format!("{}{}{}{}{}", &header[..start], open_tag, &header[tag_end..end], font, &header[end..]);
+    Ok(count)
+}
+
+/// 글머리표 문자의 정의 번호. 없으면 hh:bullets에 더한다 (목록이 없으면 만든다)
+fn ensure_bullet(header: &mut String, ch: &str) -> Result<u32, String> {
+    let escaped = escape_attr(ch);
+    let mut max = 0;
+    let mut rest = header.as_str();
+    while let Some(at) = rest.find("<hh:bullet ") {
+        let tag_end = rest[at..].find('>').map_or(rest.len(), |e| at + e);
+        let tag = &rest[at..tag_end];
+        let id: u32 = attr_in_tag(tag, "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+        if attr_in_tag(tag, "char").as_deref() == Some(escaped.as_str()) && !tag.contains(r#"useImage="1""#) {
+            return Ok(id);
+        }
+        max = max.max(id);
+        rest = &rest[tag_end..];
+    }
+    let id = max + 1;
+    let item = format!(
+        r#"<hh:bullet id="{id}" char="{escaped}" useImage="0"><hh:paraHead level="0" align="LEFT" useInstWidth="0" autoIndent="1" widthAdjust="0" textOffsetType="PERCENT" textOffset="50" numFormat="DIGIT" charPrIDRef="4294967295" checkable="0"/></hh:bullet>"#
+    );
+    if header.contains("<hh:bullets") {
+        *header = append_items(header, "hh:bullets", &item, 1)?;
+    } else {
+        // 글머리표 목록이 없는 문서: 문단 모양 목록 앞에 새로 만든다
+        let at = header.find("<hh:paraProperties").ok_or("header.xml에 문단 모양 목록이 없습니다.")?;
+        header.insert_str(at, &format!(r#"<hh:bullets itemCnt="1">{item}</hh:bullets>"#));
+    }
+    Ok(id)
+}
+
+/// 문단 모양의 머리(hh:heading)를 바꾼다. 없으면 정렬 뒤에 넣는다.
+fn set_heading(xml: &str, heading: &str) -> String {
+    if let Some(at) = xml.find("<hh:heading") {
+        let end = at + xml[at..].find("/>").map_or(0, |e| e + 2);
+        return format!("{}{}{}", &xml[..at], heading, &xml[end..]);
+    }
+    match xml.find("<hh:align") {
+        Some(at) => {
+            let end = at + xml[at..].find("/>").map_or(0, |e| e + 2);
+            format!("{}{}{}", &xml[..end], heading, &xml[end..])
+        }
+        None => xml.to_string(),
+    }
+}
+
+fn escape_attr(s: &str) -> String {
+    escape(s).replace('"', "&quot;")
 }
 
 /// 목록 요소 끝에 항목들을 더하고 itemCnt를 늘린다
@@ -429,7 +535,11 @@ fn char_pr_xml(base: &str, id: u32, s: &CharStyle) -> String {
     } else if s.strike {
         xml = xml.replace(CLOSE, &format!(r##"<hh:strikeout shape="SOLID" color="#000000"/>{CLOSE}"##));
     }
-    set_attr_all(&xml, "hh:spacing", "hangul", &s.letter_spacing.to_string())
+    let spacing = s.letter_spacing.to_string();
+    for (_, key) in FONT_LANGS {
+        xml = set_attr_all(&xml, "hh:spacing", key, &spacing);
+    }
+    xml
 }
 
 fn para_pr_xml(base: &str, id: u32, s: &ParaStyle) -> String {
@@ -639,6 +749,61 @@ mod tests {
             }
         }
         assert_eq!(failed, 0);
+    }
+
+    #[test]
+    fn adds_fonts_and_bullets_to_header() {
+        let mut header = r#"<hh:head><hh:fontfaces itemCnt="2"><hh:fontface lang="HANGUL" fontCnt="1"><hh:font id="0" face="함초롬바탕" type="TTF" isEmbedded="0"/></hh:fontface><hh:fontface lang="LATIN" fontCnt="1"><hh:font id="0" face="함초롬바탕" type="TTF" isEmbedded="0"><hh:typeInfo/></hh:font></hh:fontface></hh:fontfaces><hh:paraProperties itemCnt="0"></hh:paraProperties></hh:head>"#.to_string();
+        assert_eq!(ensure_font(&mut header, "HANGUL", "함초롬바탕").unwrap(), 0);
+        assert_eq!(ensure_font(&mut header, "HANGUL", "맑은 고딕").unwrap(), 1);
+        assert_eq!(ensure_font(&mut header, "LATIN", "맑은 고딕").unwrap(), 1);
+        assert_eq!(ensure_font(&mut header, "HANGUL", "맑은 고딕").unwrap(), 1, "두 번째는 찾아 쓴다");
+        assert!(header.contains(r#"<hh:fontface lang="HANGUL" fontCnt="2">"#));
+        assert!(header.contains(r#"<hh:fontface lang="LATIN" fontCnt="2">"#));
+
+        assert_eq!(ensure_bullet(&mut header, "●").unwrap(), 1);
+        assert_eq!(ensure_bullet(&mut header, "●").unwrap(), 1);
+        assert_eq!(ensure_bullet(&mut header, "■").unwrap(), 2);
+        assert!(header.contains(r#"<hh:bullets itemCnt="2">"#));
+
+        let para = r#"<hh:paraPr id="1"><hh:align horizontal="LEFT"/><hh:heading type="NONE" idRef="0" level="0"/></hh:paraPr>"#;
+        let with = set_heading(para, r#"<hh:heading type="BULLET" idRef="2" level="0"/>"#);
+        assert!(with.contains(r#"type="BULLET" idRef="2""#) && !with.contains(r#"type="NONE""#));
+    }
+
+    #[test]
+    fn saves_font_and_bullet_changes() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let next = doc.char_styles.keys().max().unwrap() + 1;
+        let base = &doc.char_styles[&0];
+        let gothic = CharStyle { fonts: vec!["맑은 고딕".into()], src: None, base: Some(0), ..clone_char(base) };
+        doc.char_styles.insert(next, gothic);
+        let pnext = doc.para_styles.keys().max().unwrap() + 1;
+        let pbase = &doc.para_styles[&0];
+        let bulleted = ParaStyle { bullet: Some("■".into()), src: None, base: Some(0), ..clone_para(pbase) };
+        doc.para_styles.insert(pnext, bulleted);
+        let p = &mut doc.sections[0].paragraphs[2];
+        p.style = pnext;
+        for i in p.inlines.iter_mut() {
+            if let Inline::Text { style, .. } = i {
+                *style = next;
+            }
+        }
+        p.dirty = true;
+
+        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc).unwrap())).unwrap();
+        assert_eq!(back.char_styles[&next].fonts, vec!["맑은 고딕".to_string()]);
+        assert_eq!(back.para_styles[&pnext].bullet.as_deref(), Some("■"));
+        assert_eq!(back.sections[0].paragraphs[2].style, pnext);
+    }
+
+    fn clone_char(s: &CharStyle) -> CharStyle {
+        serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap()
+    }
+
+    fn clone_para(s: &ParaStyle) -> ParaStyle {
+        serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap()
     }
 
     #[test]

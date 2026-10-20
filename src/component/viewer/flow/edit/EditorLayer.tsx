@@ -24,6 +24,7 @@ import {
   selectedText,
   Selection,
   splitPath,
+  typeStyled,
   typeText,
   currentCharStyle,
 } from "./model";
@@ -266,7 +267,13 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
       const toggles: Record<string, "bold" | "italic" | "underline"> = { b: "bold", i: "italic", u: "underline" };
       if (toggles[k]) {
         const prop = toggles[k];
-        return stop(e, () => run((d, s) => applyCharStyle(d, s, { [prop]: !currentCharStyle(d, s)?.[prop] })));
+        return stop(e, () => {
+          if (isCollapsed(sel)) {
+            // 커서만 있으면 다음에 칠 글자에 적용
+            const now = { ...currentCharStyle(docRef.current, sel), ...ed.pending };
+            ed.setPending({ ...ed.pending, [prop]: !now[prop] });
+          } else run((d, s) => applyCharStyle(d, s, { [prop]: !currentCharStyle(d, s)?.[prop] }));
+        });
       }
       if (key === "Home" || key === "End") {
         const container = String(0);
@@ -316,7 +323,8 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
     if (composingRef.current || native.isComposing) return;
     const text = e.currentTarget.value;
     e.currentTarget.value = "";
-    if (text) run((d, s) => typeText(d, s, text), "type");
+    const pending = editorRef.current.pending;
+    if (text) run((d, s) => typeStyled(d, s, text, pending), "type");
   };
 
   const onCompositionStart = () => {
@@ -336,7 +344,8 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
     const text = e.data;
     e.currentTarget.value = "";
     editorRef.current.compose(null);
-    if (text) run((d, s) => typeText(d, s, text), "type");
+    const pending = editorRef.current.pending;
+    if (text) run((d, s) => typeStyled(d, s, text, pending), "type");
   };
 
   // ───────── 클립보드 ─────────

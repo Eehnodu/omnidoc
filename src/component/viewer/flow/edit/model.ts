@@ -324,6 +324,15 @@ export function enter(doc: FlowDocument, sel: Selection): EditResult {
   return { doc: r.doc, sel: caret(r.pos) };
 }
 
+/** 글을 넣고, 넣은 글에 글자 모양을 바로 적용한다 (커서만 둔 채 진하게 등을 누른 뒤 치는 글자) */
+export function typeStyled(doc: FlowDocument, sel: Selection, text: string, patch: Partial<CharStyle> | null): EditResult {
+  const r = typeText(doc, sel, text);
+  if (!patch || text.includes("\n")) return r;
+  const start = orderedRange(doc, sel).start;
+  const styled = applyCharStyle(r.doc, { anchor: start, focus: r.sel.focus }, patch);
+  return { doc: styled.doc, sel: r.sel };
+}
+
 /** Shift+Enter: 문단은 그대로 두고 줄만 바꾼다 */
 export function lineBreak(doc: FlowDocument, sel: Selection): EditResult {
   const { doc: d, pos } = deleteSelection(doc, sel);
