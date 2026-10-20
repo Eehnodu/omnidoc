@@ -73,6 +73,34 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/**
+ * 범위가 있는 정수 칸. 지우거나 고치는 동안에는 친 글자를 그대로 두고(바로 다른 값으로 채우면
+ * 이어 친 숫자가 뒤에 붙는다), 범위 안의 수일 때만 반영한다. 칸을 벗어나면 범위에 맞춘다.
+ */
+function IntInput({ value, min, max, onChange }: { value: number; min: number; max: number; onChange: (v: number) => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  return (
+    <input
+      type="number"
+      value={text}
+      min={min}
+      max={max}
+      onChange={(e) => {
+        setText(e.target.value);
+        const n = Number(e.target.value);
+        if (e.target.value.trim() !== "" && Number.isInteger(n) && n >= min && n <= max) onChange(n);
+      }}
+      onBlur={() => {
+        const n = Number(text);
+        const fixed = text.trim() === "" || !Number.isFinite(n) ? value : Math.min(max, Math.max(min, Math.round(n)));
+        setText(String(fixed));
+        if (fixed !== value) onChange(fixed);
+      }}
+    />
+  );
+}
+
 function PtInput({ value, onChange, min, step = 0.5 }: { value: number; onChange: (v: number) => void; min?: number; step?: number }) {
   return (
     <span className="dialog__unit">
@@ -111,12 +139,12 @@ export function CharDialog({ style, onApply, onClose }: { style: CharStyle; onAp
         </Field>
         <Field label="자간">
           <span className="dialog__unit">
-            <input type="number" value={v.letterSpacing} min={-50} max={50} onChange={(e) => set({ letterSpacing: Number(e.target.value) })} />%
+            <IntInput value={v.letterSpacing} min={-50} max={50} onChange={(letterSpacing) => set({ letterSpacing })} />%
           </span>
         </Field>
         <Field label="장평">
           <span className="dialog__unit">
-            <input type="number" value={v.ratio ?? 100} min={50} max={200} onChange={(e) => set({ ratio: Math.min(200, Math.max(50, Number(e.target.value) || 100)) })} />%
+            <IntInput value={v.ratio ?? 100} min={50} max={200} onChange={(ratio) => set({ ratio })} />%
           </span>
         </Field>
         <Field label="글자 색">
