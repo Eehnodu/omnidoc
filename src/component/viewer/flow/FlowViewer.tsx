@@ -53,9 +53,11 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
   // 고친 뒤에는 잴 때까지 이전 배치를 (넣고 지운 문단 수만큼 밀어서) 그대로 쓰고, 입력이 멈추면 다시 잰다.
   const [layout, setLayout] = useState<{ plans: PagePlan[][][]; forDoc: FlowDocument } | null>(null);
   const [measuring, setMeasuring] = useState<Prepared | null>(prepared);
+  // 문단마다 잰 높이 (고친 문단만 다시 잰다)
+  const measureCache = useRef<MeasureCache>(new WeakMap());
   useEffect(() => {
     if (!layout || layout.forDoc === prepared.doc) return;
-    const t = window.setTimeout(() => setMeasuring(prepared), 350);
+    const t = window.setTimeout(() => setMeasuring(prepared), 150);
     return () => window.clearTimeout(t);
   }, [prepared, layout]);
   const onMeasured = useCallback((plans: PagePlan[][][], forDoc: FlowDocument) => {
@@ -133,7 +135,7 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
   return (
     <FlowContext.Provider value={flow}>
       <NoteNumberContext.Provider value={prepared.numbers}>
-        {measuring && <FlowMeasure prepared={measuring} onMeasured={onMeasured} />}
+        {measuring && <FlowMeasure prepared={measuring} cache={measureCache.current} onMeasured={onMeasured} />}
         {!plans && <ViewerLoading />}
         {plans && (
           <ViewerShell
@@ -538,14 +540,52 @@ function sliceParagraph(p: Paragraph, slice: PageSlice): Paragraph {
 
 // ───────── 높이 재기 ─────────
 
-/** 화면 밖에 문서를 한 번 그려서 문단 · 표 행 높이를 재고, 쪽 배치를 계산한다. */
-function FlowMeasure({ prepared, onMeasured }: { prepared: Prepared; onMeasured: (plans: PagePlan[][][], forDoc: FlowDocument) => void }) {
+/** 문단 하나를 따로 잰 값. 같은 문단(객체) · 같은 폭 · 같은 본문 높이면 다시 재지 않는다. */
+interface ParaMeasure {
+  /** 문단 상자 높이 (여백 뺀) */
+  box: number;
+  /** 위 · 아래 여백 (앞뒤 문단 여백과 겹치므로 따로 둔다) */
+  mt: number;
+  mb: number;
+  /** 문단의 나눌 표 (첫 행 위 기준 값들) */
+  table?: { top: number; rowHeights: number[]; captionBelow: number; tailInner: number; units?: [number, number][] };
+}
+
+export type MeasureCache = WeakMap<Paragraph, Map<string, ParaMeasure>>;
+
+const cacheKey = (section: Section) => {
+  const box = bodyBox(section);
+  return `${box.columnWidth}:${box.height}`;
+};
+
+/**
+ * 화면 밖에 문단을 그려서 높이 · 표 행 높이를 재고, 쪽 배치를 계산한다.
+ * 잰 값은 문단 객체마다 기억해 두므로, 고친 뒤에는 바뀐 문단만 다시 잰다 (편집 중 큰 문서도 가볍게).
+ */
+function FlowMeasure({
+  prepared,
+  cache,
+  onMeasured,
+}: {
+  prepared: Prepared;
+  cache: MeasureCache;
+  onMeasured: (plans: PagePlan[][][], forDoc: FlowDocument) => void;
+}) {
   const { doc, footnotes } = prepared;
   const done = useRef(onMeasured);
   done.current = onMeasured;
   const ref = useRef<HTMLDivElement>(null);
   const notesRef = useRef<HTMLDivElement>(null);
   const tables = useMemo(() => doc.sections.map((s) => s.paragraphs.map(splitTable)), [doc]);
+  // 아직 재지 않은 문단 번호 (구역마다)
+  const missing = useMemo(
+    () =>
+      doc.sections.map((section) => {
+        const key = cacheKey(section);
+        return section.paragraphs.flatMap((p, i) => (cache.get(p)?.has(key) ? [] : [i]));
+      }),
+    [doc, cache],
+  );
 
   useLayoutEffect(() => {
     let cancelled = false;
@@ -555,33 +595,55 @@ function FlowMeasure({ prepared, onMeasured }: { prepared: Prepared; onMeasured:
       const notesRoot = notesRef.current;
       if (cancelled || !root || !notesRoot) return;
       const started = performance.now();
-      const measured =doc.sections.map((section, s) => {
-        // 단 하나 높이로 채운 뒤, 다단이면 단 수만큼 묶어 한 쪽으로 만든다
+      const measured = doc.sections.map((section, s) => {
         const box = bodyBox(section);
         const bodyHeight = box.height;
-        const blocks = measureBlocks(root.children[s] as HTMLElement, section, tables[s], bodyHeight, footnotes[s]);
+        const key = cacheKey(section);
+        // 새로 그린 문단들을 재서 기억한다
+        for (const wrap of Array.from(root.children[s]?.children ?? []) as HTMLElement[]) {
+          const i = Number(wrap.dataset.m);
+          const para = section.paragraphs[i];
+          const el = wrap.firstElementChild as HTMLElement | null;
+          if (!para || !el) continue;
+          const entry = measureParagraph(el, para, tables[s][i], bodyHeight);
+          const byKey = cache.get(para) ?? new Map<string, ParaMeasure>();
+          byKey.set(key, entry);
+          cache.set(para, byKey);
+        }
+        const entries = section.paragraphs.map((p) => cache.get(p)?.get(key) ?? { box: 0, mt: 0, mb: 0 });
+        const blocks = assembleBlocks(section, tables[s], entries, footnotes[s]);
+        // 단 하나 높이로 채운 뒤, 다단이면 단 수만큼 묶어 한 쪽으로 만든다
         const plan = paginate(blocks, bodyHeight, measureNotes(notesRoot.children[s] as HTMLElement));
         return { blocks, bodyHeight, plan, pages: groupColumns(plan, box.columnCount, section) };
       });
       if (import.meta.env.DEV) {
         // 쪽 나눔 확인용: 콘솔에서 __omnidocLayout 으로 본다
-        Object.assign(window, { __omnidocLayout: measured, __omnidocMeasureMs: Math.round(performance.now() - started) });
+        Object.assign(window, {
+          __omnidocLayout: measured,
+          __omnidocMeasureMs: Math.round(performance.now() - started),
+          __omnidocMeasured: missing.reduce((n, m) => n + m.length, 0),
+        });
       }
-      const plans = measured.map((m) => m.pages);
-      done.current(plans, doc);
+      done.current(
+        measured.map((m) => m.pages),
+        doc,
+      );
     });
     return () => {
       cancelled = true;
     };
-  }, [doc, tables, footnotes]);
+  }, [doc, tables, footnotes, missing, cache]);
 
   return (
     <>
       <div ref={ref} className="flow-measure" aria-hidden>
         {doc.sections.map((section, s) => (
           <div key={s} className="flow-page flow-measure__body" style={{ width: bodyBox(section).columnWidth }}>
-            {section.paragraphs.map((p, i) => (
-              <FlowParagraph key={i} paragraph={p} />
+            {missing[s].map((i) => (
+              // 문단마다 감싸서 따로 잰다 (앞뒤 문단과 여백이 겹치지 않게, 쪽 첫 문단 규칙도 피해서)
+              <div key={i} data-m={i} style={{ display: "flow-root" }}>
+                <FlowParagraph paragraph={section.paragraphs[i]} />
+              </div>
             ))}
           </div>
         ))}
@@ -603,53 +665,62 @@ function measureNotes(el: HTMLElement): NoteMeasure | undefined {
   return sep == null ? undefined : { separator: sep, heights: notes };
 }
 
-function measureBlocks(
-  el: HTMLElement,
-  section: Section,
-  tables: (Table | null)[],
-  bodyHeight: number,
-  footnotes: Footnote[],
-): BlockMeasure[] {
-  const children = Array.from(el.children) as HTMLElement[];
+/** 문단 하나: 상자 높이 · 여백, 나눌 표가 있으면 행 높이 등 (첫 행 위 기준) */
+function measureParagraph(el: HTMLElement, p: Paragraph, model: Table | null, bodyHeight: number): ParaMeasure {
+  const rect = el.getBoundingClientRect();
+  const css = getComputedStyle(el);
+  const entry: ParaMeasure = { box: rect.height, mt: parseFloat(css.marginTop) || 0, mb: parseFloat(css.marginBottom) || 0 };
+  const tableEl = model ? (el.querySelectorAll<HTMLTableElement>(":scope > .flow-obj > table")[tableIndex(p, model)] ?? null) : null;
+  if (!model || !tableEl) return entry;
+  // 캡션은 표 상자 안에 들어가므로 첫 행 위 · 마지막 행 아래를 기준으로 잰다
+  const rows = Array.from(tableEl.rows).map((tr) => tr.getBoundingClientRect());
+  if (rows.length === 0) return entry;
+  const box = tableEl.getBoundingClientRect();
+  const reach = rowReach(model.rows.map((row) => row.map((c) => c.rowSpan)));
+  // 행 경계로 못 나누는 덩어리(병합 셀로 묶인 행들)가 반 쪽보다 크면 셀 안에서 자를 자리를 찾게 줄 위치를 잰다
+  const tallChunk = maxChunkHeight(rows.map((r) => r.height), reach) > bodyHeight / 2;
+  entry.table = {
+    top: rows[0].top - rect.top,
+    rowHeights: rows.map((r) => r.height),
+    captionBelow: Math.max(0, box.bottom - rows[rows.length - 1].bottom),
+    tailInner: Math.max(0, rect.bottom - box.bottom),
+    units: tallChunk ? lineUnits(tableEl, rows[0].top, bodyHeight / 2) : undefined,
+  };
+  return entry;
+}
+
+/**
+ * 잰 값들로 쪽 나누기 입력을 만든다. 문단 높이는 상자 높이 + 다음 문단과의 간격
+ * (아래 여백과 다음 문단 위 여백 중 큰 값, 브라우저의 여백 겹침과 같다).
+ */
+function assembleBlocks(section: Section, tables: (Table | null)[], entries: ParaMeasure[], footnotes: Footnote[]): BlockMeasure[] {
   // 문단마다 단 각주 (표 행 안이면 행까지)
   const notesAt = new Map<number, { id: number; row?: number }[]>();
   footnotes.forEach((f, id) => notesAt.set(f.paragraph, [...(notesAt.get(f.paragraph) ?? []), { id, row: f.row }]));
-  const tops = children.map((c) => c.getBoundingClientRect().top);
-  const end = el.getBoundingClientRect().bottom;
-
   return section.paragraphs.map((p, i) => {
-    const node = children[i];
-    const height = (i + 1 < children.length ? tops[i + 1] : end) - tops[i];
-    const model = tables[i];
-    const tableEl = model ? (node.querySelectorAll<HTMLTableElement>(":scope > .flow-obj > table")[tableIndex(p, model)] ?? null) : null;
+    const e = entries[i];
+    const next = entries[i + 1];
+    const gap = next ? Math.max(e.mb, next.mt) : e.mb;
+    const height = e.box + gap;
     const here = notesAt.get(i) ?? [];
     const plain = { pageBreak: p.pageBreak, height, ...(here.length ? { notes: here.map((n) => n.id) } : {}) };
-    if (!model || !tableEl) return plain;
-
-    // 캡션은 표 상자 안에 들어가므로 첫 행 위 · 마지막 행 아래를 기준으로 잰다
-    const rows = Array.from(tableEl.rows).map((tr) => tr.getBoundingClientRect());
-    if (rows.length === 0) return plain;
-    const rowNotes = rows.map((_, r) => here.filter((n) => n.row === r).map((n) => n.id));
+    const model = tables[i];
+    if (!model || !e.table) return plain;
+    const t = e.table;
+    const rowNotes = t.rowHeights.map((_, r) => here.filter((n) => n.row === r).map((n) => n.id));
     const outside = here.filter((n) => n.row == null).map((n) => n.id);
-    const box = tableEl.getBoundingClientRect();
-    const top = rows[0].top - tops[i];
-    const reach = rowReach(model.rows.map((row) => row.map((c) => c.rowSpan)));
-    // 행 경계로 못 나누는 덩어리(병합 셀로 묶인 행들)가 반 쪽보다 크면 셀 안에서 자를 자리를 찾게 줄 위치를 잰다
-    const tallChunk = maxChunkHeight(rows.map((r) => r.height), reach) > bodyHeight / 2;
-    const units = tallChunk ? lineUnits(tableEl, rows[0].top, bodyHeight / 2) : undefined;
-    const lastRowBottom = rows[rows.length - 1].bottom;
     return {
       pageBreak: p.pageBreak,
       height,
       ...(outside.length ? { notes: outside } : {}),
       table: {
-        top,
-        rowHeights: rows.map((r) => r.height),
-        reach,
+        top: t.top,
+        rowHeights: t.rowHeights,
+        reach: rowReach(model.rows.map((row) => row.map((c) => c.rowSpan))),
         repeatRows: model.repeatRows,
-        captionBelow: Math.max(0, box.bottom - lastRowBottom),
-        tail: Math.max(0, height - (box.bottom - tops[i])),
-        units,
+        captionBelow: t.captionBelow,
+        tail: t.tailInner + gap,
+        units: t.units,
         ...(here.some((n) => n.row != null) ? { rowNotes } : {}),
       },
     };
