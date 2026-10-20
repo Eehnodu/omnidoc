@@ -530,7 +530,7 @@ fn parse_char_shape<'a>(d: &[u8], font: &impl Fn(usize, u16) -> Option<&'a Font>
     const NO_LINE: u32 = 15;
     let underline_kind = if bits(attr, 4, 7) == NO_LINE { 0 } else { bits(attr, 2, 3) };
     let strike = bits(attr, 18, 20) != 0 && bits(attr, 26, 29) != NO_LINE;
-    CharStyle {
+    CharStyle { src: None, base: None,
         size: i32_at(d, 42) as f32 / 100.0,
         color: color(u32_at(d, 52)).unwrap_or_else(|| "#000000".into()),
         shade: color(u32_at(d, 60)).filter(|c| c != "#FFFFFF"),
@@ -576,7 +576,7 @@ fn parse_para_shape(d: &[u8], header: &FileHeader, bullets: &[String]) -> ParaSt
         .and_then(|id| bullets.get(id.checked_sub(1)?).cloned());
 
     // 여백 · 간격은 HWPX hp:default처럼 실제 값의 두 배로 저장된다
-    ParaStyle {
+    ParaStyle { src: None, base: None,
         align,
         left: i32_at(d, 4) / 2,
         right: i32_at(d, 8) / 2,
@@ -695,7 +695,7 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
         .filter(|(count, _)| *count > 1)
         .map(|(count, gap)| Columns { count, gap });
 
-    Section { page, paragraphs, headers, footers, page_number, columns }
+    Section { list: None, page, paragraphs, headers, footers, page_number, columns }
 }
 
 /// kids[lh]의 문단 목록 머리(LIST_HEADER) 뒤에 형제로 이어지는 문단들
@@ -857,7 +857,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                                 };
                                 // 번호(u16) 뒤로 사용자 기호 · 앞 · 뒤 장식 문자(u16)
                                 let ch = |p: usize| char::from_u32(u16_at(d, p) as u32).filter(|c| *c != '\0').map(String::from).unwrap_or_default();
-                                inlines.push(Inline::AutoNumber {
+                                inlines.push(Inline::AutoNumber { src: None,
                                     style: run_style,
                                     kind,
                                     format: NumberFormat::from_hwp(bits(attr, 4, 11)),
@@ -887,7 +887,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                                     .position(|&j| recs[j].tag == TAG_LIST_HEADER)
                                     .map(|lh| list_paragraphs(recs, &kids, lh, header))
                                     .unwrap_or_default();
-                                inlines.push(Inline::Note { style: run_style, endnote: id == CTRL_ENDNOTE, paragraphs });
+                                inlines.push(Inline::Note { src: None, style: run_style, endnote: id == CTRL_ENDNOTE, paragraphs });
                             }
                             _ => {}
                         }
@@ -962,7 +962,7 @@ fn parse_object(recs: &[Record], c: usize, style: u32, header: &FileHeader) -> O
             let (script, p) = string_at(e, 4);
             let font_size = i32_at(e, p);
             let baseline = i16_at(e, p + 8) as i32;
-            Some(Inline::Equation(Equation {
+            Some(Inline::Equation(Equation { src: None,
                 style,
                 script,
                 width,
@@ -1113,7 +1113,7 @@ fn parse_shape(recs: &[Record], i: usize, top_level: bool, header: &FileHeader) 
         let l = recs[kids[lh_pos]].data;
         let attr = u32_at(l, 4);
         let paragraphs = list_paragraphs(recs, &kids, lh_pos, header);
-        TextBox {
+        TextBox { list: None,
             paragraphs,
             // 왼쪽 · 오른쪽 · 위 · 아래 (i16)
             padding: [i16_at(l, 12) as i32, i16_at(l, 10) as i32, i16_at(l, 14) as i32, i16_at(l, 8) as i32],
@@ -1125,7 +1125,7 @@ fn parse_shape(recs: &[Record], i: usize, top_level: bool, header: &FileHeader) 
         }
     });
 
-    Some(Shape { kind, width: cur_w, height: cur_h, x, y, placement: None, line, fill, shadow, text, rotation })
+    Some(Shape { src: None, kind, width: cur_w, height: cur_h, x, y, placement: None, line, fill, shadow, text, rotation })
 }
 
 /// 선 종류 번호 → 모양. 0은 선 없음 (테두리/배경과 같은 번호 체계).
@@ -1234,7 +1234,7 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
         cells.push((
             row,
             is_header,
-            Cell {
+            Cell { list: None, dirty: false,
                 col_span: col_span as u32,
                 row_span: row_span as u32,
                 width: cell_width,
@@ -1259,7 +1259,7 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
         rows[r].push(cell);
     }
 
-    Some(Table {
+    Some(Table { src: None,
         width,
         col_widths: resolve_col_widths(col_widths, &spans, width),
         border_fill: (table_border > 0).then_some(table_border as u32),
@@ -1483,8 +1483,8 @@ mod tests {
     fn carries_headers_and_page_number_to_next_sections() {
         let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom };
         let mut sections = vec![
-            Section { page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top }], footers: vec![footer], page_number: None, columns: None },
-            Section { page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top }], footers: vec![], page_number: None, columns: None },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top }], footers: vec![footer], page_number: None, columns: None },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top }], footers: vec![], page_number: None, columns: None },
         ];
         sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
         carry_page_decorations(&mut sections);
@@ -1516,7 +1516,7 @@ mod tests {
             definitions: [(1, levels)].into_iter().collect(),
         };
         let para = |style| Paragraph::new(style, 0, false, vec![]);
-        let mut sections = vec![Section {
+        let mut sections = vec![Section { list: None,
             page: Page::default(),
             paragraphs: vec![para(1), para(2), para(2), para(0), para(1), para(2)],
             headers: vec![],

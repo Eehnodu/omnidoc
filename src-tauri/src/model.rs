@@ -3,10 +3,27 @@
 //! HWPX · HWP 파서가 이 모델로 변환하고, 프런트엔드는 이 모델만 보고 그린다.
 //! 길이 단위는 모두 HWPUNIT (1/7200 인치, 100 = 1pt). 화면에서는 75로 나누면 96DPI 픽셀이 된다.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
-#[derive(Debug, Default, Serialize)]
+/// 원본 파일 안 XML 조각의 위치 (저장할 때 고치지 않은 부분을 그대로 옮겨 쓰는 데 쓴다)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Src {
+    /// 0 = header.xml, 1.. = 구역 파일 (구역 번호 + 1)
+    pub part: u32,
+    /// 바이트 범위 [start, end)
+    pub start: u32,
+    pub end: u32,
+}
+
+pub const HEADER_PART: u32 = 0;
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowDocument {
     pub sections: Vec<Section>,
@@ -17,9 +34,12 @@ pub struct FlowDocument {
     pub images: HashMap<String, String>,
     /// 작성자가 복사를 막아 둔 문서 (배포용 문서)
     pub copy_protected: bool,
+    /// 저장할 때 쓸 원본 패키지 (Rust 쪽 보관소 번호). 원본 위치를 모르는 문서는 None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Section {
     pub page: Page,
@@ -30,9 +50,12 @@ pub struct Section {
     pub page_number: Option<PageNumber>,
     /// 다단 (한 단이면 None)
     pub columns: Option<Columns>,
+    /// 본문 문단 목록의 원본 위치 (첫 문단 시작 ~ 마지막 문단 끝)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<Src>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Columns {
     pub count: u32,
@@ -40,7 +63,7 @@ pub struct Columns {
     pub gap: i32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HeaderFooter {
     pub apply: PageApply,
@@ -50,7 +73,7 @@ pub struct HeaderFooter {
 }
 
 /// 머리말 · 꼬리말을 적용할 쪽
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PageApply {
     Both,
@@ -58,7 +81,7 @@ pub enum PageApply {
     Odd,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageNumber {
     pub position: PageNumberPosition,
@@ -68,7 +91,7 @@ pub struct PageNumber {
     pub suffix: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PageNumberPosition {
     TopLeft,
@@ -85,7 +108,7 @@ pub enum PageNumberPosition {
 }
 
 /// 번호 모양
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NumberFormat {
     Digit,
@@ -129,7 +152,7 @@ impl NumberFormat {
 }
 
 /// 쪽 감추기: 이 문단이 놓인 쪽에서 감출 것들
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageHide {
     pub header: bool,
@@ -137,7 +160,7 @@ pub struct PageHide {
     pub page_number: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub width: i32,
@@ -163,7 +186,7 @@ impl Default for Page {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageMargin {
     pub top: i32,
@@ -174,7 +197,7 @@ pub struct PageMargin {
     pub footer: i32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Paragraph {
     pub style: u32,
@@ -192,15 +215,31 @@ pub struct Paragraph {
     /// 문단 번호 · 개요 번호 (예: "1.", "가)"). 앞 문단들을 세어 정한 글자다.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
+    /// 원본 <hp:p> 위치
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<Src>,
+    /// 편집으로 내용이 바뀐 문단 (저장할 때 새로 쓴다)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dirty: bool,
 }
 
 impl Paragraph {
     pub fn new(style: u32, char_style: u32, page_break: bool, inlines: Vec<Inline>) -> Self {
-        Self { style, char_style, page_break, inlines, page_number_reset: None, hide: None, marker: None }
+        Self {
+            style,
+            char_style,
+            page_break,
+            inlines,
+            page_number_reset: None,
+            hide: None,
+            marker: None,
+            src: None,
+            dirty: false,
+        }
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Inline {
     Text {
@@ -223,14 +262,24 @@ pub enum Inline {
         /// 번호 앞뒤 문자 (예: 각주 "1)"의 ")")
         prefix: String,
         suffix: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        src: Option<Src>,
     },
     /// 각주 · 미주. 본문에는 번호만 찍고, 내용은 구역 끝에 모아 그린다.
-    Note { style: u32, endnote: bool, paragraphs: Vec<Paragraph> },
+    Note {
+        style: u32,
+        endnote: bool,
+        paragraphs: Vec<Paragraph>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        src: Option<Src>,
+    },
     Equation(Equation),
+    /// 화면에 그리지 않는 원본 조각 (구역 정의 · 머리말 · 필드 등). 저장할 때 그대로 옮긴다.
+    Hidden { src: Src },
 }
 
 /// 수식. 스크립트는 한컴 수식 문법 그대로 두고 프런트엔드에서 MathML로 바꿔 그린다.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Equation {
     /// 수식이 놓인 글자 묶음의 글자 모양
@@ -248,9 +297,11 @@ pub struct Equation {
     pub placement: Option<Placement>,
     /// 바깥 여백: 왼쪽 · 오른쪽 (HWPUNIT)
     pub margin: [i32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<Src>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum AutoNumberKind {
     Page,
@@ -262,7 +313,7 @@ pub enum AutoNumberKind {
 }
 
 /// 그리기 개체: 사각형 · 타원 · 선 · 다각형 · 그림 · 묶음. 글상자는 text가 있는 도형이다.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shape {
     pub kind: ShapeKind,
@@ -279,9 +330,11 @@ pub struct Shape {
     pub text: Option<TextBox>,
     /// 시계 방향 회전 (도)
     pub rotation: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<Src>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ShapeKind {
     /// radius: 모서리 곡률 (짧은 변 대비 %, 50이면 반원)
@@ -296,7 +349,7 @@ pub enum ShapeKind {
 }
 
 /// 본문 흐름 밖에 놓이는 개체의 위치
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Placement {
     pub horz_rel: RelTo,
@@ -309,7 +362,7 @@ pub struct Placement {
     pub wrap: TextWrap,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RelTo {
     /// 종이 전체
@@ -320,7 +373,7 @@ pub enum RelTo {
     Para,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PosAlign {
     Start,
@@ -328,7 +381,7 @@ pub enum PosAlign {
     End,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TextWrap {
     /// 어울림 (글이 옆으로 흐름)
@@ -341,7 +394,7 @@ pub enum TextWrap {
     InFrontOfText,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeLine {
     pub color: String,
@@ -350,7 +403,7 @@ pub struct ShapeLine {
     pub style: BorderStyle,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ShapeFill {
     Color { color: String, opacity: f32 },
@@ -358,7 +411,7 @@ pub enum ShapeFill {
     Image { image: String },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeShadow {
     pub color: String,
@@ -368,17 +421,20 @@ pub struct ShapeShadow {
     pub opacity: f32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextBox {
     pub paragraphs: Vec<Paragraph>,
     /// 위 · 오른쪽 · 아래 · 왼쪽 안쪽 여백
     pub padding: [i32; 4],
     pub v_align: VAlign,
+    /// 문단 목록의 원본 위치
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<Src>,
 }
 
 /// 그림에서 잘라 낸 영역 (원본 대비 비율 0~1)
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Clip {
     pub left: f32,
     pub top: f32,
@@ -386,7 +442,7 @@ pub struct Clip {
     pub bottom: f32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
     pub width: i32,
@@ -396,17 +452,19 @@ pub struct Table {
     /// 쪽이 넘어갈 때 다시 그릴 머리글 행 수 (표 머리글 반복이 꺼져 있으면 0)
     pub repeat_rows: usize,
     pub caption: Option<Caption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<Src>,
 }
 
 /// 표 · 그림 캡션
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Caption {
     pub side: CaptionSide,
     pub paragraphs: Vec<Paragraph>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CaptionSide {
     Left,
@@ -415,7 +473,7 @@ pub enum CaptionSide {
     Bottom,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Cell {
     pub col_span: u32,
@@ -427,9 +485,15 @@ pub struct Cell {
     /// 위 · 오른쪽 · 아래 · 왼쪽 안쪽 여백
     pub padding: [i32; 4],
     pub paragraphs: Vec<Paragraph>,
+    /// 문단 목록의 원본 위치
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<Src>,
+    /// 문단을 넣거나 지워 목록이 바뀐 칸 (저장할 때 목록 전체를 새로 쓴다)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dirty: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VAlign {
     Top,
@@ -437,7 +501,7 @@ pub enum VAlign {
     Bottom,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CharStyle {
     /// 글자 크기 (pt)
@@ -456,9 +520,15 @@ pub struct CharStyle {
     /// 앞쪽이 우선. 영문 글꼴, 한글 글꼴 순.
     pub fonts: Vec<String>,
     pub serif: bool,
+    /// 원본 정의(header.xml) 위치
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<Src>,
+    /// 편집으로 새로 만든 모양이면 바탕이 된 모양 번호 (저장할 때 그 정의를 고쳐 쓴다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<u32>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParaStyle {
     pub align: Align,
@@ -480,9 +550,15 @@ pub struct ParaStyle {
     pub tabs: Vec<TabStop>,
     /// 문단 오른쪽 끝에 자동 오른쪽 탭
     pub auto_tab_right: bool,
+    /// 원본 정의(header.xml) 위치
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<Src>,
+    /// 편집으로 새로 만든 모양이면 바탕이 된 모양 번호 (저장할 때 그 정의를 고쳐 쓴다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabStop {
     pub pos: i32,
@@ -491,7 +567,7 @@ pub struct TabStop {
     pub leader: Option<BorderStyle>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TabKind {
     Left,
@@ -500,7 +576,7 @@ pub enum TabKind {
     Decimal,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Align {
     Left,
@@ -510,7 +586,7 @@ pub enum Align {
     Distribute,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum LineSpacing {
     /// 글자 크기 대비 %
@@ -523,7 +599,7 @@ pub enum LineSpacing {
     AtLeast(i32),
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BorderFill {
     pub left: Option<Border>,
@@ -533,7 +609,7 @@ pub struct BorderFill {
     pub background: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Border {
     pub style: BorderStyle,
@@ -542,7 +618,7 @@ pub struct Border {
     pub color: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BorderStyle {
     Solid,

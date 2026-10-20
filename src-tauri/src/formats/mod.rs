@@ -8,6 +8,7 @@
 pub(crate) mod common;
 pub mod hwp;
 pub mod hwpx;
+pub mod hwpx_write;
 pub mod legacy;
 
 /// 병합 셀만 있는 열은 너비를 알 수 없어서, 병합 셀 너비에서 아는 열을 빼거나 남은 너비를 나눠 채운다.

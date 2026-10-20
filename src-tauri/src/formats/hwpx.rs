@@ -12,6 +12,7 @@ use super::resolve_col_widths;
 use crate::model::*;
 use base64::Engine;
 use roxmltree::{Document, Node};
+use std::cell::Cell as StdCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek};
@@ -26,6 +27,8 @@ const NS_OPF: &str = "http://www.idpf.org/2007/opf/";
 /// 이 크기를 넘는 그림은 싣지 않는다.
 const MAX_IMAGE_BYTES: u64 = 30 * 1024 * 1024;
 
+/// 파일 경로로 읽기 (테스트 · JSON 내보내기용. 앱은 원본을 보관하려고 read_from을 쓴다)
+#[allow(dead_code)]
 pub fn read(path: &Path) -> Result<FlowDocument, String> {
     let file = File::open(path).map_err(|e| format!("파일을 열 수 없습니다: {e}"))?;
     read_from(file)
@@ -43,18 +46,21 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
     let package = read_package(&mut zip)?;
     let header_xml = read_entry(&mut zip, &package.header)?;
     let header = Document::parse(&header_xml).map_err(|e| format!("header.xml 해석 실패: {e}"))?;
+    PART.with(|p| p.set(HEADER_PART));
 
     let mut doc = FlowDocument::default();
     let numbering = parse_header(&header, &mut doc);
 
     let mut outline_ids = Vec::new();
-    for href in &package.sections {
+    for (index, href) in package.sections.iter().enumerate() {
+        PART.with(|p| p.set(index as u32 + 1));
         let xml = read_entry(&mut zip, href)?;
         let section = Document::parse(&xml).map_err(|e| format!("{href} 해석 실패: {e}"))?;
         let (section, outline_id) = parse_section(&section, &doc.para_styles);
         doc.sections.push(section);
         outline_ids.push(outline_id);
     }
+    PART.with(|p| p.set(HEADER_PART));
     carry_page_decorations(&mut doc.sections);
     apply_numbering(&mut doc.sections, &numbering, &outline_ids);
 
@@ -67,11 +73,31 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
     Ok(doc)
 }
 
+// ───────── 원본 위치 ─────────
+
+thread_local! {
+    /// 지금 읽는 XML 파일 (Src.part). 문단 · 표 · 도형 함수마다 넘기지 않으려고 여기 둔다.
+    static PART: StdCell<u32> = const { StdCell::new(HEADER_PART) };
+}
+
+fn src_of(n: Node) -> Src {
+    let r = n.range();
+    Src { part: PART.with(|p| p.get()), start: r.start as u32, end: r.end as u32 }
+}
+
+/// 문단(hp:p) 목록의 원본 위치: 첫 문단 시작 ~ 마지막 문단 끝
+fn list_src(parent: Node) -> Option<Src> {
+    let mut ps = parent.children().filter(|n| is(n, NS_HP, "p"));
+    let first = ps.next()?;
+    let last = ps.last().unwrap_or(first);
+    Some(Src { part: PART.with(|p| p.get()), start: first.range().start as u32, end: last.range().end as u32 })
+}
+
 // ───────── 패키지 ─────────
 
-struct Package {
-    header: String,
-    sections: Vec<String>,
+pub(super) struct Package {
+    pub(super) header: String,
+    pub(super) sections: Vec<String>,
     /// 매니페스트 id → (경로, MIME)
     images: HashMap<String, (String, String)>,
 }
@@ -87,7 +113,7 @@ fn read_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<Str
     Ok(s)
 }
 
-fn read_package<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Package, String> {
+pub(super) fn read_package<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Package, String> {
     let hpf = read_entry(zip, "Contents/content.hpf")?;
     let doc = Document::parse(&hpf).map_err(|e| format!("content.hpf 해석 실패: {e}"))?;
 
@@ -178,7 +204,9 @@ fn parse_header(header: &Document, doc: &mut FlowDocument) -> Numbering {
 
     for cp in header.descendants().filter(|n| is(n, NS_HH, "charPr")) {
         let Some(id) = attr_u32(cp, "id") else { continue };
-        doc.char_styles.insert(id, parse_char_pr(cp, &fonts));
+        let mut style = parse_char_pr(cp, &fonts);
+        style.src = Some(src_of(cp));
+        doc.char_styles.insert(id, style);
     }
 
     // 탭 정의: tabPr(오른쪽 끝 자동 탭) > tabItem(위치 · 종류 · 채움). 위치는 신 단위(hp:case)를 먼저 쓴다.
@@ -213,6 +241,7 @@ fn parse_header(header: &Document, doc: &mut FlowDocument) -> Numbering {
     for pp in header.descendants().filter(|n| is(n, NS_HH, "paraPr")) {
         let Some(id) = attr_u32(pp, "id") else { continue };
         let mut style = parse_para_pr(pp, &bullets);
+        style.src = Some(src_of(pp));
         if let Some((tabs, auto_right)) = attr_u32(pp, "tabPrIDRef").and_then(|t| tab_defs.get(&t)) {
             style.tabs = tabs.clone();
             style.auto_tab_right = *auto_right;
@@ -289,7 +318,7 @@ fn parse_char_pr(cp: Node, fonts: &HashMap<String, Vec<Font>>) -> CharStyle {
         .and_then(|s| s.attribute("shape"))
         .is_some_and(|s| s != "NONE" && s != "3D");
 
-    CharStyle {
+    CharStyle { src: None, base: None,
         size: attr_i32(cp, "height").unwrap_or(1000) as f32 / 100.0,
         color: color(cp.attribute("textColor")).unwrap_or_else(|| "#000000".into()),
         shade: color(cp.attribute("shadeColor")),
@@ -345,7 +374,7 @@ fn parse_para_pr(pp: Node, bullets: &HashMap<u32, String>) -> ParaStyle {
         .and_then(|h| attr_u32(h, "idRef"))
         .and_then(|id| bullets.get(&id).cloned());
 
-    ParaStyle {
+    ParaStyle { src: None, base: None,
         align,
         indent: m("intent"),
         left: m("left"),
@@ -471,7 +500,7 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         }
     }
 
-    (Section { page, paragraphs, headers, footers, page_number, columns }, outline_id)
+    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns }, outline_id)
 }
 
 /// 쪽 번호 위치: pos(BOTTOM_CENTER 등) · formatType · sideChar(번호 양옆 장식, 예: "- 1 -")
@@ -586,7 +615,13 @@ fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph
     let mut st = ParaState { inlines: Vec::new(), link: None, page_number_reset: None, hide: None };
     for run in p.children().filter(|n| is(n, NS_HP, "run")) {
         let char_style = attr_u32(run, "charPrIDRef").unwrap_or(0);
-        for item in run.children().filter(|n| n.is_element() && n.tag_name().namespace() == Some(NS_HP)) {
+        for item in run.children().filter(|n| n.is_element()) {
+            // 우리가 모르는 이름공간의 조각도 저장할 때 잃지 않게 둔다
+            if item.tag_name().namespace() != Some(NS_HP) {
+                st.inlines.push(Inline::Hidden { src: src_of(item) });
+                continue;
+            }
+            let before = st.inlines.len();
             match item.tag_name().name() {
                 "t" => parse_text(item, char_style, &mut st),
                 "tbl" => st.inlines.push(Inline::Table(parse_table(item, para_styles))),
@@ -604,13 +639,33 @@ fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph
                 }
                 _ => parse_ctrl(item, char_style, para_styles, &mut st),
             }
+            if item.tag_name().name() != "t" {
+                remember_src(&mut st.inlines, before, src_of(item));
+            }
         }
     }
 
     let mut para = Paragraph::new(style, char_style, page_break, st.inlines);
+    para.src = Some(src_of(p));
     para.page_number_reset = st.page_number_reset;
     para.hide = st.hide;
     para
+}
+
+/// 글자 묶음 안 조각 하나(표 · 도형 · 컨트롤 …)를 읽은 뒤: 개체 하나가 생겼으면 그 개체에 원본 위치를 달고,
+/// 아무것도 안 생겼으면(구역 정의 · 머리말 · 필드 등) 그리지 않는 조각으로 남긴다.
+fn remember_src(inlines: &mut Vec<Inline>, before: usize, src: Src) {
+    match inlines.len() - before {
+        0 => inlines.push(Inline::Hidden { src }),
+        1 => match inlines.last_mut() {
+            Some(Inline::Table(t)) => t.src = Some(src),
+            Some(Inline::Shape(s)) => s.src = Some(src),
+            Some(Inline::Equation(e)) => e.src = Some(src),
+            Some(Inline::AutoNumber { src: s, .. }) | Some(Inline::Note { src: s, .. }) => *s = Some(src),
+            _ => {}
+        },
+        _ => {}
+    }
 }
 
 fn parse_ctrl(c: Node, style: u32, para_styles: &BTreeMap<u32, ParaStyle>, st: &mut ParaState) {
@@ -621,7 +676,7 @@ fn parse_ctrl(c: Node, style: u32, para_styles: &BTreeMap<u32, ParaStyle>, st: &
         "autoNum" => {
             let format = child(c, NS_HP, "autoNumFormat");
             let ch = |k: &str| format.and_then(|f| f.attribute(k)).unwrap_or("").to_string();
-            st.inlines.push(Inline::AutoNumber {
+            st.inlines.push(Inline::AutoNumber { src: None,
                 style,
                 kind: match c.attribute("numType") {
                     Some("FOOTNOTE") => AutoNumberKind::Footnote,
@@ -646,7 +701,7 @@ fn parse_ctrl(c: Node, style: u32, para_styles: &BTreeMap<u32, ParaStyle>, st: &
         }
         name @ ("footNote" | "endNote") => {
             let paragraphs = child(c, NS_HP, "subList").map(|s| sub_paragraphs(s, para_styles)).unwrap_or_default();
-            st.inlines.push(Inline::Note { style, endnote: name == "endNote", paragraphs });
+            st.inlines.push(Inline::Note { src: None, style, endnote: name == "endNote", paragraphs });
         }
         "fieldBegin" if c.attribute("type") == Some("HYPERLINK") => {
             // 명령 문자열("http\://주소;1;0;0;")이나 경로에서 문서 밖 주소만 꺼낸다
@@ -853,7 +908,7 @@ fn parse_shape(n: Node, top_level: bool, para_styles: &BTreeMap<u32, ParaStyle>)
         let sub = child(dt, NS_HP, "subList");
         let m = child(dt, NS_HP, "textMargin");
         let g = |k: &str| m.and_then(|m| attr_i32(m, k)).unwrap_or(283);
-        TextBox {
+        TextBox { list: sub.and_then(list_src),
             paragraphs: sub.map(|s| sub_paragraphs(s, para_styles)).unwrap_or_default(),
             padding: [g("top"), g("right"), g("bottom"), g("left")],
             v_align: sub.map(v_align_of).unwrap_or(VAlign::Top),
@@ -866,7 +921,7 @@ fn parse_shape(n: Node, top_level: bool, para_styles: &BTreeMap<u32, ParaStyle>)
         x = 0;
         y = 0;
     }
-    Some(Shape { kind, width, height, x, y, placement, line, fill, shadow, text, rotation })
+    Some(Shape { src: None, kind, width, height, x, y, placement, line, fill, shadow, text, rotation })
 }
 
 /// 수식: 스크립트(hp:script)와 한글이 계산해 둔 상자 크기 · 기준선
@@ -874,7 +929,7 @@ fn parse_equation(n: Node, style: u32) -> Equation {
     let (width, height) = size_of(n, "sz");
     let margin = child(n, NS_HP, "outMargin");
     let m = |k: &str| margin.and_then(|m| attr_i32(m, k)).unwrap_or(0);
-    Equation {
+    Equation { src: None,
         style,
         script: child(n, NS_HP, "script").map(|s| s.descendants().filter_map(|t| t.is_text().then(|| t.text().unwrap_or(""))).collect()).unwrap_or_default(),
         width,
@@ -990,7 +1045,7 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
                 })
                 .unwrap_or_default();
 
-            cells.push(Cell {
+            cells.push(Cell { list: sub.and_then(list_src), dirty: false,
                 col_span,
                 row_span,
                 width: cell_width,
@@ -1004,7 +1059,7 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
         rows.push(cells);
     }
 
-    Table {
+    Table { src: None,
         width,
         col_widths: resolve_col_widths(col_widths, &spans, width),
         border_fill: attr_u32(tbl, "borderFillIDRef"),

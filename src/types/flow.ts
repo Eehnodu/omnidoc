@@ -9,6 +9,15 @@ export interface FlowDocument {
   images: Record<string, string>;
   /** 작성자가 복사를 막아 둔 문서 (배포용) */
   copyProtected: boolean;
+  /** 저장에 쓸 원본 패키지 번호 (Rust 보관소). 없으면 원본 보존 저장을 못 한다. */
+  source?: number;
+}
+
+/** 원본 파일 안 XML 조각 위치. part 0 = header.xml, 1.. = 구역 */
+export interface Src {
+  part: number;
+  start: number;
+  end: number;
 }
 
 export interface Section {
@@ -19,6 +28,8 @@ export interface Section {
   pageNumber: PageNumber | null;
   /** 다단 (한 단이면 null) */
   columns: { count: number; gap: number } | null;
+  /** 본문 문단 목록의 원본 위치 */
+  list?: Src;
 }
 
 export interface HeaderFooter {
@@ -78,6 +89,10 @@ export interface Paragraph {
   hide?: { header: boolean; footer: boolean; pageNumber: boolean };
   /** 문단 번호 · 개요 번호 글자 */
   marker?: string;
+  /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
+  src?: Src;
+  /** 편집으로 내용이 바뀌었다 (저장할 때 새로 쓴다) */
+  dirty?: boolean;
 }
 
 export type Inline =
@@ -95,9 +110,12 @@ export type Inline =
       /** 번호 앞뒤 문자 (예: 각주 "1)"의 ")") */
       prefix: string;
       suffix: string;
+      src?: Src;
     }
-  | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[] }
-  | ({ type: "equation" } & Equation);
+  | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[]; src?: Src }
+  | ({ type: "equation" } & Equation)
+  /** 그리지 않는 원본 조각 (구역 정의 · 머리말 컨트롤 · 필드 등). 저장할 때 그대로 옮긴다. */
+  | { type: "hidden"; src: Src };
 
 /** 수식. script는 한컴 수식 스크립트 (src/lib/hwpEquation.ts가 MathML로 바꾼다). */
 export interface Equation {
@@ -115,6 +133,8 @@ export interface Equation {
   placement: Placement | null;
   /** 바깥 여백: 왼쪽 · 오른쪽 */
   margin: [number, number];
+  /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
+  src?: Src;
 }
 
 export interface Shape {
@@ -133,8 +153,10 @@ export interface Shape {
     | { type: "image"; image: string }
     | null;
   shadow: { color: string; x: number; y: number; opacity: number } | null;
-  text: { paragraphs: Paragraph[]; padding: [number, number, number, number]; vAlign: Cell["vAlign"] } | null;
+  text: { paragraphs: Paragraph[]; padding: [number, number, number, number]; vAlign: Cell["vAlign"]; list?: Src } | null;
   rotation: number;
+  /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
+  src?: Src;
 }
 
 export type ShapeKind =
@@ -168,6 +190,8 @@ export interface Table {
   /** 쪽이 넘어갈 때 다시 그릴 머리글 행 수 */
   repeatRows: number;
   caption: { side: "left" | "right" | "top" | "bottom"; paragraphs: Paragraph[] } | null;
+  /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
+  src?: Src;
   /** (화면 전용) 쪽 경계에서 행 안을 자른 조각: 머리글 header행 뒤의 행들을 from~to px만 보인다 */
   clip?: { from: number; to?: number; header: number };
 }
@@ -182,6 +206,8 @@ export interface Cell {
   /** 위 · 오른쪽 · 아래 · 왼쪽 */
   padding: [number, number, number, number];
   paragraphs: Paragraph[];
+  /** 문단 목록의 원본 위치 */
+  list?: Src;
 }
 
 export interface CharStyle {
@@ -197,6 +223,10 @@ export interface CharStyle {
   letterSpacing: number;
   fonts: string[];
   serif: boolean;
+  /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
+  src?: Src;
+  /** 편집으로 새로 만든 모양이면 바탕 모양 번호 (저장할 때 그 정의를 고쳐 쓴다) */
+  base?: number;
 }
 
 export interface ParaStyle {
@@ -221,6 +251,10 @@ export interface ParaStyle {
   tabs: { pos: number; kind: "left" | "right" | "center" | "decimal"; leader: Border["style"] | null }[];
   /** 문단 오른쪽 끝 자동 오른쪽 탭 */
   autoTabRight: boolean;
+  /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
+  src?: Src;
+  /** 편집으로 새로 만든 모양이면 바탕 모양 번호 (저장할 때 그 정의를 고쳐 쓴다) */
+  base?: number;
 }
 
 export interface Border {

@@ -1,0 +1,670 @@
+//! HWPX 저장.
+//!
+//! 원본 패키지를 바탕으로 고친 부분만 새로 쓴다. 고치지 않은 문단은 원본 XML(<hp:p>)을 그대로 옮기므로
+//! 아직 화면에 그리지 못하는 기능(필드 · 책갈피 · 양식 개체 등)도 저장하면서 사라지지 않는다.
+//!
+//! - 구역 · 표 칸 · 글상자의 문단 목록은 언제나 모델 순서대로 다시 이어 붙인다 (문단을 넣고 지운 것이 반영된다)
+//! - 문단: 고치지 않았으면 원본 그대로, 안쪽(표 칸 등)만 고쳤으면 원본에서 그 부분만 바꿔 끼우고,
+//!   고쳤으면(dirty) 글자 묶음을 모델에서 새로 쓴다. 그리지 않는 조각(Hidden)과 개체는 원본을 옮긴다.
+//! - 편집으로 새로 만든 글자 · 문단 모양은 바탕 모양의 정의를 고쳐 header.xml에 더한다.
+
+use super::hwpx::read_package;
+use crate::model::*;
+use std::io::{Cursor, Read, Write};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+/// 원본 HWPX(바이트)와 고친 문서로 새 HWPX를 만든다
+pub fn write(original: &[u8], doc: &FlowDocument) -> Result<Vec<u8>, String> {
+    let mut zip = ZipArchive::new(Cursor::new(original)).map_err(|_| "원본 HWPX를 열 수 없습니다.".to_string())?;
+    let package = read_package(&mut zip)?;
+
+    let mut parts = vec![read_text(&mut zip, &package.header)?];
+    for href in &package.sections {
+        parts.push(read_text(&mut zip, href)?);
+    }
+    if doc.sections.len() != package.sections.len() {
+        return Err("구역 수가 원본과 달라 저장할 수 없습니다.".into());
+    }
+
+    let ctx = Ctx { parts: &parts, doc };
+    let mut replaced: Vec<(String, String)> = vec![(package.header.clone(), write_header(&ctx)?)];
+    for (i, href) in package.sections.iter().enumerate() {
+        replaced.push((href.clone(), ctx.section_xml(i, &doc.sections[i])?));
+    }
+
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..zip.len() {
+        let file = zip.by_index_raw(i).map_err(|e| e.to_string())?;
+        let name = file.name().to_string();
+        if let Some((_, text)) = replaced.iter().find(|(n, _)| *n == name) {
+            drop(file);
+            let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            out.start_file(name, options).map_err(|e| e.to_string())?;
+            out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        } else {
+            // 나머지(mimetype · 그림 · 설정 …)는 압축된 그대로 옮긴다
+            out.raw_copy_file(file).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+fn read_text(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<String, String> {
+    let mut entry = zip.by_name(name).map_err(|_| format!("문서 안에 {name} 이(가) 없습니다."))?;
+    let mut s = String::new();
+    entry.read_to_string(&mut s).map_err(|e| format!("{name} 읽기 실패: {e}"))?;
+    Ok(s)
+}
+
+struct Ctx<'a> {
+    /// 0 = header.xml, 1.. = 구역
+    parts: &'a [String],
+    doc: &'a FlowDocument,
+}
+
+impl Ctx<'_> {
+    fn slice(&self, src: Src) -> Result<&str, String> {
+        self.parts
+            .get(src.part as usize)
+            .and_then(|t| t.get(src.start as usize..src.end as usize))
+            .ok_or_else(|| "원본 위치가 맞지 않습니다.".to_string())
+    }
+
+    /// src 범위 원본에서 안쪽 범위들을 바꿔 끼운다 (바꿀 범위는 서로 겹치지 않아야 한다)
+    fn splice(&self, src: Src, mut replacements: Vec<(Src, String)>) -> Result<String, String> {
+        replacements.retain(|(r, _)| r.part == src.part && r.start >= src.start && r.end <= src.end);
+        replacements.sort_by_key(|(r, _)| r.start);
+        let text = &self.parts[src.part as usize];
+        let mut out = String::new();
+        let mut at = src.start as usize;
+        for (r, xml) in replacements {
+            if (r.start as usize) < at {
+                return Err("바꿔 끼울 범위가 겹칩니다.".into());
+            }
+            out.push_str(&text[at..r.start as usize]);
+            out.push_str(&xml);
+            at = r.end as usize;
+        }
+        out.push_str(&text[at..src.end as usize]);
+        Ok(out)
+    }
+
+    fn section_xml(&self, index: usize, section: &Section) -> Result<String, String> {
+        let text = &self.parts[index + 1];
+        let Some(list) = section.list else { return Ok(text.clone()) };
+        let whole = Src { part: index as u32 + 1, start: 0, end: text.len() as u32 };
+        self.splice(whole, vec![(list, self.paragraphs_xml(&section.paragraphs)?)])
+    }
+
+    fn paragraphs_xml(&self, paragraphs: &[Paragraph]) -> Result<String, String> {
+        paragraphs.iter().map(|p| self.paragraph_xml(p)).collect()
+    }
+
+    fn paragraph_xml(&self, p: &Paragraph) -> Result<String, String> {
+        match p.src {
+            Some(src) if !p.dirty => {
+                if clean_paragraph(p) {
+                    Ok(self.slice(src)?.to_string())
+                } else {
+                    // 문단은 그대로 두고 안쪽(표 칸 · 글상자 · 각주)만 바꿔 끼운다
+                    let mut reps = Vec::new();
+                    for inline in &p.inlines {
+                        if let (Some(r), false) = (inline_src(inline), clean_inline(inline)) {
+                            reps.push((r, self.object_xml(inline)?));
+                        }
+                    }
+                    self.splice(src, reps)
+                }
+            }
+            _ => self.regenerate(p),
+        }
+    }
+
+    /// 개체(표 · 도형 · 각주 …)의 XML. 안쪽 문단 목록을 바꿔 끼운다.
+    fn object_xml(&self, inline: &Inline) -> Result<String, String> {
+        let Some(src) = inline_src(inline) else { return Ok(String::new()) };
+        let mut reps = Vec::new();
+        match inline {
+            Inline::Table(t) => {
+                for cell in t.rows.iter().flatten() {
+                    if let Some(list) = cell.list {
+                        reps.push((list, self.paragraphs_xml(&cell.paragraphs)?));
+                    }
+                }
+                if let Some(caption) = &t.caption {
+                    self.paragraph_reps(&caption.paragraphs, &mut reps)?;
+                }
+            }
+            Inline::Shape(s) => self.shape_reps(s, &mut reps)?,
+            Inline::Note { paragraphs, .. } => self.paragraph_reps(paragraphs, &mut reps)?,
+            _ => {}
+        }
+        self.splice(src, reps)
+    }
+
+    fn shape_reps(&self, shape: &Shape, reps: &mut Vec<(Src, String)>) -> Result<(), String> {
+        if let Some(text) = &shape.text {
+            if let Some(list) = text.list {
+                reps.push((list, self.paragraphs_xml(&text.paragraphs)?));
+            }
+        }
+        if let ShapeKind::Group { children } = &shape.kind {
+            for c in children {
+                self.shape_reps(c, reps)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 목록 위치를 모르는 문단들(캡션 · 각주)은 문단마다 바꿔 끼운다
+    fn paragraph_reps(&self, paragraphs: &[Paragraph], reps: &mut Vec<(Src, String)>) -> Result<(), String> {
+        for p in paragraphs {
+            if let (Some(src), false) = (p.src, clean_paragraph(p)) {
+                reps.push((src, self.paragraph_xml(p)?));
+            }
+        }
+        Ok(())
+    }
+
+    /// 고친 문단을 모델에서 새로 쓴다. 원본 문단의 id · 스타일 등은 이어받는다.
+    fn regenerate(&self, p: &Paragraph) -> Result<String, String> {
+        let start_tag = match p.src {
+            Some(src) => {
+                let s = self.slice(src)?;
+                s[..s.find('>').unwrap_or(0)].to_string()
+            }
+            None => String::new(),
+        };
+        let keep = |name: &str, default: &str| attr_in_tag(&start_tag, name).unwrap_or_else(|| default.to_string());
+        let style_break = self.doc.para_styles.get(&p.style).is_some_and(|s| s.page_break_before);
+        let mut out = format!(
+            r#"<hp:p id="{}" paraPrIDRef="{}" styleIDRef="{}" pageBreak="{}" columnBreak="{}" merged="0">"#,
+            keep("id", "0"),
+            p.style,
+            keep("styleIDRef", "0"),
+            u8::from(p.page_break && !style_break),
+            keep("columnBreak", "0"),
+        );
+
+        let mut run: Option<u32> = None;
+        let mut in_text = false;
+        let close_text = |out: &mut String, in_text: &mut bool| {
+            if *in_text {
+                out.push_str("</hp:t>");
+                *in_text = false;
+            }
+        };
+        let open_run = |out: &mut String, run: &mut Option<u32>, in_text: &mut bool, style: u32| {
+            if *run != Some(style) {
+                close_text(out, in_text);
+                if run.is_some() {
+                    out.push_str("</hp:run>");
+                }
+                out.push_str(&format!(r#"<hp:run charPrIDRef="{style}">"#));
+                *run = Some(style);
+            }
+        };
+
+        for inline in &p.inlines {
+            match inline {
+                Inline::Text { style, text, .. } => {
+                    open_run(&mut out, &mut run, &mut in_text, *style);
+                    if !in_text {
+                        out.push_str("<hp:t>");
+                        in_text = true;
+                    }
+                    out.push_str(&escape(text));
+                }
+                Inline::Tab { style } => {
+                    open_run(&mut out, &mut run, &mut in_text, *style);
+                    if !in_text {
+                        out.push_str("<hp:t>");
+                        in_text = true;
+                    }
+                    out.push_str(r#"<hp:tab width="4000" leader="0" type="1"/>"#);
+                }
+                Inline::LineBreak => {
+                    let style = run.unwrap_or(p.char_style);
+                    open_run(&mut out, &mut run, &mut in_text, style);
+                    if !in_text {
+                        out.push_str("<hp:t>");
+                        in_text = true;
+                    }
+                    out.push_str("<hp:lineBreak/>");
+                }
+                other => {
+                    let Some(_) = inline_src(other) else { continue };
+                    let style = object_style(other).or(run).unwrap_or(p.char_style);
+                    open_run(&mut out, &mut run, &mut in_text, style);
+                    close_text(&mut out, &mut in_text);
+                    out.push_str(&self.object_xml(other)?);
+                }
+            }
+        }
+        close_text(&mut out, &mut in_text);
+        match run {
+            Some(_) => out.push_str("</hp:run>"),
+            // 빈 문단도 글자 묶음 하나는 있어야 줄 높이 · 글자 모양이 정해진다
+            None => out.push_str(&format!(r#"<hp:run charPrIDRef="{}"/>"#, p.char_style)),
+        }
+        out.push_str("</hp:p>");
+        Ok(out)
+    }
+}
+
+fn inline_src(inline: &Inline) -> Option<Src> {
+    match inline {
+        Inline::Table(t) => t.src,
+        Inline::Shape(s) => s.src,
+        Inline::Equation(e) => e.src,
+        Inline::AutoNumber { src, .. } | Inline::Note { src, .. } => *src,
+        Inline::Hidden { src } => Some(*src),
+        _ => None,
+    }
+}
+
+fn object_style(inline: &Inline) -> Option<u32> {
+    match inline {
+        Inline::Equation(e) => Some(e.style),
+        Inline::AutoNumber { style, .. } | Inline::Note { style, .. } => Some(*style),
+        _ => None,
+    }
+}
+
+/// 문단과 그 안쪽(표 칸 · 글상자 · 각주 문단)이 하나도 바뀌지 않았나
+fn clean_paragraph(p: &Paragraph) -> bool {
+    !p.dirty && p.src.is_some() && p.inlines.iter().all(clean_inline)
+}
+
+fn clean_inline(inline: &Inline) -> bool {
+    match inline {
+        Inline::Table(t) => {
+            t.rows.iter().flatten().all(|c| !c.dirty && c.paragraphs.iter().all(clean_paragraph))
+                && t.caption.as_ref().is_none_or(|c| c.paragraphs.iter().all(clean_paragraph))
+        }
+        Inline::Shape(s) => clean_shape(s),
+        Inline::Note { paragraphs, .. } => paragraphs.iter().all(clean_paragraph),
+        _ => true,
+    }
+}
+
+fn clean_shape(s: &Shape) -> bool {
+    s.text.as_ref().is_none_or(|t| t.paragraphs.iter().all(clean_paragraph))
+        && match &s.kind {
+            ShapeKind::Group { children } => children.iter().all(clean_shape),
+            _ => true,
+        }
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// 시작 태그 문자열에서 속성 값 하나 (따옴표는 " 만 쓴다고 본다)
+fn attr_in_tag(tag: &str, name: &str) -> Option<String> {
+    let key = format!(" {name}=\"");
+    let at = tag.find(&key)? + key.len();
+    let end = tag[at..].find('"')? + at;
+    Some(tag[at..end].to_string())
+}
+
+/// 시작 태그의 속성 하나를 바꾸거나 더한다
+fn set_attr(tag: &str, name: &str, value: &str) -> String {
+    let key = format!(" {name}=\"");
+    if let Some(at) = tag.find(&key) {
+        let from = at + key.len();
+        if let Some(len) = tag[from..].find('"') {
+            return format!("{}{}{}", &tag[..from], value, &tag[from + len..]);
+        }
+    }
+    let close = if tag.ends_with("/>") { tag.len() - 2 } else { tag.len() - 1 };
+    format!("{} {name}=\"{value}\"{}", &tag[..close], &tag[close..])
+}
+
+/// XML 조각 안 이름이 name인 모든 시작(또는 빈) 태그의 속성을 바꾼다
+fn set_attr_all(xml: &str, element: &str, name: &str, value: &str) -> String {
+    let open = format!("<{element}");
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find(&open) {
+        let after = &rest[at + open.len()..];
+        // <hh:bold 와 <hh:boldX 를 구분
+        if !after.starts_with([' ', '/', '>']) {
+            out.push_str(&rest[..at + open.len()]);
+            rest = after;
+            continue;
+        }
+        let end = at + rest[at..].find('>').map_or(rest.len() - at, |e| e + 1);
+        out.push_str(&rest[..at]);
+        out.push_str(&set_attr(&rest[at..end], name, value));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 빈 요소(<hh:bold/>)를 모두 빼고, on이면 닫는 태그 앞에 하나 넣는다
+fn toggle_empty(xml: &str, element: &str, on: bool, close: &str) -> String {
+    let mut out = xml.replace(&format!("<{element}/>"), "");
+    if on {
+        if let Some(at) = out.rfind(close) {
+            out.insert_str(at, &format!("<{element}/>"));
+        }
+    }
+    out
+}
+
+// ───────── header.xml ─────────
+
+fn write_header(ctx: &Ctx) -> Result<String, String> {
+    let mut header = ctx.parts[0].clone();
+    let doc = ctx.doc;
+
+    let mut chars = String::new();
+    let mut char_count = 0;
+    for (&id, style) in &doc.char_styles {
+        if style.src.is_some() {
+            continue;
+        }
+        let Some(base) = style.base.and_then(|b| doc.char_styles.get(&b)).and_then(|b| b.src) else { continue };
+        chars.push_str(&char_pr_xml(ctx.slice(base)?, id, style));
+        char_count += 1;
+    }
+    let mut paras = String::new();
+    let mut para_count = 0;
+    for (&id, style) in &doc.para_styles {
+        if style.src.is_some() {
+            continue;
+        }
+        let Some(base) = style.base.and_then(|b| doc.para_styles.get(&b)).and_then(|b| b.src) else { continue };
+        paras.push_str(&para_pr_xml(ctx.slice(base)?, id, style));
+        para_count += 1;
+    }
+
+    if char_count > 0 {
+        header = append_items(&header, "hh:charProperties", &chars, char_count)?;
+    }
+    if para_count > 0 {
+        header = append_items(&header, "hh:paraProperties", &paras, para_count)?;
+    }
+    Ok(header)
+}
+
+/// 목록 요소 끝에 항목들을 더하고 itemCnt를 늘린다
+fn append_items(xml: &str, list: &str, items: &str, count: usize) -> Result<String, String> {
+    let open = format!("<{list}");
+    let close = format!("</{list}>");
+    let start = xml.find(&open).ok_or_else(|| format!("header.xml에 {list}가 없습니다."))?;
+    let tag_end = start + xml[start..].find('>').ok_or("header.xml이 잘렸습니다.")? + 1;
+    let tag = &xml[start..tag_end];
+    let old: usize = attr_in_tag(tag, "itemCnt").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let new_tag = set_attr(tag, "itemCnt", &(old + count).to_string());
+    let end = xml.find(&close).ok_or_else(|| format!("header.xml의 {list}가 닫히지 않았습니다."))?;
+    Ok(format!("{}{}{}{}{}", &xml[..start], new_tag, &xml[tag_end..end], items, &xml[end..]))
+}
+
+fn char_pr_xml(base: &str, id: u32, s: &CharStyle) -> String {
+    let tag_end = base.find('>').map_or(base.len(), |e| e + 1);
+    let mut tag = base[..tag_end].to_string();
+    tag = set_attr(&tag, "id", &id.to_string());
+    tag = set_attr(&tag, "height", &((s.size * 100.0).round() as i32).to_string());
+    tag = set_attr(&tag, "textColor", &s.color);
+    tag = set_attr(&tag, "shadeColor", s.shade.as_deref().unwrap_or("none"));
+    let mut xml = format!("{tag}{}", &base[tag_end..]);
+    const CLOSE: &str = "</hh:charPr>";
+    xml = toggle_empty(&xml, "hh:bold", s.bold, CLOSE);
+    xml = toggle_empty(&xml, "hh:italic", s.italic, CLOSE);
+    xml = toggle_empty(&xml, "hh:supscript", s.superscript, CLOSE);
+    xml = toggle_empty(&xml, "hh:subscript", s.subscript, CLOSE);
+    let underline = if s.underline { "BOTTOM" } else { "NONE" };
+    if xml.contains("<hh:underline") {
+        xml = set_attr_all(&xml, "hh:underline", "type", underline);
+    } else if s.underline {
+        xml = xml.replace(CLOSE, &format!(r##"<hh:underline type="BOTTOM" shape="SOLID" color="#000000"/>{CLOSE}"##));
+    }
+    let strike = if s.strike { "SOLID" } else { "NONE" };
+    if xml.contains("<hh:strikeout") {
+        xml = set_attr_all(&xml, "hh:strikeout", "shape", strike);
+    } else if s.strike {
+        xml = xml.replace(CLOSE, &format!(r##"<hh:strikeout shape="SOLID" color="#000000"/>{CLOSE}"##));
+    }
+    set_attr_all(&xml, "hh:spacing", "hangul", &s.letter_spacing.to_string())
+}
+
+fn para_pr_xml(base: &str, id: u32, s: &ParaStyle) -> String {
+    let tag_end = base.find('>').map_or(base.len(), |e| e + 1);
+    let tag = set_attr(&base[..tag_end], "id", &id.to_string());
+    let mut xml = format!("{tag}{}", &base[tag_end..]);
+    let align = match s.align {
+        Align::Left => "LEFT",
+        Align::Right => "RIGHT",
+        Align::Center => "CENTER",
+        Align::Justify => "JUSTIFY",
+        Align::Distribute => "DISTRIBUTE",
+    };
+    xml = set_attr_all(&xml, "hh:align", "horizontal", align);
+    xml = set_attr_all(&xml, "hh:breakSetting", "pageBreakBefore", if s.page_break_before { "1" } else { "0" });
+
+    // 여백 · 줄 간격: hp:case(신 단위)는 그대로, hp:default(구 단위)는 두 배 값이다
+    let (kind, value) = match s.line_spacing {
+        LineSpacing::Percent(v) => ("PERCENT", v),
+        LineSpacing::Fixed(v) => ("FIXED", v),
+        LineSpacing::BetweenLines(v) => ("BETWEEN_LINES", v),
+        LineSpacing::AtLeast(v) => ("AT_LEAST", v),
+    };
+    let fill = |part: &str, scale: i32| {
+        let mut p = part.to_string();
+        for (el, v) in [("hc:intent", s.indent), ("hc:left", s.left), ("hc:right", s.right), ("hc:prev", s.before), ("hc:next", s.after)] {
+            p = set_attr_all(&p, el, "value", &(v * scale).to_string());
+        }
+        p = set_attr_all(&p, "hh:lineSpacing", "type", kind);
+        let line = if kind == "PERCENT" { value } else { value * scale };
+        set_attr_all(&p, "hh:lineSpacing", "value", &line.to_string())
+    };
+    match (xml.find("<hp:default>"), xml.find("</hp:default>")) {
+        (Some(a), Some(b)) => {
+            let (head, rest) = xml.split_at(a);
+            let (default, tail) = rest.split_at(b - a);
+            format!("{}{}{}", fill(head, 1), fill(default, 2), tail)
+        }
+        _ => fill(&xml, 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::hwpx;
+    use std::path::Path;
+
+    fn sample_bytes() -> Vec<u8> {
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/sample.hwpx")).unwrap()
+    }
+
+    fn texts(doc: &FlowDocument) -> Vec<String> {
+        doc.sections[0]
+            .paragraphs
+            .iter()
+            .map(|p| {
+                p.inlines
+                    .iter()
+                    .filter_map(|i| if let Inline::Text { text, .. } = i { Some(text.as_str()) } else { None })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unchanged_document_keeps_sections_verbatim() {
+        let bytes = sample_bytes();
+        let doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let saved = write(&bytes, &doc).unwrap();
+
+        let mut a = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+        let mut b = ZipArchive::new(Cursor::new(saved.as_slice())).unwrap();
+        assert_eq!(a.len(), b.len());
+        for name in ["Contents/header.xml", "mimetype"] {
+            assert_eq!(read_text(&mut a, name).unwrap(), read_text(&mut b, name).unwrap(), "{name}");
+        }
+        // 문단 사이 공백만 다를 수 있다
+        let strip = |s: String| s.split_whitespace().collect::<String>();
+        assert_eq!(
+            strip(read_text(&mut a, "Contents/section0.xml").unwrap()),
+            strip(read_text(&mut b, "Contents/section0.xml").unwrap())
+        );
+        assert_eq!(b.by_index(0).unwrap().name(), "mimetype", "mimetype이 맨 앞");
+    }
+
+    #[test]
+    fn edited_paragraphs_and_new_styles_round_trip() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+
+        // 첫 문단(제목) 글자를 바꾸고, 새 문단을 넣고, 굵은 빨간 글자 모양을 새로 만든다
+        let base_style = match &doc.sections[0].paragraphs[0].inlines.iter().find(|i| matches!(i, Inline::Text { .. })) {
+            Some(Inline::Text { style, .. }) => *style,
+            _ => panic!("제목 글자"),
+        };
+        let new_id = doc.char_styles.keys().max().unwrap() + 1;
+        let base = &doc.char_styles[&0];
+        let red = CharStyle {
+            size: 15.0,
+            color: "#FF0000".into(),
+            shade: None,
+            bold: true,
+            italic: false,
+            underline: true,
+            strike: false,
+            superscript: false,
+            subscript: false,
+            letter_spacing: 0,
+            fonts: base.fonts.clone(),
+            serif: base.serif,
+            src: None,
+            base: Some(0),
+        };
+        doc.char_styles.insert(new_id, red);
+
+        let first = &mut doc.sections[0].paragraphs[0];
+        for i in first.inlines.iter_mut() {
+            if let Inline::Text { text, .. } = i {
+                *text = "고친 제목 & <꺾쇠>".into();
+            }
+        }
+        first.dirty = true;
+        let mut added = Paragraph::new(0, new_id, false, vec![Inline::Text { style: new_id, text: "새 문단".into(), link: None }]);
+        added.dirty = true;
+        doc.sections[0].paragraphs.insert(1, added);
+        let count = doc.sections[0].paragraphs.len();
+
+        let saved = write(&bytes, &doc).unwrap();
+        let back = hwpx::read_from(Cursor::new(saved)).unwrap();
+        let t = texts(&back);
+        assert_eq!(back.sections[0].paragraphs.len(), count);
+        assert_eq!(t[0], "고친 제목 & <꺾쇠>");
+        assert_eq!(t[1], "새 문단");
+        assert_eq!(t[2..], texts(&hwpx::read_from(Cursor::new(bytes)).unwrap())[1..]);
+        let style = &back.char_styles[&new_id];
+        assert!(style.bold && style.underline && !style.italic);
+        assert_eq!((style.size, style.color.as_str()), (15.0, "#FF0000"));
+        // 구역 정의(첫 문단 안 secPr) · 머리말이 살아 있다
+        assert_eq!(back.sections[0].headers.len(), 1);
+        assert_eq!(back.sections[0].page.width, 59528);
+        let _ = base_style;
+    }
+
+    #[test]
+    fn edits_inside_table_cells() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let table = doc.sections[0]
+            .paragraphs
+            .iter_mut()
+            .flat_map(|p| p.inlines.iter_mut())
+            .find_map(|i| if let Inline::Table(t) = i { Some(t) } else { None })
+            .unwrap();
+        let cell = &mut table.rows[1][0];
+        cell.paragraphs[0].inlines = vec![Inline::Text { style: 0, text: "칸 고침".into(), link: None }];
+        cell.paragraphs[0].dirty = true;
+        let extra = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "칸 둘째 줄".into(), link: None }]);
+        cell.paragraphs.push(extra);
+
+        let saved = write(&bytes, &doc).unwrap();
+        let back = hwpx::read_from(Cursor::new(saved)).unwrap();
+        let table = back.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.inlines)
+            .find_map(|i| if let Inline::Table(t) = i { Some(t) } else { None })
+            .unwrap();
+        let cell = &table.rows[1][0];
+        assert_eq!(cell.paragraphs.len(), 2);
+        assert!(matches!(&cell.paragraphs[1].inlines[0], Inline::Text { text, .. } if text == "칸 둘째 줄"));
+        assert_eq!(table.rows.len(), 5);
+    }
+
+    /// 실제 문서를 고치지 않고 저장해 다시 읽으면 글이 같아야 한다 (저장소에 없는 문서 폴더로 돌린다)
+    ///   OMNIDOC_HWPX_DIR=... cargo test real_files_round_trip -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_files_round_trip() {
+        let dir = std::env::var("OMNIDOC_HWPX_DIR").expect("OMNIDOC_HWPX_DIR");
+        let mut failed = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("hwpx") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let bytes = std::fs::read(&path).unwrap();
+            let Ok(mut doc) = hwpx::read_from(Cursor::new(bytes.clone())) else { continue };
+            // 모든 본문 문단을 고친 것으로 표시해 새로 쓰는 길도 함께 시험한다
+            for s in &mut doc.sections {
+                for p in &mut s.paragraphs {
+                    p.dirty = true;
+                }
+            }
+            let result = write(&bytes, &doc).and_then(|saved| hwpx::read_from(Cursor::new(saved)));
+            match result {
+                Ok(back) if texts(&back) == texts(&doc) && back.sections.len() == doc.sections.len() => println!("{name}: ok"),
+                Ok(_) => {
+                    failed += 1;
+                    println!("{name}: 글이 달라짐");
+                }
+                Err(e) => {
+                    failed += 1;
+                    println!("{name}: 실패 - {e}");
+                }
+            }
+        }
+        assert_eq!(failed, 0);
+    }
+
+    #[test]
+    fn patches_paragraph_style_both_units() {
+        let base = r#"<hh:paraPr id="0"><hh:align horizontal="JUSTIFY" vertical="BASELINE"/><hp:switch><hp:case><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hp:case><hp:default><hh:margin><hc:intent value="0" unit="HWPUNIT"/><hc:left value="0" unit="HWPUNIT"/><hc:right value="0" unit="HWPUNIT"/><hc:prev value="0" unit="HWPUNIT"/><hc:next value="0" unit="HWPUNIT"/></hh:margin><hh:lineSpacing type="PERCENT" value="160" unit="HWPUNIT"/></hp:default></hp:switch></hh:paraPr>"#;
+        let style = ParaStyle {
+            align: Align::Center,
+            indent: 0,
+            left: 1000,
+            right: 0,
+            before: 0,
+            after: 0,
+            line_spacing: LineSpacing::Percent(200),
+            page_break_before: false,
+            bullet: None,
+            border_fill: None,
+            border_offset: [0; 4],
+            tabs: vec![],
+            auto_tab_right: false,
+            src: None,
+            base: Some(0),
+        };
+        let xml = para_pr_xml(base, 9, &style);
+        assert!(xml.starts_with(r#"<hh:paraPr id="9">"#));
+        assert!(xml.contains(r#"horizontal="CENTER""#));
+        assert!(xml.contains(r#"<hc:left value="1000""#) && xml.contains(r#"<hc:left value="2000""#));
+        assert_eq!(xml.matches(r#"value="200""#).count(), 2);
+    }
+}

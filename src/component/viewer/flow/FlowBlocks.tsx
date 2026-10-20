@@ -84,6 +84,8 @@ function FlowInline({ inline }: { inline: Inline }) {
       return <FlowNoteRef inline={inline} />;
     case "equation":
       return <FlowEquation eq={inline} />;
+    case "hidden":
+      return null;
   }
 }
 
