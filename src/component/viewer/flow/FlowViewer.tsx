@@ -1,5 +1,5 @@
 import { CSSProperties, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ZoomIn } from "lucide-react";
+import { Search, ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
@@ -15,6 +15,7 @@ import { BlockMeasure, isContinuation, maxChunkHeight, NoteMeasure, PagePlan, Pa
 import { charCss, px } from "./style";
 import EditorLayer from "./edit/EditorLayer";
 import EditRibbon from "./edit/EditRibbon";
+import FindBar from "./edit/FindBar";
 import { useEditor } from "./edit/useEditor";
 
 type Zoom = "75" | "100" | "125" | "150";
@@ -41,8 +42,9 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
   const [notice, setNotice] = useState<string | null>(null);
   const pagesRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  // 배포용 문서는 한글처럼 보기만 한다
+  // 배포용 문서는 한글처럼 보기만 한다 (커서 · 찾기는 된다)
   const editable = !initial.copyProtected;
+  const [find, setFind] = useState<{ replace: boolean } | null>(null);
 
   // 미주를 문서 끝 문단으로 이어 붙이고 각주는 구역마다 모은 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
   const prepared = useMemo(() => withNotes(withImageUrls(editor.view.doc), splitTable), [editor.view.doc]);
@@ -72,10 +74,37 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
   const { setSelection } = editor;
   const ready = plans != null;
   useEffect(() => {
-    if (!ready || !editable) return;
+    if (!ready) return;
     setSelection({ anchor: { path: "0:0", offset: 0 }, focus: { path: "0:0", offset: 0 } });
     inputRef.current?.focus({ preventScroll: true });
-  }, [ready, editable, setSelection]);
+  }, [ready, setSelection]);
+
+  // Ctrl+F 찾기 · Ctrl+H 찾아 바꾸기
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "f" || k === "h") {
+        e.preventDefault();
+        setFind({ replace: k === "h" && editable });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editable]);
+
+  // 문단이 놓인 쪽을 화면으로 가져온다 (멀리 있어 아직 그리지 않은 쪽도 그리게)
+  const pagesInfo = useRef(pages);
+  pagesInfo.current = pages;
+  const reveal = useCallback((path: string) => {
+    const [s, p] = path.split("/")[0].split(":").map(Number);
+    const index = pagesInfo.current.findIndex((pg) => pg.section === s && pg.columns.flat().some((slice) => slice.paragraph === p));
+    const slot = pagesRef.current?.children[index] as HTMLElement | undefined;
+    if (!slot) return;
+    const box = slot.getBoundingClientRect();
+    const view = slot.closest(".viewer__body")?.getBoundingClientRect();
+    if (!view || box.bottom < view.top || box.top > view.bottom) slot.scrollIntoView({ block: "center" });
+  }, []);
 
   useEffect(() => {
     if (!notice || notice.endsWith("…")) return;
@@ -110,6 +139,9 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
             bar={
               <>
                 {editable && <EditRibbon editor={editor} onSave={save} refocus={() => inputRef.current?.focus({ preventScroll: true })} />}
+                <button className="ribbon__tool" title="찾기 (Ctrl+F)" aria-label="찾기" onClick={() => setFind({ replace: false })}>
+                  <Search size={16} />
+                </button>
                 {notice && <span className="viewer__bar-note">{notice}</span>}
                 {flow.copyProtected && <span className="viewer__bar-note">배포용 문서 · 보기 전용 · 복사 제한</span>}
                 <span className="viewer__bar-spacer" />
@@ -122,6 +154,20 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
               </>
             }
           >
+            {find && (
+              <div className="findbar-anchor">
+                <FindBar
+                  editor={editor}
+                  replace={find.replace}
+                  readOnly={!editable}
+                  reveal={reveal}
+                  onClose={() => {
+                    setFind(null);
+                    inputRef.current?.focus({ preventScroll: true });
+                  }}
+                />
+              </div>
+            )}
             {/* CSS zoom은 배율에 따라 줄바꿈이 달라져 잰 쪽 배치가 어긋난다. 그래서 다 그린 뒤
                 transform으로 키우고 줄이며, 바깥 상자 크기를 배율에 맞춰 스크롤 범위를 맞춘다. */}
             <div className="flow-zoom" style={zoomBox(flow, plans, scale)}>
@@ -139,9 +185,15 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
                     </LazyPage>
                   );
                 })}
-                {editable && (
-                  <EditorLayer editor={editor} pagesRef={pagesRef} scale={scale} inputRef={inputRef} onSave={save} copyProtected={flow.copyProtected} />
-                )}
+                <EditorLayer
+                  editor={editor}
+                  pagesRef={pagesRef}
+                  scale={scale}
+                  inputRef={inputRef}
+                  onSave={save}
+                  copyProtected={flow.copyProtected}
+                  readOnly={!editable}
+                />
               </div>
             </div>
           </ViewerShell>

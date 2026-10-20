@@ -22,7 +22,10 @@ export interface Editor {
   modified: boolean;
   canUndo: boolean;
   canRedo: boolean;
-  setSelection: (sel: Selection | null) => void;
+  /** reveal이면 커서가 보이게 스크롤한다 (찾기 등) */
+  setSelection: (sel: Selection | null, reveal?: boolean) => void;
+  /** reveal로 선택할 때마다 1씩 는다 (편집 층이 보고 스크롤) */
+  revealCount: number;
   /** 편집 명령을 적용한다. kind가 "type"이면 이어 친 글자끼리 되돌리기를 묶는다. */
   apply: (fn: (doc: FlowDocument, sel: Selection) => EditResult, kind?: "type" | "other") => void;
   undo: () => void;
@@ -40,13 +43,14 @@ export function useEditor(initial: FlowDocument): Editor {
     future: [] as Snapshot[],
     version: 0,
     savedVersion: 0,
+    reveal: 0,
   }));
   const [composing, setComposing] = useState<string | null>(null);
   const last = useRef({ kind: "", time: 0 });
 
-  const setSelection = useCallback((sel: Selection | null) => {
+  const setSelection = useCallback((sel: Selection | null, reveal = false) => {
     last.current.kind = "";
-    setState((s) => ({ ...s, sel }));
+    setState((s) => ({ ...s, sel, reveal: reveal ? s.reveal + 1 : s.reveal }));
   }, []);
 
   const apply = useCallback((fn: (doc: FlowDocument, sel: Selection) => EditResult, kind: "type" | "other" = "other") => {
@@ -95,6 +99,7 @@ export function useEditor(initial: FlowDocument): Editor {
     canUndo: state.past.length > 0,
     canRedo: state.future.length > 0,
     setSelection,
+    revealCount: state.reveal,
     apply,
     undo,
     redo,

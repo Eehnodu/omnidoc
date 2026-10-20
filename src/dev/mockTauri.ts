@@ -117,7 +117,8 @@ export function installMockTauri() {
           return info(String(args?.path));
         case "read_hwpx_document":
           // test_file/sample.hwpx 를 Rust 파서로 읽은 결과 (cargo test export_preview_fixture -- --ignored)
-          return import("./sample-hwpx.json").then((m) => m.default);
+          // 실제 앱처럼 원본 보관 번호를 붙여 저장 흐름도 확인할 수 있게 한다
+          return import("./sample-hwpx.json").then((m) => ({ ...m.default, source: 1 }));
         case "save_hwpx_document":
           // 브라우저 미리보기에서는 파일을 쓰지 않고, 확인용으로 마지막 저장 요청만 남긴다
           (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;

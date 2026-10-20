@@ -38,6 +38,8 @@ interface Props {
   onSave: () => void;
   /** 배포용 문서: 복사 · 잘라내기를 막는다 */
   copyProtected: boolean;
+  /** 보기 전용: 커서 · 선택 · 찾기만 되고 고치지 않는다 */
+  readOnly: boolean;
 }
 
 interface Box {
@@ -49,7 +51,7 @@ interface Box {
 
 const caret = (pos: Pos): Selection => ({ anchor: pos, focus: pos });
 
-export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave, copyProtected }: Props) {
+export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave, copyProtected, readOnly }: Props) {
   const { view } = editor;
   const [caretBox, setCaretBox] = useState<Box | null>(null);
   const [selBoxes, setSelBoxes] = useState<Box[]>([]);
@@ -118,6 +120,10 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
   // 커서가 화면 밖으로 나가면 보이게 스크롤
   const caretEl = useRef<HTMLDivElement>(null);
   const scrollToCaret = useRef(false);
+  // 찾기 등 밖에서 고른 곳도 보이게
+  useLayoutEffect(() => {
+    if (editor.revealCount > 0) scrollToCaret.current = true;
+  }, [editor.revealCount]);
   useEffect(() => {
     if (scrollToCaret.current && caretEl.current) {
       caretEl.current.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -134,7 +140,10 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
     [],
   );
 
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   const run = useCallback((fn: Parameters<Editor["apply"]>[0], kind?: "type" | "other") => {
+    if (readOnlyRef.current) return;
     scrollToCaret.current = true;
     goalX.current = null;
     setBlinkKey((k) => k + 1);
