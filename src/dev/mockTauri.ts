@@ -113,6 +113,8 @@ export function installMockTauri() {
     (cmd, payload) => {
       const args = payload as Record<string, unknown> | undefined;
       switch (cmd) {
+        case "startup_path":
+          return null;
         case "inspect_document":
           return info(String(args?.path));
         case "read_hwpx_document":

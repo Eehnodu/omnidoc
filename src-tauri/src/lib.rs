@@ -12,6 +12,17 @@ fn inspect_document(path: PathBuf) -> Result<document::DocumentInfo, String> {
     document::inspect(&path)
 }
 
+/// 탐색기에서 문서를 열어(연결 프로그램 · 더블클릭) 앱이 켜졌으면 그 문서 경로.
+/// 실행 인자 중 처음으로 있는 파일을 쓴다.
+#[tauri::command]
+fn startup_path() -> Option<String> {
+    std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 fn read_text_document(path: PathBuf) -> Result<text::TextContent, String> {
     text::read(&path)
@@ -138,6 +149,7 @@ pub fn run() {
         .register_uri_scheme_protocol("omnidoc", |_ctx, request| serve_image(request))
         .invoke_handler(tauri::generate_handler![
             inspect_document,
+            startup_path,
             read_text_document,
             read_hwpx_document,
             read_hwp_document,

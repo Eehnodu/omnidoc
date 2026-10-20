@@ -7,6 +7,11 @@ export function inspectDocument(path: string): Promise<DocumentInfo> {
   return invoke<DocumentInfo>("inspect_document", { path });
 }
 
+/** 탐색기에서 문서를 열어 앱이 켜졌으면 그 문서 경로 */
+export function startupPath(): Promise<string | null> {
+  return invoke<string | null>("startup_path");
+}
+
 export function readTextDocument(path: string): Promise<TextContent> {
   return invoke<TextContent>("read_text_document", { path });
 }

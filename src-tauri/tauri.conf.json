@@ -27,13 +27,101 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "fileAssociations": [
+      {
+        "ext": [
+          "hwp"
+        ],
+        "name": "hwp",
+        "description": "한글 문서",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "hwpx"
+        ],
+        "name": "hwpx",
+        "description": "한글 문서 (HWPX)",
+        "role": "Editor"
+      },
+      {
+        "ext": [
+          "docx",
+          "doc"
+        ],
+        "name": "docx",
+        "description": "Word 문서",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "xlsx",
+          "xls"
+        ],
+        "name": "xlsx",
+        "description": "Excel 통합 문서",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "pptx",
+          "ppt"
+        ],
+        "name": "pptx",
+        "description": "PowerPoint 프레젠테이션",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "pdf"
+        ],
+        "name": "pdf",
+        "description": "PDF 문서",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "csv"
+        ],
+        "name": "csv",
+        "description": "CSV 표",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "txt"
+        ],
+        "name": "txt",
+        "description": "텍스트 문서",
+        "role": "Viewer"
+      },
+      {
+        "ext": [
+          "md",
+          "markdown"
+        ],
+        "name": "md",
+        "description": "Markdown 문서",
+        "role": "Viewer"
+      }
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "Korean"
+        ]
+      }
+    }
   }
 }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { FileDown, X } from "lucide-react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { inspectDocument, pickDocumentPath } from "./api/document";
+import { inspectDocument, pickDocumentPath, startupPath } from "./api/document";
 import { useRecentDocuments } from "./hooks/useRecentDocuments";
 import { DocumentInfo } from "./types/document";
 import Toolbar from "./component/layout/Toolbar";
@@ -41,6 +41,17 @@ function App() {
     const path = await pickDocumentPath();
     if (path) await openPath(path);
   }, [openPath]);
+
+  // 탐색기에서 문서를 열어(연결 프로그램 · 더블클릭) 켜졌으면 그 문서를 바로 연다
+  useEffect(() => {
+    startupPath()
+      .then((path) => {
+        if (path) openPath(path);
+      })
+      .catch(() => undefined);
+    // 처음 한 번만
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
