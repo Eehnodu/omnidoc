@@ -11,6 +11,8 @@ pub mod hwp_write;
 pub mod hwpx;
 pub mod hwpx_write;
 pub mod legacy;
+#[cfg(test)]
+mod edit_fuzz;
 
 /// 병합 셀만 있는 열은 너비를 알 수 없어서, 병합 셀 너비에서 아는 열을 빼거나 남은 너비를 나눠 채운다.
 pub(crate) fn resolve_col_widths(mut cols: Vec<Option<i32>>, spans: &[(usize, usize, i32)], table_width: i32) -> Vec<i32> {

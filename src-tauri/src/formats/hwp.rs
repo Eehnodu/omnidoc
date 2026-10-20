@@ -896,6 +896,8 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                 }
                 if extended {
                     if let Some(&c) = ctrls.get(next_ctrl) {
+                        // 컨트롤 앞까지의 글자를 먼저 내보내야 컨트롤이 만든 개체 하나만 세어 원본 위치를 단다
+                        flush(&mut run, run_style, &mut inlines, &link);
                         let before = inlines.len();
                         let d = recs[c].data;
                         match u32_at(d, 0) {

@@ -1,0 +1,246 @@
+//! 무작위 편집 시험: 문서를 여러 번 무작위로 고쳐(글 넣기 · 문단 나누기/합치기/지우기 · 모양 바꾸기 ·
+//! 표 칸 고치기) 저장한 뒤 다시 읽어, 고친 대로 글이 남았는지 본다. HWP · HWPX 저장기를 함께 시험한다.
+
+use super::{hwp, hwp_write, hwpx, hwpx_write};
+use crate::model::*;
+use std::io::Cursor;
+use std::path::Path;
+
+/// 정해진 씨앗으로 같은 순서를 내는 간단한 난수 (xorshift)
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 { 0 } else { (self.next() % n as u64) as usize }
+    }
+}
+
+const WORDS: [&str; 8] = ["가", "나다", "한글", "abc", " ", "123", "편집 ", "ᄒᆞᆫ"];
+
+fn para_text(p: &Paragraph) -> String {
+    p.inlines
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn texts(ps: &[Paragraph]) -> Vec<String> {
+    ps.iter().map(para_text).collect()
+}
+
+fn table_texts(doc: &FlowDocument) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in &doc.sections[0].paragraphs {
+        for i in &p.inlines {
+            if let Inline::Table(t) = i {
+                for c in t.rows.iter().flatten() {
+                    out.push(texts(&c.paragraphs).join("/"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 문단 하나에 글을 넣는다 (글자 조각 사이 또는 안)
+fn insert_text(p: &mut Paragraph, rng: &mut Rng, styles: &[u32]) {
+    let word = WORDS[rng.below(WORDS.len())];
+    let texts: Vec<usize> = p.inlines.iter().enumerate().filter(|(_, i)| matches!(i, Inline::Text { .. })).map(|(k, _)| k).collect();
+    if texts.is_empty() || rng.below(4) == 0 {
+        // 새 글자 조각 (그리지 않는 조각들 뒤에)
+        let at = p.inlines.iter().take_while(|i| matches!(i, Inline::Hidden { .. })).count();
+        let style = styles[rng.below(styles.len())];
+        p.inlines.insert(at, Inline::Text { style, text: word.into(), link: None });
+    } else {
+        let k = texts[rng.below(texts.len())];
+        if let Inline::Text { text, .. } = &mut p.inlines[k] {
+            let chars: Vec<char> = text.chars().collect();
+            let at = rng.below(chars.len() + 1);
+            let mut s: String = chars[..at].iter().collect();
+            s.push_str(word);
+            s.extend(&chars[at..]);
+            *text = s;
+        }
+    }
+    p.dirty = true;
+}
+
+/// 글자 조각 경계에서 나눈다 (앞 문단이 원본 위치를 이어받는다)
+fn split(ps: &mut Vec<Paragraph>, i: usize, rng: &mut Rng) {
+    let p = &mut ps[i];
+    let n = p.inlines.len();
+    let first_visible = p.inlines.iter().take_while(|x| matches!(x, Inline::Hidden { .. })).count();
+    let at = first_visible + rng.below(n - first_visible + 1);
+    let tail: Vec<Inline> = p.inlines.split_off(at);
+    p.dirty = true;
+    let mut q = Paragraph::new(p.style, p.char_style, false, tail);
+    q.dirty = true;
+    ps.insert(i + 1, q);
+}
+
+fn merge(ps: &mut Vec<Paragraph>, i: usize) {
+    let next = ps.remove(i + 1);
+    let p = &mut ps[i];
+    p.inlines.extend(next.inlines);
+    p.dirty = true;
+}
+
+/// 무작위 편집 count번. 본문 첫 문단(구역 정의가 든 문단)은 지우지 않는다.
+fn mutate(doc: &mut FlowDocument, seed: u64, count: usize) {
+    let mut rng = Rng(seed);
+    let char_ids: Vec<u32> = doc.char_styles.keys().copied().collect();
+    let para_ids: Vec<u32> = doc.para_styles.keys().copied().collect();
+    for _ in 0..count {
+        let ps = &mut doc.sections[0].paragraphs;
+        let n = ps.len();
+        let i = rng.below(n);
+        // 표가 든 문단은 문단 자체를 나누거나 합치지 않고 칸 안을 고친다
+        let has_object = ps[i].inlines.iter().any(|x| matches!(x, Inline::Table(_) | Inline::Shape(_) | Inline::Note { .. } | Inline::Equation(_)));
+        match rng.below(7) {
+            0 | 1 => insert_text(&mut ps[i], &mut rng, &char_ids),
+            2 if !has_object => split(ps, i, &mut rng),
+            3 if i + 1 < n && !has_object && !ps[i + 1].inlines.iter().any(|x| !matches!(x, Inline::Text { .. } | Inline::Tab { .. })) => merge(ps, i),
+            4 if i > 0 && n > 2 && !has_object && !ps[i].inlines.iter().any(|x| matches!(x, Inline::Hidden { .. })) => {
+                ps.remove(i);
+            }
+            5 => {
+                ps[i].style = para_ids[rng.below(para_ids.len())];
+                ps[i].dirty = true;
+            }
+            _ => {
+                // 표 칸 안 글 고치기 · 칸에 문단 더하기
+                if let Some(Inline::Table(t)) = ps[i].inlines.iter_mut().find(|x| matches!(x, Inline::Table(_))) {
+                    let cells: Vec<&mut Cell> = t.rows.iter_mut().flatten().collect();
+                    if cells.is_empty() {
+                        continue;
+                    }
+                    let k = rng.below(cells.len());
+                    let cell = cells.into_iter().nth(k).unwrap();
+                    if rng.below(2) == 0 && !cell.paragraphs.is_empty() {
+                        let j = rng.below(cell.paragraphs.len());
+                        insert_text(&mut cell.paragraphs[j], &mut rng, &char_ids);
+                    } else {
+                        let mut q = Paragraph::new(0, 0, false, vec![Inline::Text { style: char_ids[0], text: "칸".into(), link: None }]);
+                        q.dirty = true;
+                        cell.paragraphs.push(q);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 읽은 문서의 개체(표 · 도형 · 각주 · 수식 · 자동 번호)는 모두 원본 위치가 있어야 한다
+/// (없으면 저장할 때 새 개체로 잘못 본다)
+fn assert_objects_have_src(name: &str, doc: &FlowDocument) {
+    fn paras(name: &str, ps: &[Paragraph]) {
+        for p in ps {
+            for i in &p.inlines {
+                let src = match i {
+                    Inline::Table(t) => {
+                        t.rows.iter().flatten().for_each(|c| paras(name, &c.paragraphs));
+                        t.src
+                    }
+                    Inline::Shape(s) => s.src,
+                    Inline::Equation(e) => e.src,
+                    Inline::Note { src, paragraphs, .. } => {
+                        paras(name, paragraphs);
+                        *src
+                    }
+                    Inline::AutoNumber { src, .. } => *src,
+                    _ => continue,
+                };
+                assert!(src.is_some(), "{name}: 원본 위치가 없는 개체 {i:?}");
+            }
+        }
+    }
+    for s in &doc.sections {
+        paras(name, &s.paragraphs);
+    }
+}
+
+fn no_images(_: &str) -> Option<(String, Vec<u8>)> {
+    None
+}
+
+fn check_hwpx(name: &str, bytes: &[u8], seeds: u64, count: usize) {
+    for seed in 1..=seeds {
+        let mut doc = hwpx::read_from(Cursor::new(bytes.to_vec())).unwrap();
+        assert_objects_have_src(name, &doc);
+        mutate(&mut doc, seed * 7919, count);
+        let saved = hwpx_write::write(bytes, &doc, &no_images).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 저장 실패 {e}"));
+        let back = hwpx::read_from(Cursor::new(saved)).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 다시 읽기 실패 {e}"));
+        assert_eq!(texts(&back.sections[0].paragraphs), texts(&doc.sections[0].paragraphs), "{name} 씨앗 {seed}");
+        assert_eq!(table_texts(&back), table_texts(&doc), "{name} 씨앗 {seed} 표 칸");
+        for (a, b) in back.sections[0].paragraphs.iter().zip(&doc.sections[0].paragraphs) {
+            assert_eq!(a.style, b.style, "{name} 씨앗 {seed} 문단 모양");
+        }
+    }
+}
+
+fn check_hwp(name: &str, bytes: &[u8], seeds: u64, count: usize) {
+    for seed in 1..=seeds {
+        let mut doc = hwp::read_from(Cursor::new(bytes.to_vec())).unwrap();
+        if doc.copy_protected {
+            return;
+        }
+        assert_objects_have_src(name, &doc);
+        mutate(&mut doc, seed * 104729, count);
+        let saved = hwp_write::write(bytes, &doc, &no_images).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 저장 실패 {e}"));
+        let back = hwp::read_from(Cursor::new(saved)).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 다시 읽기 실패 {e}"));
+        assert_eq!(texts(&back.sections[0].paragraphs), texts(&doc.sections[0].paragraphs), "{name} 씨앗 {seed}");
+        assert_eq!(table_texts(&back), table_texts(&doc), "{name} 씨앗 {seed} 표 칸");
+        for (a, b) in back.sections[0].paragraphs.iter().zip(&doc.sections[0].paragraphs) {
+            assert_eq!(a.style, b.style, "{name} 씨앗 {seed} 문단 모양");
+        }
+    }
+}
+
+fn repo(path: &str) -> Vec<u8> {
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)).unwrap()
+}
+
+#[test]
+fn random_edits_hwpx_sample() {
+    check_hwpx("sample.hwpx", &repo("test_file/sample.hwpx"), 40, 25);
+}
+
+#[test]
+fn random_edits_hwp_samples() {
+    for name in ["hello_world.hwp", "outline.hwp", "draw_text.hwp", "group_with_draw_text.hwp", "image_fill.hwp"] {
+        check_hwp(name, &repo(&format!("test_file/hwp-rs/{name}")), 20, 20);
+    }
+}
+
+/// 저장소 밖 실제 문서로 (OMNIDOC_FUZZ_DIR 안의 .hwp · .hwpx)
+///   OMNIDOC_FUZZ_DIR=... cargo test random_edits_real -- --ignored --nocapture
+#[test]
+#[ignore]
+fn random_edits_real() {
+    let dir = std::env::var("OMNIDOC_FUZZ_DIR").expect("OMNIDOC_FUZZ_DIR");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let bytes = std::fs::read(&path).unwrap();
+        match path.extension().and_then(|e| e.to_str()) {
+            Some("hwpx") => check_hwpx(&name, &bytes, 6, 30),
+            Some("hwp") => check_hwp(&name, &bytes, 6, 30),
+            _ => continue,
+        }
+        println!("{name}: ok");
+    }
+}
