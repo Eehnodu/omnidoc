@@ -417,7 +417,8 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
           style={{ padding: shape.text.padding.map((v) => `${px(v)}px`).join(" ") }}
         >
           {shape.text.paragraphs.map((p, i) => (
-            <FlowParagraph key={i} paragraph={p} path={base ? `${base}.t:${i}` : undefined} />
+            // 원본 문단 목록이 없는 글상자(SmartArt 등)는 고쳐도 저장할 자리가 없어 고치지 않는다
+            <FlowParagraph key={i} paragraph={p} path={base && shape.text?.list ? `${base}.t:${i}` : undefined} />
           ))}
         </div>
       )}

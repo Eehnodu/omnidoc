@@ -68,6 +68,9 @@ pub struct Section {
     /// Word 구역 설정(w:sectPr) 원본 위치 (저장할 때 구역 마지막 문단에 다시 붙인다)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sect: Option<Src>,
+    /// 앞 구역 마지막 쪽에 이어서 시작한다 (Word "구역 나누기(이어서)")
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub continuous: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

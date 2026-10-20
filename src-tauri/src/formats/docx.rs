@@ -11,7 +11,7 @@
 //! 단위: Word는 1/20pt(twip) · EMU(1/914400인치)를 쓰고, 공통 모델은 HWPUNIT(1/7200인치)이다.
 
 use super::common::format_number;
-use super::omml;
+use super::{chart, omml};
 use crate::model::*;
 use base64::Engine;
 use roxmltree::{Document, Node};
@@ -31,6 +31,9 @@ const WPG: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingG
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const V: &str = "urn:schemas-microsoft-com:vml";
 const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+const CHART_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+const DSP: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram";
 
 /// 이 크기를 넘는 그림은 싣지 않는다.
 const MAX_IMAGE_BYTES: u64 = 30 * 1024 * 1024;
@@ -590,6 +593,8 @@ impl Styles {
 
 #[derive(Default)]
 struct Theme {
+    /// 색 구성표: dk1 · lt1 · dk2 · lt2 · accent1~6 · hlink · folHlink → #RRGGBB
+    colors: HashMap<String, String>,
     major_latin: String,
     minor_latin: String,
     major_east: String,
@@ -600,6 +605,18 @@ impl Theme {
     fn parse(xml: Option<&str>, east_lang: &str) -> Theme {
         let mut t = Theme::default();
         let Some(doc) = xml.and_then(|x| Document::parse(x).ok()) else { return t };
+        if let Some(scheme) = doc.descendants().find(|n| n.has_tag_name((A, "clrScheme"))) {
+            for c in scheme.children().filter(|n| n.is_element()) {
+                let value = c.children().find(|n| n.is_element()).and_then(|v| match v.tag_name().name() {
+                    "srgbClr" => hex_color(v.attribute("val")),
+                    "sysClr" => hex_color(v.attribute("lastClr")),
+                    _ => None,
+                });
+                if let Some(v) = value {
+                    t.colors.insert(c.tag_name().name().to_string(), v);
+                }
+            }
+        }
         let script = match east_lang.split('-').next().unwrap_or("ko") {
             "ja" => "Jpan",
             "zh" => "Hans",
@@ -617,6 +634,70 @@ impl Theme {
             *east = if ea.is_empty() { by_script.to_string() } else { ea.to_string() };
         }
         t
+    }
+
+    /// DrawingML 색 요소를 담은 요소(a:solidFill 등) → (#RRGGBB, 불투명도)
+    fn color(&self, holder: Node) -> Option<(String, f32)> {
+        let c = holder.children().find(|n| n.is_element() && n.tag_name().namespace() == Some(A))?;
+        let base = match c.tag_name().name() {
+            "srgbClr" => hex_color(c.attribute("val"))?,
+            "sysClr" => hex_color(c.attribute("lastClr")).unwrap_or_else(|| "#000000".into()),
+            "schemeClr" => {
+                let name = match c.attribute("val")? {
+                    "tx1" => "dk1",
+                    "bg1" => "lt1",
+                    "tx2" => "dk2",
+                    "bg2" => "lt2",
+                    other => other,
+                };
+                self.colors.get(name).cloned().unwrap_or_else(|| default_scheme(name).to_string())
+            }
+            "prstClr" => match c.attribute("val")? {
+                "black" => "#000000".into(),
+                "white" => "#FFFFFF".into(),
+                "red" => "#FF0000".into(),
+                "green" => "#008000".into(),
+                "blue" => "#0000FF".into(),
+                "yellow" => "#FFFF00".into(),
+                "gray" => "#808080".into(),
+                _ => "#000000".into(),
+            },
+            "scrgbClr" => {
+                let g = |k: &str| c.attribute(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 100000.0;
+                format!("#{:02X}{:02X}{:02X}", (g("r") * 255.0) as u8, (g("g") * 255.0) as u8, (g("b") * 255.0) as u8)
+            }
+            _ => return None,
+        };
+        let (mut r, mut g, mut b) = rgb(&base);
+        let mut alpha = 1.0f32;
+        for m in c.children().filter(|n| n.is_element()) {
+            let v = m.attribute("val").and_then(|v| v.parse::<f64>().ok()).unwrap_or(100000.0) / 100000.0;
+            match m.tag_name().name() {
+                "tint" => {
+                    r = r + (1.0 - r) * (1.0 - v);
+                    g = g + (1.0 - g) * (1.0 - v);
+                    b = b + (1.0 - b) * (1.0 - v);
+                }
+                "shade" => {
+                    r *= v;
+                    g *= v;
+                    b *= v;
+                }
+                "lumMod" | "lumOff" => {
+                    let (h, s, mut l) = to_hsl(r, g, b);
+                    if m.tag_name().name() == "lumMod" {
+                        l *= v;
+                    } else {
+                        l += v;
+                    }
+                    (r, g, b) = from_hsl(h, s, l.clamp(0.0, 1.0));
+                }
+                "alpha" => alpha = v as f32,
+                _ => {}
+            }
+        }
+        let to = |x: f64| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Some((format!("#{:02X}{:02X}{:02X}", to(r), to(g), to(b)), alpha))
     }
 
     fn font(&self, theme: &str) -> Option<&str> {
@@ -963,6 +1044,10 @@ struct Reader {
     fill_keys: HashMap<String, u32>,
     rels: HashMap<String, Rel>,
     media: HashMap<String, Vec<u8>>,
+    /// 차트 · SmartArt 부분 XML (경로 → 글)
+    xml_parts: HashMap<String, String>,
+    /// 읽으면서 만든 그림 (차트 SVG 등): 그림 열쇠 → data URL
+    generated: HashMap<String, String>,
     footnotes: HashMap<String, (Vec<Paragraph>, Option<Src>)>,
     endnotes: HashMap<String, (Vec<Paragraph>, Option<Src>)>,
     field: Field,
@@ -1017,6 +1102,18 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         }
     }
 
+    // 차트 · SmartArt 부분
+    let mut xml_parts = HashMap::new();
+    let part_names_list: Vec<String> = zip.file_names().map(String::from).collect();
+    for name in part_names_list {
+        let lower = name.to_ascii_lowercase();
+        if (lower.contains("/charts/") || lower.contains("/diagrams/")) && lower.ends_with(".xml") {
+            if let Ok(x) = read_entry(&mut zip, &name) {
+                xml_parts.insert(name, x);
+            }
+        }
+    }
+
     let mut r = Reader {
         styles: Styles::parse(styles_xml.as_deref()),
         theme: Theme::parse(theme_xml.as_deref(), &east_lang),
@@ -1027,6 +1124,8 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         fill_keys: HashMap::new(),
         rels: HashMap::new(),
         media,
+        xml_parts,
+        generated: HashMap::new(),
         footnotes: HashMap::new(),
         endnotes: HashMap::new(),
         field: Field::default(),
@@ -1107,6 +1206,8 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
             decor: PageDecor::default(),
             column_changes: Vec::new(),
             sect: sect.map(src_of),
+            // 첫 구역이 아니고 구역 종류가 "이어서"면 앞 구역 쪽에 잇는다
+            continuous: sect.and_then(|s| wchild(s, "type")).and_then(wval) == Some("continuous"),
         };
         let mut title_page = false;
         let mut start_number = None;
@@ -1208,11 +1309,23 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
     let used: Vec<String> = r.doc.images.keys().cloned().collect();
     for key in used {
         if let Some(bytes) = r.media.get(&key) {
+            // WMF · EMF는 브라우저가 못 그려서 SVG로 바꾼다
+            if let Some(svg) = super::metafile::to_svg_url(bytes) {
+                r.doc.images.insert(key, svg);
+                continue;
+            }
             let mime = mime_of(&key);
             let data = base64::engine::general_purpose::STANDARD.encode(bytes);
             r.doc.images.insert(key, format!("data:{mime};base64,{data}"));
         } else {
-            r.doc.images.remove(&key);
+            match r.generated.remove(&key) {
+                Some(url) => {
+                    r.doc.images.insert(key, url);
+                }
+                None => {
+                    r.doc.images.remove(&key);
+                }
+            }
         }
     }
     Ok(r.doc)
@@ -1749,35 +1862,17 @@ impl Reader {
                     (c.left + c.top + c.right + c.bottom > 0.0).then_some(c)
                 });
                 let mut s = blank(ShapeKind::Picture { image: target, clip, effect: None });
-                s.line = n.descendants().find(|c| c.has_tag_name((A, "ln"))).and_then(line_of);
+                s.line = n.descendants().find(|c| c.has_tag_name((A, "ln"))).and_then(|l| line_of(l, &self.theme));
                 s.rotation = rotation_of(n);
                 Some(s)
             }
             (Some(WPS), "wsp") => {
                 let sppr = n.children().find(|c| c.has_tag_name((WPS, "spPr")));
                 let geom = sppr.and_then(|p| p.descendants().find(|c| c.has_tag_name((A, "prstGeom")))).and_then(|g| g.attribute("prst")).unwrap_or("rect");
-                let kind = match geom {
-                    "ellipse" | "circle" => ShapeKind::Ellipse,
-                    "roundRect" => ShapeKind::Rect { radius: 16.0 },
-                    "line" | "straightConnector1" | "bentConnector2" | "bentConnector3" => {
-                        let flip_v = sppr.and_then(|p| p.descendants().find(|c| c.has_tag_name((A, "xfrm")))).is_some_and(|x| x.attribute("flipV") == Some("1"));
-                        if flip_v {
-                            ShapeKind::Line { x1: 0.0, y1: 1.0, x2: 1.0, y2: 0.0 }
-                        } else {
-                            ShapeKind::Line { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
-                        }
-                    }
-                    _ => ShapeKind::Rect { radius: 0.0 },
-                };
-                let mut s = blank(kind);
-                if let Some(p) = sppr {
-                    s.fill = fill_of(p);
-                    s.line = p.children().find(|c| c.has_tag_name((A, "ln"))).and_then(line_of);
-                }
-                // 스타일(wps:style)의 선 · 채우기 색은 테마 색이라 기본만 따른다
-                if s.line.is_none() && sppr.is_some_and(|p| p.children().all(|c| !c.has_tag_name((A, "ln")))) && n.children().any(|c| c.has_tag_name((WPS, "style"))) {
-                    s.line = Some(ShapeLine { color: "#000000".into(), width: 75, style: BorderStyle::Solid, head: None, tail: None });
-                }
+                let flip_v = sppr.and_then(|p| p.descendants().find(|c| c.has_tag_name((A, "xfrm")))).is_some_and(|x| x.attribute("flipV") == Some("1"));
+                let mut s = blank(geom_kind(geom, flip_v));
+                let style = n.children().find(|c| c.has_tag_name((WPS, "style")));
+                self.shape_paint(&mut s, sppr, style);
                 if let Some(content) = n.descendants().find(|c| c.has_tag_name((W, "txbxContent"))) {
                     let body = n.children().find(|c| c.has_tag_name((WPS, "bodyPr")));
                     let inset = |k: &str, d: i64| body.and_then(|b| b.attribute(k)).and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
@@ -1796,6 +1891,36 @@ impl Reader {
                 }
                 s.rotation = rotation_of(n);
                 Some(s)
+            }
+            (Some(CHART_NS), "chart") => {
+                let id = n.attribute((R, "id"))?;
+                let path = self.rels.get(id)?.target.clone();
+                let xml = self.xml_parts.get(&path)?.clone();
+                let theme = &self.theme;
+                let svg = chart::to_svg(&xml, (width as f64 / 75.0).max(40.0), (height as f64 / 75.0).max(30.0), &|holder| theme.color(holder).map(|(c, _)| c))?;
+                let key = format!("chart:{path}");
+                self.generated.insert(key.clone(), format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg)));
+                self.doc.images.insert(key.clone(), String::new());
+                Some(blank(ShapeKind::Picture { image: key, clip: None, effect: None }))
+            }
+            (Some(DGM), "relIds") => {
+                // SmartArt: Word가 함께 저장한 그림(drawing 부분)을 묶음 도형으로
+                let dm = n.attribute((R, "dm"))?;
+                let data_path = self.rels.get(dm)?.target.clone();
+                let data = self.xml_parts.get(&data_path)?.clone();
+                let data_doc = Document::parse(&data).ok()?;
+                let rel_id = data_doc.descendants().find(|c| c.tag_name().name() == "dataModelExt").and_then(|e| e.attribute("relId"))?.to_string();
+                let drawing_path = self.rels.get(&rel_id)?.target.clone();
+                let drawing = self.xml_parts.get(&drawing_path)?.clone();
+                let ddoc = Document::parse(&drawing).ok()?;
+                let tree = ddoc.descendants().find(|c| c.tag_name().name() == "spTree")?;
+                let mut children = Vec::new();
+                for sp in tree.descendants().filter(|c| c.tag_name().name() == "sp" && c.tag_name().namespace() == Some(DSP)) {
+                    if let Some(child) = self.diagram_shape(sp) {
+                        children.push(child);
+                    }
+                }
+                Some(blank(ShapeKind::Group { children }))
             }
             (Some(WPG), "wgp") | (Some(WPG), "grpSp") => {
                 let grp = n.children().find(|c| c.has_tag_name((WPG, "grpSpPr")));
@@ -1826,6 +1951,125 @@ impl Reader {
             }
             _ => None,
         }
+    }
+
+    /// 도형 채우기 · 선: 직접 지정(spPr) → 없으면 스타일 참조(fillRef · lnRef)의 테마 색
+    fn shape_paint(&self, s: &mut Shape, sppr: Option<Node>, style: Option<Node>) {
+        let theme = &self.theme;
+        if let Some(p) = sppr {
+            s.fill = fill_of(p, theme);
+            s.line = p.children().find(|c| c.has_tag_name((A, "ln"))).and_then(|l| line_of(l, theme));
+        }
+        let no_fill = sppr.is_some_and(|p| p.children().any(|c| c.has_tag_name((A, "noFill"))));
+        let ln_node = sppr.and_then(|p| p.children().find(|c| c.has_tag_name((A, "ln"))));
+        let no_line = ln_node.is_some_and(|l| l.children().any(|c| c.has_tag_name((A, "noFill"))));
+        if let Some(st) = style {
+            let reference = |name: &str| st.children().find(|c| c.has_tag_name((A, name))).filter(|r| r.attribute("idx").is_some_and(|i| i != "0"));
+            if s.fill.is_none() && !no_fill && !matches!(s.kind, ShapeKind::Line { .. }) {
+                if let Some((color, opacity)) = reference("fillRef").and_then(|r| theme.color(r)) {
+                    s.fill = Some(ShapeFill::Color { color, opacity });
+                }
+            }
+            if s.line.is_none() && !no_line {
+                if let Some((color, _)) = reference("lnRef").and_then(|r| theme.color(r)) {
+                    let width = ln_node.and_then(|l| l.attribute("w")).and_then(|v| v.parse::<i64>().ok()).map(emu).unwrap_or(75);
+                    s.line = Some(ShapeLine { color, width, style: BorderStyle::Solid, head: None, tail: None });
+                }
+            }
+        }
+    }
+
+    /// SmartArt 그림 부분의 도형 하나 (dsp:sp): 위치 · 크기 · 모양 · 칠 · 글
+    fn diagram_shape(&mut self, sp: Node) -> Option<Shape> {
+        let sppr = sp.children().find(|c| c.tag_name().name() == "spPr");
+        let xfrm = sppr.and_then(|p| p.children().find(|c| c.has_tag_name((A, "xfrm"))));
+        let get = |name: &str, k: &str| xfrm.and_then(|x| x.children().find(|d| d.has_tag_name((A, name)))).and_then(|e| e.attribute(k)).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+        let (w, h) = (emu(get("ext", "cx")), emu(get("ext", "cy")));
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let geom = sppr.and_then(|p| p.descendants().find(|c| c.has_tag_name((A, "prstGeom")))).and_then(|g| g.attribute("prst")).unwrap_or("rect");
+        let flip_v = xfrm.is_some_and(|x| x.attribute("flipV") == Some("1"));
+        let mut s = Shape {
+            kind: geom_kind(geom, flip_v),
+            width: w,
+            height: h,
+            x: emu(get("off", "x")),
+            y: emu(get("off", "y")),
+            placement: None,
+            line: None,
+            fill: None,
+            shadow: None,
+            text: None,
+            rotation: xfrm.and_then(|x| x.attribute("rot")).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 60000.0).unwrap_or(0.0),
+            caption: None,
+            src: None,
+        };
+        let style = sp.children().find(|c| c.tag_name().name() == "style");
+        self.shape_paint(&mut s, sppr, style);
+        // 글: 글자 색은 직접 지정 → 없으면 스타일 fontRef 색
+        let body = sp.children().find(|c| c.tag_name().name() == "txBody");
+        if let Some(body) = body {
+            let font_color = style
+                .and_then(|st| st.children().find(|c| c.has_tag_name((A, "fontRef"))))
+                .and_then(|f| self.theme.color(f))
+                .map(|(c, _)| c);
+            let mut paragraphs = Vec::new();
+            for ap in body.children().filter(|c| c.has_tag_name((A, "p"))) {
+                let align = ap.children().find(|c| c.has_tag_name((A, "pPr"))).and_then(|pp| pp.attribute("algn")).unwrap_or("l");
+                let mut pprops = ParaProps { align: Some(match align { "ctr" => "center", "r" => "right", "just" => "both", _ => "left" }.to_string()), line: Some(216), line_rule: Some("auto".into()), ..Default::default() };
+                pprops.before = Some(0);
+                pprops.after = Some(0);
+                let pstyle = self.para_style_id(format!("dgm|{align}"), &pprops, None);
+                let mut inlines = Vec::new();
+                let mut first_style = None;
+                for r in ap.children().filter(|c| c.has_tag_name((A, "r")) || c.has_tag_name((A, "br"))) {
+                    if r.has_tag_name((A, "br")) {
+                        inlines.push(Inline::LineBreak);
+                        continue;
+                    }
+                    let rpr = r.children().find(|c| c.has_tag_name((A, "rPr")));
+                    let text: String = r.children().filter(|c| c.has_tag_name((A, "t"))).filter_map(|t| t.text()).collect();
+                    let size = rpr.and_then(|p| p.attribute("sz")).and_then(|v| v.parse::<i32>().ok()).unwrap_or(1800);
+                    let color = rpr
+                        .and_then(|p| p.children().find(|c| c.has_tag_name((A, "solidFill"))))
+                        .and_then(|f| self.theme.color(f))
+                        .map(|(c, _)| c)
+                        .or_else(|| font_color.clone())
+                        .unwrap_or_else(|| "#000000".into());
+                    let bold = rpr.and_then(|p| p.attribute("b")) == Some("1");
+                    let props = RunProps {
+                        size: Some(size / 50),
+                        bold: Some(bold),
+                        color: Some(color.clone()),
+                        latin_theme: Some("minorHAnsi".into()),
+                        east_theme: Some("minorEastAsia".into()),
+                        ..Default::default()
+                    };
+                    let st = self.char_style_id(format!("dgm|{size}|{color}|{bold}"), &props, None);
+                    first_style.get_or_insert(st);
+                    push_text(&mut inlines, st, &text, None, None);
+                }
+                let mark = first_style.unwrap_or_else(|| self.default_char_style());
+                paragraphs.push(Paragraph::new(pstyle, mark, false, inlines));
+            }
+            if paragraphs.iter().any(|p| !p.inlines.is_empty()) {
+                let bp = body.children().find(|c| c.has_tag_name((A, "bodyPr")));
+                let inset = |k: &str, d: i64| bp.and_then(|b| b.attribute(k)).and_then(|v| v.parse::<i64>().ok()).unwrap_or(d);
+                s.text = Some(TextBox {
+                    // 원본 위치가 없는 글상자는 고칠 수 없다 (SmartArt 글은 데이터 부분에서 다시 만들어진다)
+                    list: None,
+                    paragraphs,
+                    padding: [emu(inset("tIns", 45720)), emu(inset("rIns", 91440)), emu(inset("bIns", 45720)), emu(inset("lIns", 91440))],
+                    v_align: match bp.and_then(|b| b.attribute("anchor")) {
+                        Some("ctr") => VAlign::Middle,
+                        Some("b") => VAlign::Bottom,
+                        _ => VAlign::Top,
+                    },
+                });
+            }
+        }
+        Some(s)
     }
 
     // ───── 옛 도형 (VML) ─────
@@ -2359,32 +2603,129 @@ fn rotation_of(n: Node) -> f32 {
         .unwrap_or(0.0)
 }
 
-fn srgb(n: Node) -> Option<String> {
-    let c = n.children().find(|c| c.has_tag_name((A, "srgbClr")))?;
-    hex_color(c.attribute("val"))
+/// 테마가 없을 때 Office 기본 색 구성표
+fn default_scheme(name: &str) -> &'static str {
+    match name {
+        "dk1" => "#000000",
+        "lt1" => "#FFFFFF",
+        "dk2" => "#44546A",
+        "lt2" => "#E7E6E6",
+        "accent1" => "#4472C4",
+        "accent2" => "#ED7D31",
+        "accent3" => "#A5A5A5",
+        "accent4" => "#FFC000",
+        "accent5" => "#5B9BD5",
+        "accent6" => "#70AD47",
+        "hlink" => "#0563C1",
+        "folHlink" => "#954F72",
+        _ => "#000000",
+    }
 }
 
-fn fill_of(sppr: Node) -> Option<ShapeFill> {
+fn rgb(hex: &str) -> (f64, f64, f64) {
+    let v = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);
+    (((v >> 16) & 255) as f64 / 255.0, ((v >> 8) & 255) as f64 / 255.0, (v & 255) as f64 / 255.0)
+}
+
+fn to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (max + min) / 2.0;
+    if (max - min).abs() < 1e-9 {
+        return (0.0, 0.0, l);
+    }
+    let d = max - min;
+    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    (h / 6.0, s, l)
+}
+
+fn from_hsl(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
+    if s == 0.0 {
+        return (l, l, l);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let f = |mut t: f64| {
+        if t < 0.0 {
+            t += 1.0;
+        }
+        if t > 1.0 {
+            t -= 1.0;
+        }
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    (f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0))
+}
+
+/// 미리 정한 도형 모양 → 공통 도형 (모르는 모양은 사각형)
+fn geom_kind(prst: &str, flip_v: bool) -> ShapeKind {
+    let poly = |pts: &[(f32, f32)]| ShapeKind::Polygon { points: pts.iter().map(|&(x, y)| [x, y]).collect(), closed: true };
+    match prst {
+        "ellipse" | "circle" | "donut" | "blockArc" | "pie" | "chord" | "circularArrow" => ShapeKind::Ellipse,
+        "roundRect" | "snipRoundRect" | "round2SameRect" | "flowChartAlternateProcess" => ShapeKind::Rect { radius: 16.0 },
+        "line" | "straightConnector1" | "bentConnector2" | "bentConnector3" | "curvedConnector3" => {
+            if flip_v {
+                ShapeKind::Line { x1: 0.0, y1: 1.0, x2: 1.0, y2: 0.0 }
+            } else {
+                ShapeKind::Line { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 }
+            }
+        }
+        "rightArrow" => poly(&[(0.0, 0.25), (0.6, 0.25), (0.6, 0.0), (1.0, 0.5), (0.6, 1.0), (0.6, 0.75), (0.0, 0.75)]),
+        "leftArrow" => poly(&[(1.0, 0.25), (0.4, 0.25), (0.4, 0.0), (0.0, 0.5), (0.4, 1.0), (0.4, 0.75), (1.0, 0.75)]),
+        "upArrow" => poly(&[(0.25, 1.0), (0.25, 0.4), (0.0, 0.4), (0.5, 0.0), (1.0, 0.4), (0.75, 0.4), (0.75, 1.0)]),
+        "downArrow" => poly(&[(0.25, 0.0), (0.25, 0.6), (0.0, 0.6), (0.5, 1.0), (1.0, 0.6), (0.75, 0.6), (0.75, 0.0)]),
+        "leftRightArrow" => poly(&[(0.0, 0.5), (0.2, 0.0), (0.2, 0.25), (0.8, 0.25), (0.8, 0.0), (1.0, 0.5), (0.8, 1.0), (0.8, 0.75), (0.2, 0.75), (0.2, 1.0)]),
+        "chevron" => poly(&[(0.0, 0.0), (0.75, 0.0), (1.0, 0.5), (0.75, 1.0), (0.0, 1.0), (0.25, 0.5)]),
+        "homePlate" => poly(&[(0.0, 0.0), (0.8, 0.0), (1.0, 0.5), (0.8, 1.0), (0.0, 1.0)]),
+        "triangle" | "flowChartExtract" => poly(&[(0.5, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+        "rtTriangle" => poly(&[(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+        "diamond" | "flowChartDecision" => poly(&[(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)]),
+        "pentagon" => poly(&[(0.5, 0.0), (1.0, 0.38), (0.81, 1.0), (0.19, 1.0), (0.0, 0.38)]),
+        "hexagon" => poly(&[(0.25, 0.0), (0.75, 0.0), (1.0, 0.5), (0.75, 1.0), (0.25, 1.0), (0.0, 0.5)]),
+        "octagon" => poly(&[(0.29, 0.0), (0.71, 0.0), (1.0, 0.29), (1.0, 0.71), (0.71, 1.0), (0.29, 1.0), (0.0, 0.71), (0.0, 0.29)]),
+        "parallelogram" | "flowChartInputOutput" => poly(&[(0.25, 0.0), (1.0, 0.0), (0.75, 1.0), (0.0, 1.0)]),
+        "trapezoid" => poly(&[(0.25, 0.0), (0.75, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+        "star5" => poly(&[(0.5, 0.0), (0.61, 0.35), (0.98, 0.35), (0.68, 0.57), (0.79, 0.91), (0.5, 0.7), (0.21, 0.91), (0.32, 0.57), (0.02, 0.35), (0.39, 0.35)]),
+        "plus" | "mathPlus" => poly(&[(0.35, 0.0), (0.65, 0.0), (0.65, 0.35), (1.0, 0.35), (1.0, 0.65), (0.65, 0.65), (0.65, 1.0), (0.35, 1.0), (0.35, 0.65), (0.0, 0.65), (0.0, 0.35), (0.35, 0.35)]),
+        _ => ShapeKind::Rect { radius: 0.0 },
+    }
+}
+
+fn fill_of(sppr: Node, theme: &Theme) -> Option<ShapeFill> {
     if sppr.children().any(|c| c.has_tag_name((A, "noFill"))) {
         return None;
     }
+    if let Some(g) = sppr.children().find(|c| c.has_tag_name((A, "gradFill"))) {
+        let colors: Vec<String> = g.descendants().filter(|c| c.has_tag_name((A, "gs"))).filter_map(|gs| theme.color(gs)).map(|(c, _)| c).collect();
+        let angle = g.descendants().find(|c| c.has_tag_name((A, "lin"))).and_then(|l| l.attribute("ang")).and_then(|v| v.parse::<i64>().ok()).map(|v| (v / 60000) as i32).unwrap_or(90);
+        if !colors.is_empty() {
+            return Some(ShapeFill::Gradient { colors, angle });
+        }
+    }
     let solid = sppr.children().find(|c| c.has_tag_name((A, "solidFill")))?;
-    let color = srgb(solid)?;
-    let alpha = solid
-        .descendants()
-        .find(|c| c.has_tag_name((A, "alpha")))
-        .and_then(|a| a.attribute("val"))
-        .and_then(|v| v.parse::<f32>().ok())
-        .map(|v| v / 100000.0)
-        .unwrap_or(1.0);
+    let (color, alpha) = theme.color(solid)?;
     Some(ShapeFill::Color { color, opacity: alpha })
 }
 
-fn line_of(ln: Node) -> Option<ShapeLine> {
+fn line_of(ln: Node, theme: &Theme) -> Option<ShapeLine> {
     if ln.children().any(|c| c.has_tag_name((A, "noFill"))) {
         return None;
     }
-    let color = ln.children().find(|c| c.has_tag_name((A, "solidFill"))).and_then(srgb).unwrap_or_else(|| "#000000".into());
+    let color = ln.children().find(|c| c.has_tag_name((A, "solidFill"))).and_then(|f| theme.color(f)).map(|(c, _)| c).unwrap_or_else(|| "#000000".into());
     let width = ln.attribute("w").and_then(|v| v.parse::<i64>().ok()).map(emu).unwrap_or(75);
     let style = match ln.children().find(|c| c.has_tag_name((A, "prstDash"))).and_then(|d| d.attribute("val")) {
         Some("dot" | "sysDot") => BorderStyle::Dotted,

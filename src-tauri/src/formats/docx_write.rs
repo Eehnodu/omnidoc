@@ -7,7 +7,7 @@
 //! - 문단 목록은 원본 사이사이의 다른 요소(책갈피 · 내용 컨트롤 테두리 …)를 지키며 다시 엮는다.
 //! - 구역 설정(w:sectPr)은 구역 마지막 문단에 다시 붙이고 용지 · 여백을 모델 값으로 고친다.
 
-use super::docx::{part_names, read_entry, read_rels, rels_path, tw, R, REL, W};
+use super::docx::{part_names, read_entry, read_rels, rels_path, R, REL, W};
 use super::hwpx_write::ImageSource;
 use crate::model::*;
 use roxmltree::Document;

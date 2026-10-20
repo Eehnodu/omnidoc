@@ -148,9 +148,21 @@ export function safeCut(units: [number, number][], y: number): number {
 }
 
 export function paginate(blocks: BlockMeasure[], bodyHeight: number, noteMeasure?: NoteMeasure): PagePlan[] {
+  return paginateFrom(blocks, bodyHeight, noteMeasure).pages;
+}
+
+/** 앞 구역에 이어 시작할 때: 처음 columns개 단은 y부터 채운다 */
+export interface StartAt {
+  y: number;
+  columns: number;
+}
+
+/** 쪽(단) 배치와 마지막 단에서 쓴 높이 */
+export function paginateFrom(blocks: BlockMeasure[], bodyHeight: number, noteMeasure?: NoteMeasure, start?: StartAt): { pages: PagePlan[]; endY: number } {
   const pages: PagePlan[] = [];
   let page: PagePlan = [];
-  let y = 0;
+  const startY = () => (start && pages.length < start.columns ? start.y : 0);
+  let y = startY();
   // 이 쪽 아래에 둘 각주들
   let pageNotes: number[] = [];
   // 이 쪽에 놓인 쪽 기준 개체들이 차지한 영역 (글이 피해 간다)
@@ -164,9 +176,10 @@ export function paginate(blocks: BlockMeasure[], bodyHeight: number, noteMeasure
   const limit = (ids: number[] = []) => bodyHeight - noteArea(ids.length ? [...pageNotes, ...ids] : pageNotes);
 
   const newPage = () => {
-    if (page.length) pages.push(page);
+    // 앞 구역에 이어 시작한 단은 비어 있어도 자리를 지킨다 (단 순서가 어긋나지 않게)
+    if (page.length || (start && pages.length < start.columns && y >= start.y)) pages.push(page);
     page = [];
-    y = 0;
+    y = startY();
     pageNotes = [];
     pageZones = [];
     pendingGap = 0;
@@ -349,5 +362,30 @@ export function paginate(blocks: BlockMeasure[], bodyHeight: number, noteMeasure
   }
 
   if (page.length) pages.push(page);
-  return pages.length ? pages : [[]];
+  return { pages: pages.length ? pages : [[]], endY: y };
+}
+
+/**
+ * 다단 마지막 쪽을 단 높이가 고르게 다시 나눈다 (Word: 이어지는 구역 나누기 앞의 다단).
+ * 표를 행으로 자른 조각이 섞여 있으면 그대로 둔다. 돌려주는 값: 단들, 단 높이
+ */
+export function balanceColumns(blocks: BlockMeasure[], last: PagePlan[], count: number, bodyHeight: number, startY = 0): { columns: PagePlan[]; height: number } | null {
+  const slices = last.flat();
+  if (count < 2 || slices.length === 0 || slices.some((s) => s.rows || s.gap || s.wraps)) return null;
+  const sub = slices.map((s) => ({ ...blocks[s.paragraph], pageBreak: false, zones: undefined }));
+  const total = sub.reduce((a, b) => a + b.height, 0);
+  const tallest = Math.max(...sub.map((b) => b.height));
+  let lo = Math.max(tallest, total / count);
+  let hi = bodyHeight - startY;
+  if (lo > hi) return null;
+  const fits = (h: number) => paginate(sub, h).length <= count;
+  if (!fits(hi)) return null;
+  for (let k = 0; k < 24 && hi - lo > 0.5; k++) {
+    const mid = (lo + hi) / 2;
+    if (fits(mid)) hi = mid;
+    else lo = mid;
+  }
+  const columns = paginate(sub, hi).map((col) => col.map((x) => ({ ...slices[x.paragraph], ...(slices[x.paragraph].notes ? {} : {}) })));
+  while (columns.length < count) columns.push([]);
+  return { columns, height: hi };
 }

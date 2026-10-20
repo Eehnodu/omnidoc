@@ -135,6 +135,8 @@ export function splitColumnRegions(prepared: Prepared): Prepared {
         ...section,
         paragraphs,
         columns: k === 0 ? section.columns : cuts[k - 1].columns,
+        // 한글은 단 설정이 바뀌어도 같은 쪽에 이어 쓴다
+        continuous: k === 0 ? section.continuous : true,
         // 이어 그리는 부분은 구역 첫 쪽이 아니다
         decor: k === 0 || !section.decor ? section.decor : { ...section.decor, first: { header: false, footer: false, masterPage: false, pageNumber: false, border: "all", fill: "all" } },
         columnChanges: undefined,

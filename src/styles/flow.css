@@ -102,6 +102,7 @@
 }
 
 /* 쪽 배치는 문단 위 간격을 앞 문단과의 사이로 쟀으므로, 쪽 첫 문단 위에는 간격을 두지 않는다 */
+.flow-region > .flow-p:first-child,
 .flow-page > .flow-p:first-child,
 .flow-page > .flow-gap:first-child + .flow-p {
   margin-top: 0 !important;

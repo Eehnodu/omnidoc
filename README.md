@@ -25,9 +25,10 @@
 
 | 대상 | 처리 위치 |
 |---|---|
-| HWP, HWPX | Rust 직접 구현 (`src-tauri/src/formats/hwp.rs`, `hwpx.rs`) |
+| HWP, HWPX, DOCX | Rust 직접 구현 — 읽기 `hwp.rs` · `hwpx.rs` · `docx.rs`, 저장 `*_write.rs` (고친 문단만 다시 쓰고 나머지는 원본 그대로) |
+| 수식 · 그림 · 차트 | OMML→MathML `omml.rs`, EMF/WMF→SVG `metafile.rs`, DrawingML 차트→SVG `chart.rs`, 옛한글 한양 PUA→자모 `hanyang.rs` |
 | DOC, XLS, PPT | LibreOffice sidecar 변환 (`src-tauri/src/formats/legacy.rs`) |
-| DOCX, XLSX, PPTX, PDF, CSV, TXT, MD | 프런트엔드 JS 라이브러리 |
+| XLSX, PPTX, PDF, CSV, TXT, MD | 프런트엔드 JS 라이브러리 |
 
 ```
 src/                    React UI

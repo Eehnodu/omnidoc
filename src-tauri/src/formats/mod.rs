@@ -9,6 +9,8 @@ pub(crate) mod common;
 pub mod docx;
 pub mod docx_write;
 pub(crate) mod omml;
+pub(crate) mod metafile;
+pub(crate) mod chart;
 pub(crate) mod hanyang;
 pub mod hwp;
 pub mod hwp_write;

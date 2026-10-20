@@ -186,6 +186,10 @@ fn read_image<R: Read + Seek>(zip: &mut ZipArchive<R>, href: &str, mime: &str) -
     }
     let mut bytes = Vec::with_capacity(entry.size() as usize);
     entry.read_to_end(&mut bytes).ok()?;
+    // WMF · EMF는 브라우저가 못 그려서 SVG로 바꾼다
+    if let Some(svg) = super::metafile::to_svg_url(&bytes) {
+        return Some(svg);
+    }
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     Some(format!("data:{mime};base64,{data}"))
 }
@@ -570,7 +574,7 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         }
     }
 
-    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None }, outline_id, masters)
+    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None, continuous: false }, outline_id, masters)
 }
 
 /// 구역 설정의 쪽 테두리/배경 · 첫 쪽 감추기

@@ -36,6 +36,8 @@ export interface Section {
   list?: Src;
   /** 바탕쪽 · 쪽 테두리/배경 · 첫 쪽 감추기 (보기 전용) */
   decor?: PageDecor;
+  /** 앞 구역 마지막 쪽에 이어서 시작한다 (Word "구역 나누기(이어서)") */
+  continuous?: boolean;
   /** 구역 중간에서 단 설정이 바뀌는 문단과 그 뒤 다단 (null이면 한 단) */
   columnChanges?: { paragraph: number; columns: { count: number; gap: number } | null }[];
 }

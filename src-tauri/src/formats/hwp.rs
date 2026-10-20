@@ -190,6 +190,11 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         if bytes.len() > MAX_IMAGE_BYTES {
             continue;
         }
+        // WMF · EMF는 브라우저가 못 그려서 SVG로 바꾼다
+        if let Some(svg) = super::metafile::to_svg_url(&bytes) {
+            doc.images.insert(image_key(index as u16 + 1), svg);
+            continue;
+        }
         let Some(mime) = image_mime(&bin.extension) else { continue };
         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
         doc.images.insert(image_key(index as u16 + 1), format!("data:{mime};base64,{data}"));
@@ -840,7 +845,7 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
         }
     }
 
-    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None }
+    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None, continuous: false }
 }
 
 /// 구역 정의(secd) 속성의 첫 쪽 감추기 · 쪽 테두리/배경(양쪽 · 짝수 · 홀수) · 바탕쪽(양쪽 · 홀수 · 짝수 순서)
@@ -1764,8 +1769,8 @@ mod tests {
     fn carries_headers_and_page_number_to_next_sections() {
         let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom, list: None };
         let mut sections = vec![
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None },
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None, continuous: false },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None, continuous: false },
         ];
         sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
         carry_page_decorations(&mut sections);
@@ -1807,6 +1812,7 @@ mod tests {
             decor: Default::default(),
             column_changes: vec![],
             sect: None,
+            continuous: false,
         }];
         apply_numbering(&mut sections, &numbering, &[1]);
         let markers: Vec<_> = sections[0].paragraphs.iter().map(|p| p.marker.clone()).collect();
