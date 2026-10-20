@@ -14,10 +14,35 @@ use std::io::{Cursor, Read, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+/// 그림 값(열쇠 · data: URL) → (MIME, 바이트). 편집으로 넣은 그림을 패키지에 담을 때 쓴다.
+pub type ImageSource<'a> = &'a dyn Fn(&str) -> Option<(String, Vec<u8>)>;
+
 /// 원본 HWPX(바이트)와 고친 문서로 새 HWPX를 만든다
-pub fn write(original: &[u8], doc: &FlowDocument) -> Result<Vec<u8>, String> {
+pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result<Vec<u8>, String> {
     let mut zip = ZipArchive::new(Cursor::new(original)).map_err(|_| "원본 HWPX를 열 수 없습니다.".to_string())?;
     let package = read_package(&mut zip)?;
+
+    // 편집으로 넣은 그림: 원본 목록(content.hpf)에 없는 그림 번호 중 문서가 쓰는 것
+    let names: Vec<String> = zip.file_names().map(String::from).collect();
+    let mut added: Vec<(String, String, Vec<u8>)> = Vec::new();
+    for id in used_images(doc) {
+        if package.images.contains_key(&id) {
+            continue;
+        }
+        let Some((mime, bytes)) = doc.images.get(&id).and_then(|v| images(v)) else { continue };
+        let ext = match mime.as_str() {
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/bmp" => "bmp",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        let href = format!("BinData/{id}.{ext}");
+        if names.contains(&href) {
+            return Err(format!("그림 이름이 겹칩니다: {href}"));
+        }
+        added.push((id, mime, bytes));
+    }
 
     let mut parts = vec![read_text(&mut zip, &package.header)?];
     for href in &package.sections {
@@ -29,6 +54,16 @@ pub fn write(original: &[u8], doc: &FlowDocument) -> Result<Vec<u8>, String> {
 
     let ctx = Ctx { parts: &parts, doc };
     let mut replaced: Vec<(String, String)> = vec![(package.header.clone(), write_header(&ctx)?)];
+    if !added.is_empty() {
+        let mut hpf = read_text(&mut zip, "Contents/content.hpf")?;
+        let items: String = added
+            .iter()
+            .map(|(id, mime, _)| format!(r#"<opf:item id="{id}" href="BinData/{id}.{}" media-type="{mime}" isEmbeded="1"/>"#, ext_of(mime)))
+            .collect();
+        let at = hpf.find("</opf:manifest>").ok_or("content.hpf에 목록이 없습니다.")?;
+        hpf.insert_str(at, &items);
+        replaced.push(("Contents/content.hpf".into(), hpf));
+    }
     for (i, href) in package.sections.iter().enumerate() {
         replaced.push((href.clone(), ctx.section_xml(i, &doc.sections[i])?));
     }
@@ -47,7 +82,54 @@ pub fn write(original: &[u8], doc: &FlowDocument) -> Result<Vec<u8>, String> {
             out.raw_copy_file(file).map_err(|e| e.to_string())?;
         }
     }
+    // 새 그림은 압축하지 않고 넣는다 (한글도 그림은 저장 방식으로 둔다)
+    for (id, mime, bytes) in &added {
+        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        out.start_file(format!("BinData/{id}.{}", ext_of(mime)), options).map_err(|e| e.to_string())?;
+        out.write_all(bytes).map_err(|e| e.to_string())?;
+    }
     Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+fn ext_of(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/bmp" => "bmp",
+        "image/webp" => "webp",
+        _ => "png",
+    }
+}
+
+/// 문서(본문 · 표 칸 · 글상자 …)가 쓰는 그림 번호들
+fn used_images(doc: &FlowDocument) -> Vec<String> {
+    fn paras(ps: &[Paragraph], out: &mut Vec<String>) {
+        for p in ps {
+            for i in &p.inlines {
+                match i {
+                    Inline::Shape(s) => shape(s, out),
+                    Inline::Table(t) => t.rows.iter().flatten().for_each(|c| paras(&c.paragraphs, out)),
+                    Inline::Note { paragraphs, .. } => paras(paragraphs, out),
+                    _ => {}
+                }
+            }
+        }
+    }
+    fn shape(s: &Shape, out: &mut Vec<String>) {
+        match &s.kind {
+            ShapeKind::Picture { image, .. } if !out.contains(image) => out.push(image.clone()),
+            ShapeKind::Group { children } => children.iter().for_each(|c| shape(c, out)),
+            _ => {}
+        }
+        if let Some(t) = &s.text {
+            paras(&t.paragraphs, out);
+        }
+    }
+    let mut out = Vec::new();
+    for s in &doc.sections {
+        paras(&s.paragraphs, &mut out);
+    }
+    out
 }
 
 fn read_text(zip: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<String, String> {
@@ -126,6 +208,11 @@ impl Ctx<'_> {
         if let Inline::Table(t) = inline {
             if t.src.is_none() || t.dirty {
                 return self.table_xml(t);
+            }
+        }
+        if let Inline::Shape(s) = inline {
+            if let (None, ShapeKind::Picture { image, .. }) = (s.src, &s.kind) {
+                return Ok(picture_xml(image, s));
             }
         }
         let Some(src) = inline_src(inline) else { return Ok(String::new()) };
@@ -331,7 +418,8 @@ impl Ctx<'_> {
                 }
                 other => {
                     // 원본 위치가 없는 개체는 새로 만든 표만 쓴다 (나머지는 아직 새로 만들 수 없다)
-                    if inline_src(other).is_none() && !matches!(other, Inline::Table(_)) {
+                    let new_picture = matches!(other, Inline::Shape(Shape { kind: ShapeKind::Picture { .. }, .. }));
+                    if inline_src(other).is_none() && !matches!(other, Inline::Table(_)) && !new_picture {
                         continue;
                     }
                     let style = object_style(other).or(run).unwrap_or(p.char_style);
@@ -525,6 +613,17 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
         header = append_items(&header, "hh:paraProperties", &paras, para_count)?;
     }
     Ok(header)
+}
+
+/// 편집으로 넣은 그림 (글자처럼 취급, 원래 크기 대비 늘이고 줄인 크기)
+fn picture_xml(image: &str, s: &Shape) -> String {
+    let (w, h) = (s.width.max(1), s.height.max(1));
+    format!(
+        r#"<hp:pic id="0" zOrder="0" numberingType="PICTURE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" href="" groupLevel="0" instid="0" reverse="0"><hp:offset x="0" y="0"/><hp:orgSz width="{w}" height="{h}"/><hp:curSz width="{w}" height="{h}"/><hp:flip horizontal="0" vertical="0"/><hp:rotationInfo angle="0" centerX="{}" centerY="{}" rotateimage="1"/><hp:renderingInfo><hc:transMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:scaMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/><hc:rotMatrix e1="1" e2="0" e3="0" e4="0" e5="1" e6="0"/></hp:renderingInfo><hc:img binaryItemIDRef="{}" bright="0" contrast="0" effect="REAL_PIC" alpha="0"/><hp:imgRect><hc:pt0 x="0" y="0"/><hc:pt1 x="{w}" y="0"/><hc:pt2 x="{w}" y="{h}"/><hc:pt3 x="0" y="{h}"/></hp:imgRect><hp:imgClip left="0" right="{w}" top="0" bottom="{h}"/><hp:inMargin left="0" right="0" top="0" bottom="0"/><hp:imgDim dimwidth="{w}" dimheight="{h}"/><hp:effects/><hp:sz width="{w}" widthRelTo="ABSOLUTE" height="{h}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="0" right="0" top="0" bottom="0"/><hp:shapeComment>그림입니다.</hp:shapeComment></hp:pic>"#,
+        w / 2,
+        h / 2,
+        escape_attr(image),
+    )
 }
 
 /// 테두리/배경 정의 (편집으로 새로 만든 것)
@@ -733,6 +832,45 @@ mod tests {
     use crate::formats::hwpx;
     use std::path::Path;
 
+    fn no_images(_: &str) -> Option<(String, Vec<u8>)> {
+        None
+    }
+
+    #[test]
+    fn adds_new_pictures_to_package() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let png = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/32x32.png")).unwrap();
+        doc.images.insert("image9".into(), "new-key".into());
+        let pic = Shape {
+            kind: ShapeKind::Picture { image: "image9".into(), clip: None },
+            width: 7500,
+            height: 3000,
+            x: 0,
+            y: 0,
+            placement: None,
+            line: None,
+            fill: None,
+            shadow: None,
+            text: None,
+            rotation: 0.0,
+            src: None,
+        };
+        let p = &mut doc.sections[0].paragraphs[3];
+        p.inlines.push(Inline::Shape(pic));
+        p.dirty = true;
+        let source = |v: &str| (v == "new-key").then(|| ("image/png".to_string(), png.clone()));
+        let saved = write(&bytes, &doc, &source).unwrap();
+
+        let mut zip = ZipArchive::new(Cursor::new(saved.as_slice())).unwrap();
+        assert!(zip.by_name("BinData/image9.png").is_ok());
+        assert!(read_text(&mut zip, "Contents/content.hpf").unwrap().contains(r#"id="image9" href="BinData/image9.png""#));
+        let back = hwpx::read_from(Cursor::new(saved)).unwrap();
+        assert!(back.images["image9"].starts_with("data:image/png;base64,"));
+        let found = back.sections[0].paragraphs[3].inlines.iter().any(|i| matches!(i, Inline::Shape(s) if s.width == 7500 && matches!(&s.kind, ShapeKind::Picture { image, .. } if image == "image9")));
+        assert!(found, "새 그림이 문단에 있다");
+    }
+
     fn sample_bytes() -> Vec<u8> {
         std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/sample.hwpx")).unwrap()
     }
@@ -754,7 +892,7 @@ mod tests {
     fn unchanged_document_keeps_sections_verbatim() {
         let bytes = sample_bytes();
         let doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
-        let saved = write(&bytes, &doc).unwrap();
+        let saved = write(&bytes, &doc, &no_images).unwrap();
 
         let mut a = ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
         let mut b = ZipArchive::new(Cursor::new(saved.as_slice())).unwrap();
@@ -813,7 +951,7 @@ mod tests {
         doc.sections[0].paragraphs.insert(1, added);
         let count = doc.sections[0].paragraphs.len();
 
-        let saved = write(&bytes, &doc).unwrap();
+        let saved = write(&bytes, &doc, &no_images).unwrap();
         let back = hwpx::read_from(Cursor::new(saved)).unwrap();
         let t = texts(&back);
         assert_eq!(back.sections[0].paragraphs.len(), count);
@@ -845,7 +983,7 @@ mod tests {
         let extra = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "칸 둘째 줄".into(), link: None }]);
         cell.paragraphs.push(extra);
 
-        let saved = write(&bytes, &doc).unwrap();
+        let saved = write(&bytes, &doc, &no_images).unwrap();
         let back = hwpx::read_from(Cursor::new(saved)).unwrap();
         let table = back.sections[0]
             .paragraphs
@@ -880,7 +1018,7 @@ mod tests {
                     p.dirty = true;
                 }
             }
-            let result = write(&bytes, &doc).and_then(|saved| hwpx::read_from(Cursor::new(saved)));
+            let result = write(&bytes, &doc, &no_images).and_then(|saved| hwpx::read_from(Cursor::new(saved)));
             match result {
                 Ok(back) if texts(&back) == texts(&doc) && back.sections.len() == doc.sections.len() => println!("{name}: ok"),
                 Ok(_) => {
@@ -943,7 +1081,7 @@ mod tests {
         added.dirty = true;
         doc.sections[0].paragraphs.insert(ti + 1, added);
 
-        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc).unwrap())).unwrap();
+        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
         let tables: Vec<&Table> = back.sections[0]
             .paragraphs
             .iter()
@@ -1004,7 +1142,7 @@ mod tests {
         }
         p.dirty = true;
 
-        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc).unwrap())).unwrap();
+        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
         assert_eq!(back.char_styles[&next].fonts, vec!["맑은 고딕".to_string()]);
         assert_eq!(back.para_styles[&pnext].bullet.as_deref(), Some("■"));
         assert_eq!(back.sections[0].paragraphs[2].style, pnext);

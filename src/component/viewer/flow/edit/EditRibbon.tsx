@@ -5,6 +5,7 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  ImagePlus,
   Italic,
   List,
   Minus,
@@ -22,6 +23,8 @@ import { CharDialog, FONTS, looksSerif, ParaDialog } from "./Dialogs";
 import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, isCollapsed } from "./model";
 import { Editor } from "./useEditor";
 import TableMenu from "./TableMenu";
+import { insertPicture } from "./objects";
+import { loadImage, pickImagePath } from "../../../../api/document";
 
 interface Props {
   editor: Editor;
@@ -191,6 +194,23 @@ export default function EditRibbon({ editor, onSave, refocus }: Props) {
         </Tool>
         <span className="ribbon__sep" />
         <TableMenu editor={editor} refocus={refocus} />
+        <Tool
+          label="그림 넣기"
+          disabled={!sel}
+          onClick={async () => {
+            const path = await pickImagePath();
+            if (!path) return refocus();
+            try {
+              const image = await loadImage(path);
+              editor.apply((d, s) => insertPicture(d, s, { value: image.image, width: image.width, height: image.height }));
+            } catch (e) {
+              window.alert(String(e));
+            }
+            refocus();
+          }}
+        >
+          <ImagePlus size={16} />
+        </Tool>
       </div>
 
       {dialog === "char" && char && (

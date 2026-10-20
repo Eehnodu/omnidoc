@@ -119,6 +119,19 @@ export function installMockTauri() {
           // test_file/sample.hwpx 를 Rust 파서로 읽은 결과 (cargo test export_preview_fixture -- --ignored)
           // 실제 앱처럼 원본 보관 번호를 붙여 저장 흐름도 확인할 수 있게 한다
           return import("./sample-hwpx.json").then((m) => ({ ...m.default, source: 1 }));
+        case "load_image": {
+          // 브라우저 미리보기: 그러데이션 그림을 만들어 돌려준다
+          const canvas = document.createElement("canvas");
+          canvas.width = 240;
+          canvas.height = 120;
+          const g = canvas.getContext("2d")!;
+          const grad = g.createLinearGradient(0, 0, 240, 120);
+          grad.addColorStop(0, "#4c6ef5");
+          grad.addColorStop(1, "#f783ac");
+          g.fillStyle = grad;
+          g.fillRect(0, 0, 240, 120);
+          return { image: canvas.toDataURL("image/png"), width: 240, height: 120 };
+        }
         case "save_hwpx_document":
           // 브라우저 미리보기에서는 파일을 쓰지 않고, 확인용으로 마지막 저장 요청만 남긴다
           (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;

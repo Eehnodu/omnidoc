@@ -56,6 +56,23 @@ pub fn externalize(doc: &mut FlowDocument) {
     }
 }
 
+/// 편집으로 넣은 그림을 보관하고 열쇠를 돌려준다 (문서를 닫아도 지우지 않는 "new" 칸에 둔다)
+pub fn add(mime: String, bytes: Vec<u8>) -> String {
+    let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
+    store.next += 1;
+    let key = format!("new/{}", store.next);
+    store.images.insert(key.clone(), Image { mime, bytes: Arc::new(bytes) });
+    format!("{KEY_PREFIX}{key}")
+}
+
+/// 문서의 그림 값(열쇠 또는 data: URL)에서 바이트 꺼내기 (저장할 때 새 그림을 패키지에 넣는다)
+pub fn bytes_of(value: &str) -> Option<(String, Vec<u8>)> {
+    if let Some(key) = value.strip_prefix(KEY_PREFIX) {
+        return lookup(key).map(|(mime, bytes)| (mime, bytes.to_vec()));
+    }
+    decode_data_url(value)
+}
+
 /// omnidoc:// 요청 경로("/번호/이름", 이름은 %XX로 바꾼 그대로)에 맞는 그림
 pub fn lookup(path: &str) -> Option<(String, Arc<Vec<u8>>)> {
     let key = path.trim_start_matches('/');

@@ -99,7 +99,7 @@ pub(super) struct Package {
     pub(super) header: String,
     pub(super) sections: Vec<String>,
     /// 매니페스트 id → (경로, MIME)
-    images: HashMap<String, (String, String)>,
+    pub(super) images: HashMap<String, (String, String)>,
 }
 
 fn read_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<String, String> {

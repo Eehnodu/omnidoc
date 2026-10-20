@@ -24,6 +24,21 @@ export function saveHwpxDocument(doc: FlowDocument, path: string): Promise<void>
   return invoke<void>("save_hwpx_document", { doc, path });
 }
 
+/** 그림 파일을 읽어 보관하고 열쇠와 픽셀 크기를 받는다 */
+export function loadImage(path: string): Promise<{ image: string; width: number; height: number }> {
+  return invoke("load_image", { path });
+}
+
+/** 그림 파일 고르기. 취소하면 null. */
+export async function pickImagePath(): Promise<string | null> {
+  const selected = await open({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "그림", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
 /** 파일 선택 창을 띄운다. 취소하면 null. */
 export async function pickDocumentPath(): Promise<string | null> {
   const selected = await open({

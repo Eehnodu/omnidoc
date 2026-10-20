@@ -38,7 +38,7 @@ async fn save_hwpx_document(doc: model::FlowDocument, path: PathBuf) -> Result<(
     tauri::async_runtime::spawn_blocking(move || {
         let id = doc.source.ok_or("이 문서는 아직 HWPX로 저장할 수 없습니다. (HWP 문서 저장은 준비 중)")?;
         let original = packages::get(id).ok_or("원본 문서를 다시 열어 주세요. (열어 둔 지 오래되어 원본을 비웠습니다)")?;
-        let bytes = formats::hwpx_write::write(&original, &doc)?;
+        let bytes = formats::hwpx_write::write(&original, &doc, &images::bytes_of)?;
         let tmp = path.with_extension("hwpx.omnidoc-tmp");
         std::fs::write(&tmp, &bytes).map_err(|e| format!("저장하지 못했습니다: {e}"))?;
         std::fs::rename(&tmp, &path).map_err(|e| {
@@ -55,6 +55,36 @@ async fn read_hwp_document(path: PathBuf) -> Result<model::FlowDocument, String>
     tauri::async_runtime::spawn_blocking(move || formats::hwp::read(&path).map(with_image_urls))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// 문서에 넣을 그림 파일을 읽어 보관한다. 화면은 받은 열쇠로 그림을 그리고, 저장할 때 패키지에 넣는다.
+#[derive(serde::Serialize)]
+struct LoadedImage {
+    /// 그림 열쇠 (문서 images 값으로 쓴다)
+    image: String,
+    /// 픽셀 크기
+    width: u32,
+    height: u32,
+}
+
+#[tauri::command]
+async fn load_image(path: PathBuf) -> Result<LoadedImage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).map_err(|e| format!("그림을 열 수 없습니다: {e}"))?;
+        let size = imagesize::blob_size(&bytes).map_err(|_| "그림 형식을 알 수 없습니다.".to_string())?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            "webp" => "image/webp",
+            _ => return Err("PNG · JPG · GIF · BMP 그림만 넣을 수 있습니다.".into()),
+        };
+        Ok(LoadedImage { image: images::add(mime.into(), bytes), width: size.width as u32, height: size.height as u32 })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// 그림은 JSON에 싣지 않고 omnidoc:// 주소로 따로 내준다 (그림 많은 문서도 빨리 열리게)
@@ -83,7 +113,8 @@ pub fn run() {
             read_text_document,
             read_hwpx_document,
             read_hwp_document,
-            save_hwpx_document
+            save_hwpx_document,
+            load_image
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
