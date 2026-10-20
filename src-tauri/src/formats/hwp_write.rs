@@ -26,7 +26,44 @@ const TAG_PARA_TEXT: u16 = 0x43;
 const TAG_PARA_CHAR_SHAPE: u16 = 0x44;
 const TAG_PARA_LINE_SEG: u16 = 0x45;
 const TAG_CTRL_HEADER: u16 = 0x47;
+const TAG_LIST_HEADER: u16 = 0x48;
 const TAG_PAGE_DEF: u16 = 0x49;
+const TAG_TABLE: u16 = 0x4D;
+
+/// 컨트롤 id (파일에는 리틀 엔디언 u32로 들어 있다: "tbl " → 20 6C 62 74)
+const fn ctrl_id(s: &[u8; 4]) -> u32 {
+    ((s[0] as u32) << 24) | ((s[1] as u32) << 16) | ((s[2] as u32) << 8) | s[3] as u32
+}
+const CTRL_TABLE: u32 = ctrl_id(b"tbl ");
+const CTRL_FOOTNOTE: u32 = ctrl_id(b"fn  ");
+const CTRL_ENDNOTE: u32 = ctrl_id(b"en  ");
+const CTRL_AUTO_NUMBER: u32 = ctrl_id(b"atno");
+const CTRL_GSO: u32 = ctrl_id(b"gso ");
+const SHAPE_PICTURE: u32 = ctrl_id(b"$pic");
+const TAG_BIN_DATA: u16 = 0x12;
+const TAG_SHAPE_COMPONENT: u16 = 0x4C;
+const TAG_SHAPE_PICTURE: u16 = 0x55;
+
+/// 편집으로 넣은 그림 하나 (BinData에 새로 넣는다)
+struct NewBin {
+    image: String,
+    /// BIN_DATA 순서 (1부터, 그림 정보가 가리킨다)
+    bin_id: u16,
+    /// BinData 스트림 번호 (BIN000N)
+    storage_id: u16,
+    ext: &'static str,
+    bytes: Vec<u8>,
+    /// 원본 픽셀 크기
+    px: (u32, u32),
+}
+
+/// 그림 값 → (MIME, 바이트)
+pub type ImageSource<'a> = &'a dyn Fn(&str) -> Option<(String, Vec<u8>)>;
+
+/// 확장 컨트롤의 글자 레코드 표현: 코드, id(2글자), 빈 4글자, 코드
+fn ctrl_text(code: u16, id: u32) -> [u16; 8] {
+    [code, (id & 0xFFFF) as u16, (id >> 16) as u16, 0, 0, 0, 0, code]
+}
 
 /// 문단 글자 수의 최상위 비트: 목록의 마지막 문단
 const LAST_IN_LIST: u32 = 0x8000_0000;
@@ -112,7 +149,7 @@ fn read_stream<R: Read + std::io::Seek>(cfb: &mut cfb::CompoundFile<R>, path: &s
 }
 
 /// 원본 HWP(바이트)와 고친 문서로 새 HWP를 만든다
-pub fn write(original: &[u8], doc: &FlowDocument) -> Result<Vec<u8>, String> {
+pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result<Vec<u8>, String> {
     let mut cfb = cfb::CompoundFile::open(Cursor::new(original)).map_err(|_| "원본 HWP를 열 수 없습니다.".to_string())?;
     let file_header = read_stream(&mut cfb, "/FileHeader")?;
     let flags = u32_at(&file_header, 36);
@@ -135,10 +172,40 @@ pub fn write(original: &[u8], doc: &FlowDocument) -> Result<Vec<u8>, String> {
     }
     let recs = parts.iter().map(|p| rec_list(p)).collect::<Result<Vec<_>, _>>()?;
 
-    let mut ctx = Ctx { parts: &parts, recs: &recs, doc, extras: Vec::new() };
+    // 편집으로 넣은 그림: 기존 BIN_DATA 뒤 번호와 새 BinData 스트림 번호를 붙인다
+    let info = &parts[0];
+    let bin_recs: Vec<&Rec> = recs[0].iter().filter(|r| r.tag == TAG_BIN_DATA).collect();
+    let mut next_storage = bin_recs.iter().map(|r| u16_at(&info[r.data_start..r.end], 2)).max().unwrap_or(0);
+    let mut new_bins: Vec<NewBin> = Vec::new();
+    for image in new_pictures(doc) {
+        let Some((mime, bytes)) = doc.images.get(&image).and_then(|v| images(v)) else {
+            return Err("넣은 그림을 찾을 수 없습니다. 그림을 다시 넣어 주세요.".into());
+        };
+        let size = imagesize::blob_size(&bytes).map_err(|_| "그림 크기를 알 수 없습니다.".to_string())?;
+        next_storage += 1;
+        new_bins.push(NewBin {
+            image,
+            bin_id: (bin_recs.len() + new_bins.len() + 1) as u16,
+            storage_id: next_storage,
+            ext: match mime.as_str() {
+                "image/jpeg" => "jpg",
+                "image/gif" => "gif",
+                "image/bmp" => "bmp",
+                _ => "png",
+            },
+            bytes,
+            px: (size.width as u32, size.height as u32),
+        });
+    }
+
+    let mut ctx = Ctx { parts: &parts, recs: &recs, doc, extras: Vec::new(), new_bins: &new_bins };
     ctx.extras = ctx.header_footer_lists()?;
 
     let mut streams: Vec<(String, Vec<u8>)> = vec![("/DocInfo".into(), pack(&write_doc_info(&ctx)?)?)];
+    let mut added_streams: Vec<(String, Vec<u8>)> = Vec::new();
+    for b in &new_bins {
+        added_streams.push((format!("/BinData/BIN{:04X}.{}", b.storage_id, b.ext), pack(&b.bytes)?));
+    }
     for (i, section) in doc.sections.iter().enumerate() {
         let mut bytes = ctx.paragraphs_bytes(&section.paragraphs, 0)?;
         patch_page_def(&mut bytes, &section.page)?;
@@ -164,6 +231,14 @@ pub fn write(original: &[u8], doc: &FlowDocument) -> Result<Vec<u8>, String> {
         let mut s = out.create_stream(&path).map_err(|e| format!("{path}: {e}"))?;
         s.write_all(&data).map_err(|e| e.to_string())?;
     }
+    // 새 그림 스트림 (그림 저장소가 없던 문서면 만든다)
+    if !added_streams.is_empty() && !out.is_storage("/BinData") {
+        out.create_storage("/BinData").map_err(|e| e.to_string())?;
+    }
+    for (path, data) in &added_streams {
+        let mut s = out.create_stream(path).map_err(|e| format!("{path}: {e}"))?;
+        s.write_all(data).map_err(|e| e.to_string())?;
+    }
     out.flush().map_err(|e| e.to_string())?;
     Ok(out.into_inner().into_inner())
 }
@@ -173,6 +248,7 @@ struct Ctx<'a> {
     parts: &'a [Vec<u8>],
     recs: &'a [Vec<Rec>],
     doc: &'a FlowDocument,
+    new_bins: &'a [NewBin],
     /// 고친 머리말 · 꼬리말 목록 (원본 위치, 새 바이트)
     extras: Vec<(Src, Vec<u8>)>,
 }
@@ -283,16 +359,47 @@ impl Ctx<'_> {
         Ok(out)
     }
 
-    /// 개체 컨트롤 레코드들. 안쪽 문단 목록을 바꿔 끼운다.
+    /// 개체 컨트롤 레코드들 (컨트롤 머리 깊이 level). 새 개체는 새로 쓴다.
+    fn object_bytes_at(&self, inline: &Inline, level: u16) -> Result<Vec<u8>, String> {
+        match inline {
+            Inline::Table(t) if t.src.is_none() || t.dirty => self.table_bytes(t, level),
+            Inline::Note { src: None, endnote, paragraphs, .. } => self.note_bytes(*endnote, paragraphs, level),
+            Inline::Shape(sh @ Shape { kind: ShapeKind::Picture { image, .. }, src: None, .. }) => {
+                let bin = self.new_bins.iter().find(|b| b.image == *image).ok_or("넣은 그림을 찾을 수 없습니다.")?;
+                Ok(picture_bytes(sh, bin, level))
+            }
+            Inline::AutoNumber { src: None, kind, format, number, prefix, suffix, .. } => {
+                let mut d = vec![0u8; 16];
+                put_u32(&mut d, 0, CTRL_AUTO_NUMBER);
+                let kind = match kind {
+                    AutoNumberKind::Page => 0,
+                    AutoNumberKind::Footnote => 1,
+                    AutoNumberKind::Endnote => 2,
+                    AutoNumberKind::Picture => 3,
+                    AutoNumberKind::Table => 4,
+                    AutoNumberKind::Equation => 5,
+                };
+                put_u32(&mut d, 4, kind | (number_format_code(*format) << 4));
+                put_u16(&mut d, 8, *number as u16);
+                put_u16(&mut d, 12, prefix.encode_utf16().next().unwrap_or(0));
+                put_u16(&mut d, 14, suffix.encode_utf16().next().unwrap_or(0));
+                Ok(record(TAG_CTRL_HEADER, level, &d))
+            }
+            _ => self.object_bytes(inline),
+        }
+    }
+
+    /// 원본에 있는 개체 컨트롤 레코드들. 안쪽 문단 목록을 바꿔 끼운다.
     fn object_bytes(&self, inline: &Inline) -> Result<Vec<u8>, String> {
         let Some(src) = inline_src(inline) else {
-            return Err("새로 넣은 표 · 그림 · 각주는 아직 HWP로 저장할 수 없습니다. HWPX로 저장해 주세요.".into());
+            return Err("새로 넣은 그림은 아직 HWP로 저장할 수 없습니다. HWPX로 저장해 주세요.".into());
         };
         let mut reps = Vec::new();
         match inline {
             Inline::Table(t) => {
                 if t.dirty {
-                    return Err("줄 · 칸을 바꾼 표는 아직 HWP로 저장할 수 없습니다. HWPX로 저장해 주세요.".into());
+                    let level = self.rec_at(self.part(src), src.start).map(|k| self.recs[self.part(src)][k].level).unwrap_or(1);
+                    return self.table_bytes(t, level);
                 }
                 for cell in t.rows.iter().flatten() {
                     if let Some(list) = cell.list {
@@ -340,6 +447,200 @@ impl Ctx<'_> {
             }
         }
         Ok(())
+    }
+
+    /// 문서 안 첫 레코드(견본): 컨트롤 id가 ctrl인 컨트롤 머리, 또는 태그가 tag인 레코드
+    fn sample_record(&self, tag: u16, ctrl: Option<u32>) -> Option<Vec<u8>> {
+        for part in 1..self.parts.len() {
+            for r in &self.recs[part] {
+                let d = &self.parts[part][r.data_start..r.end];
+                if r.tag == tag && ctrl.is_none_or(|c| u32_at(d, 0) == c) {
+                    return Some(d.to_vec());
+                }
+            }
+        }
+        None
+    }
+
+    /// 표 (새 표 · 줄 · 칸을 바꾼 표)를 컨트롤 머리 · 표 · 칸 목록으로 쓴다
+    fn table_bytes(&self, t: &Table, level: u16) -> Result<Vec<u8>, String> {
+        let rows = t.rows.len();
+        let cols = t.col_widths.len().max(1);
+        let height: i32 = t
+            .rows
+            .iter()
+            .map(|row| row.iter().filter(|c| c.row_span <= 1).map(|c| c.height).max().unwrap_or(1000))
+            .sum();
+        let fill = t.border_fill.unwrap_or(1) as u16;
+
+        // 원본 표가 있으면 그 레코드를, 없으면 문서의 다른 표를, 그것도 없으면 사양 기본값을 바탕으로
+        let original = t.src.and_then(|src| {
+            let part = self.part(src);
+            let i = self.rec_at(part, src.start)?;
+            Some((part, i))
+        });
+        let mut head = match original {
+            Some((part, i)) => self.parts[part][self.recs[part][i].data_start..self.recs[part][i].end].to_vec(),
+            None => self.sample_record(TAG_CTRL_HEADER, Some(CTRL_TABLE)).unwrap_or_else(|| {
+                let mut d = vec![0u8; 44];
+                put_u32(&mut d, 4, 0x082A_2211);
+                for k in 0..4 {
+                    put_u16(&mut d, 28 + k * 2, 283);
+                }
+                d
+            }),
+        };
+        put_u32(&mut head, 0, CTRL_TABLE);
+        put_i32(&mut head, 16, t.width);
+        put_i32(&mut head, 20, height);
+        if original.is_none() {
+            // 새 표는 글자처럼 취급 (화면 모델과 같게)
+            let attr = u32_at(&head, 4);
+            put_u32(&mut head, 4, attr | 1);
+        }
+        let mut out = record(TAG_CTRL_HEADER, level, &head);
+
+        // 원본 표의 캡션 목록(표 레코드 앞)은 그대로 옮긴다
+        let (table_base, first_cell_lh) = match original {
+            Some((part, i)) => {
+                let recs = &self.recs[part];
+                let kids = child_indices(recs, i);
+                let table_at = kids.iter().position(|&k| recs[k].tag == TAG_TABLE).ok_or("표 레코드가 없습니다.")?;
+                if table_at > 0 {
+                    let from = recs[kids[0]].start;
+                    let to = recs[kids[table_at]].start;
+                    let mut reps = Vec::new();
+                    if let Some(caption) = &t.caption {
+                        self.paragraph_reps(&caption.paragraphs, &mut reps)?;
+                    }
+                    out.extend(self.splice(Src { part: part as u32, start: from as u32, end: to as u32 }, reps)?);
+                }
+                let tr = recs[kids[table_at]];
+                let lh = kids.iter().find(|&&k| recs[k].tag == TAG_LIST_HEADER && recs[k].start > tr.start).map(|&k| {
+                    let r = recs[k];
+                    self.parts[part][r.data_start..r.end].to_vec()
+                });
+                (Some(self.parts[part][tr.data_start..tr.end].to_vec()), lh)
+            }
+            None => (self.sample_record(TAG_TABLE, None), None),
+        };
+        let base = table_base.unwrap_or_else(|| {
+            let mut d = vec![0u8; 18];
+            put_u32(&mut d, 0, 0x0000_0006);
+            put_u16(&mut d, 10, 510);
+            put_u16(&mut d, 12, 510);
+            put_u16(&mut d, 14, 141);
+            put_u16(&mut d, 16, 141);
+            d
+        });
+        let mut table = base[..18.min(base.len())].to_vec();
+        table.resize(18, 0);
+        let attr = u32_at(&table, 0);
+        put_u32(&mut table, 0, if t.repeat_rows > 0 { attr | 4 } else { attr & !4 });
+        put_u16(&mut table, 4, rows as u16);
+        put_u16(&mut table, 6, cols as u16);
+        for row in &t.rows {
+            table.extend_from_slice(&(row.len() as u16).to_le_bytes());
+        }
+        table.extend_from_slice(&fill.to_le_bytes());
+        table.extend_from_slice(&0u16.to_le_bytes()); // 영역 속성 개수
+        out.extend(record(TAG_TABLE, level + 1, &table));
+
+        // 칸: 목록 머리(칸 속성) + 문단들
+        let cell_template = first_cell_lh.or_else(|| self.sample_cell_list_header());
+        let mut taken = vec![vec![false; cols]; rows];
+        for (r, row) in t.rows.iter().enumerate() {
+            let mut c = 0;
+            for cell in row {
+                while c < cols && taken[r][c] {
+                    c += 1;
+                }
+                let (cs, rs) = (cell.col_span.max(1) as usize, cell.row_span.max(1) as usize);
+                for rr in r..(r + rs).min(rows) {
+                    for cc in c..(c + cs).min(cols) {
+                        taken[rr][cc] = true;
+                    }
+                }
+                let width: i32 = t.col_widths.iter().skip(c).take(cs).sum();
+                let mut lh = cell
+                    .list
+                    .and_then(|list| {
+                        let part = self.part(list);
+                        let k = self.rec_at(part, list.start)?;
+                        let rec = self.recs[part][k];
+                        Some(self.parts[part][rec.data_start..rec.end].to_vec())
+                    })
+                    .or_else(|| cell_template.clone())
+                    .unwrap_or_else(|| vec![0u8; 46]);
+                lh.resize(lh.len().max(38), 0);
+                let mut attr = u32_at(&lh, 4);
+                attr = set_bits(attr, 5, 6, match cell.v_align {
+                    VAlign::Top => 0,
+                    VAlign::Middle => 1,
+                    VAlign::Bottom => 2,
+                });
+                attr |= 1 << 16; // 칸 여백 따로 지정
+                attr = set_bits(attr, 18, 18, (r < t.repeat_rows) as u32);
+                put_u32(&mut lh, 0, cell.paragraphs.len().max(1) as u32);
+                put_u32(&mut lh, 4, attr);
+                put_u16(&mut lh, 8, c as u16);
+                put_u16(&mut lh, 10, r as u16);
+                put_u16(&mut lh, 12, cs as u16);
+                put_u16(&mut lh, 14, rs as u16);
+                put_i32(&mut lh, 16, width);
+                put_i32(&mut lh, 20, cell.height);
+                let [top, right, bottom, left] = cell.padding;
+                put_u16(&mut lh, 24, left as u16);
+                put_u16(&mut lh, 26, right as u16);
+                put_u16(&mut lh, 28, top as u16);
+                put_u16(&mut lh, 30, bottom as u16);
+                put_u16(&mut lh, 32, cell.border_fill.map(|f| f as u16).unwrap_or(fill));
+                put_i32(&mut lh, 34, width);
+                out.extend(record(TAG_LIST_HEADER, level + 1, &lh));
+                let paras: Vec<Paragraph> = cell
+                    .paragraphs
+                    .iter()
+                    .map(|p| {
+                        let mut q = p.clone();
+                        q.page_break = false;
+                        q
+                    })
+                    .collect();
+                out.extend(self.paragraphs_bytes(&paras, level + 1)?);
+                c += cs;
+            }
+        }
+        Ok(out)
+    }
+
+    fn sample_cell_list_header(&self) -> Option<Vec<u8>> {
+        for part in 1..self.parts.len() {
+            let recs = &self.recs[part];
+            for (i, r) in recs.iter().enumerate() {
+                if r.tag == TAG_TABLE {
+                    if let Some(lh) = recs[i + 1..].iter().find(|x| x.tag == TAG_LIST_HEADER && x.level == r.level) {
+                        return Some(self.parts[part][lh.data_start..lh.end].to_vec());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 새 각주 · 미주: 컨트롤 머리(번호 · 앞뒤 장식 · 번호 모양) + 목록 머리 + 문단들
+    fn note_bytes(&self, endnote: bool, paragraphs: &[Paragraph], level: u16) -> Result<Vec<u8>, String> {
+        let id = if endnote { CTRL_ENDNOTE } else { CTRL_FOOTNOTE };
+        let mut head = self.sample_record(TAG_CTRL_HEADER, Some(id)).unwrap_or_else(|| vec![0u8; 20]);
+        put_u32(&mut head, 0, id);
+        if head.len() >= 12 {
+            put_u16(&mut head, 10, if endnote { '.' as u16 } else { ')' as u16 });
+        }
+        let mut out = record(TAG_CTRL_HEADER, level, &head);
+        let mut lh = vec![0u8; 16];
+        put_u32(&mut lh, 0, paragraphs.len().max(1) as u32);
+        out.extend(record(TAG_LIST_HEADER, level + 1, &lh));
+        out.extend(self.paragraphs_bytes(paragraphs, level + 1)?);
+        Ok(out)
     }
 
     /// 컨트롤의 글자 레코드 표현 (8글자). 원본 문단의 글자 레코드에서 그 컨트롤 자리를 찾아 옮긴다.
@@ -397,7 +698,7 @@ impl Ctx<'_> {
         let mut ctrls: Vec<u8> = Vec::new();
         let mut mask: u32 = 0;
         let mut style_now = p.char_style;
-        let mut set_style = |shapes: &mut Vec<(u32, u32)>, pos: usize, style: u32| {
+        let set_style = |shapes: &mut Vec<(u32, u32)>, pos: usize, style: u32| {
             if shapes.last().map(|s| s.1) != Some(style) {
                 if shapes.last().is_some_and(|s| s.0 == pos as u32) {
                     shapes.pop();
@@ -441,13 +742,19 @@ impl Ctx<'_> {
                     mask |= 1 << code.min(31);
                 }
                 other => {
-                    let src = inline_src(other)
-                        .ok_or("새로 넣은 표 · 그림 · 각주는 아직 HWP로 저장할 수 없습니다. HWPX로 저장해 주세요.")?;
                     set_style(&mut shapes, units.len(), object_style(other).unwrap_or(style_now));
-                    let ctrl = self.ctrl_units(src)?;
+                    let ctrl = match (other, inline_src(other)) {
+                        // 새로 만든 개체: 컨트롤 글자를 새로 쓴다
+                        (Inline::Table(_), None) => ctrl_text(11, CTRL_TABLE),
+                        (Inline::Note { endnote, .. }, None) => ctrl_text(17, if *endnote { CTRL_ENDNOTE } else { CTRL_FOOTNOTE }),
+                        (Inline::AutoNumber { .. }, None) => ctrl_text(18, CTRL_AUTO_NUMBER),
+                        (Inline::Shape(Shape { kind: ShapeKind::Picture { .. }, .. }), None) => ctrl_text(11, CTRL_GSO),
+                        (_, Some(src)) => self.ctrl_units(src)?,
+                        _ => return Err("새로 넣은 그림은 아직 HWP로 저장할 수 없습니다. HWPX로 저장해 주세요.".into()),
+                    };
                     mask |= 1 << ctrl[0].min(31);
                     units.extend_from_slice(&ctrl);
-                    ctrls.extend(self.object_bytes(other)?);
+                    ctrls.extend(self.object_bytes_at(other, level + 1)?);
                 }
             }
         }
@@ -497,6 +804,82 @@ impl Ctx<'_> {
     }
 }
 
+/// 문서에 새로 넣은 그림들 (원본 위치가 없는 그림 개체)
+fn new_pictures(doc: &FlowDocument) -> Vec<String> {
+    fn paras(ps: &[Paragraph], out: &mut Vec<String>) {
+        for p in ps {
+            for i in &p.inlines {
+                match i {
+                    Inline::Shape(Shape { kind: ShapeKind::Picture { image, .. }, src: None, .. }) if !out.contains(image) => out.push(image.clone()),
+                    Inline::Table(t) => t.rows.iter().flatten().for_each(|c| paras(&c.paragraphs, out)),
+                    Inline::Note { paragraphs, .. } => paras(paragraphs, out),
+                    Inline::Shape(s) => {
+                        if let Some(t) = &s.text {
+                            paras(&t.paragraphs, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for s in &doc.sections {
+        paras(&s.paragraphs, &mut out);
+        for hf in s.headers.iter().chain(&s.footers) {
+            paras(&hf.paragraphs, &mut out);
+        }
+    }
+    out
+}
+
+/// 새 그림 개체: 개체 머리(글자처럼 취급) + 그리기 개체 공통 정보 + 그림 정보
+fn picture_bytes(s: &Shape, bin: &NewBin, level: u16) -> Vec<u8> {
+    let (w, h) = (s.width.max(1), s.height.max(1));
+    let instance = 0x2000_0000 | (bin.bin_id as u32);
+
+    let mut head = vec![0u8; 44];
+    put_u32(&mut head, 0, CTRL_GSO);
+    put_u32(&mut head, 4, 0x042A_2311);
+    put_i32(&mut head, 16, w);
+    put_i32(&mut head, 20, h);
+    put_u32(&mut head, 36, instance);
+    let mut out = record(TAG_CTRL_HEADER, level, &head);
+
+    // 그리기 개체 공통: id 두 번, 묶음 안 위치, 크기, 회전 중심, 변환 행렬(이동 + 크기 · 회전 한 쌍, 모두 단위 행렬)
+    let mut comp = vec![0u8; 196];
+    put_u32(&mut comp, 0, SHAPE_PICTURE);
+    put_u32(&mut comp, 4, SHAPE_PICTURE);
+    put_u16(&mut comp, 18, 1);
+    for at in [20, 28] {
+        put_i32(&mut comp, at, w);
+        put_i32(&mut comp, at + 4, h);
+    }
+    put_u32(&mut comp, 36, 0x2408_0000);
+    put_i32(&mut comp, 42, w / 2);
+    put_i32(&mut comp, 46, h / 2);
+    put_u16(&mut comp, 50, 1);
+    for m in 0..3 {
+        let at = 52 + m * 48;
+        comp[at..at + 8].copy_from_slice(&1f64.to_le_bytes());
+        comp[at + 32..at + 40].copy_from_slice(&1f64.to_le_bytes());
+    }
+    out.extend(record(TAG_SHAPE_COMPONENT, level + 1, &comp));
+
+    // 그림: 테두리 없음, 네 모서리, 자르기(원본 픽셀 × 75 = 자르지 않음), 그림 정보(BinData 번호)
+    let mut pic = vec![0u8; 78];
+    for (k, (x, y)) in [(0, 0), (w, 0), (w, h), (0, h)].into_iter().enumerate() {
+        put_i32(&mut pic, 12 + k * 8, x);
+        put_i32(&mut pic, 16 + k * 8, y);
+    }
+    put_i32(&mut pic, 52, (bin.px.0 * 75) as i32);
+    put_i32(&mut pic, 56, (bin.px.1 * 75) as i32);
+    put_u16(&mut pic, 71, bin.bin_id);
+    put_u32(&mut pic, 74, instance);
+    out.extend(record(TAG_SHAPE_PICTURE, level + 2, &pic));
+    out
+}
+
 fn child_indices(recs: &[Rec], i: usize) -> Vec<usize> {
     let level = recs[i].level;
     let mut j = i + 1;
@@ -541,6 +924,27 @@ fn inline_src(inline: &Inline) -> Option<Src> {
         Inline::AutoNumber { src, .. } | Inline::Note { src, .. } => *src,
         Inline::Hidden { src } => Some(*src),
         _ => None,
+    }
+}
+
+/// 번호 모양 → HWP 번호 모양 번호 (NumberFormat::from_hwp의 반대)
+fn number_format_code(f: NumberFormat) -> u32 {
+    match f {
+        NumberFormat::Digit => 0,
+        NumberFormat::CircledDigit => 1,
+        NumberFormat::RomanUpper => 2,
+        NumberFormat::RomanLower => 3,
+        NumberFormat::LatinUpper => 4,
+        NumberFormat::LatinLower => 5,
+        NumberFormat::CircledLatinUpper => 6,
+        NumberFormat::CircledLatinLower => 7,
+        NumberFormat::Hangul => 8,
+        NumberFormat::CircledHangul => 9,
+        NumberFormat::HangulJamo => 10,
+        NumberFormat::CircledHangulJamo => 11,
+        NumberFormat::HangulNumber => 12,
+        NumberFormat::HanjaNumber => 13,
+        NumberFormat::CircledHanjaNumber => 14,
     }
 }
 
@@ -734,6 +1138,25 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
     let face_level = face_recs.first().map(|r| r.level).unwrap_or(1);
     let level_of = |i: Option<usize>, fallback: u16| i.map(|i| recs[i].level).unwrap_or(fallback);
 
+    // 새 그림의 BIN_DATA: 속성(포함 · 문서 압축 설정 따름) · 스트림 번호 · 확장자
+    let new_bin_recs: Vec<Vec<u8>> = ctx
+        .new_bins
+        .iter()
+        .map(|b| {
+            let mut d = Vec::new();
+            d.extend_from_slice(&1u16.to_le_bytes());
+            d.extend_from_slice(&b.storage_id.to_le_bytes());
+            let ext: Vec<u16> = b.ext.encode_utf16().collect();
+            d.extend_from_slice(&(ext.len() as u16).to_le_bytes());
+            for u in ext {
+                d.extend_from_slice(&u.to_le_bytes());
+            }
+            d
+        })
+        .collect();
+    let bin_count = recs.iter().filter(|r| r.tag == TAG_BIN_DATA).count();
+    let last_bin = last_of(TAG_BIN_DATA).or_else(|| recs.iter().position(|r| r.tag == TAG_ID_MAPPINGS));
+
     let mut out = Vec::with_capacity(data.len() + 1024);
     for (i, r) in recs.iter().enumerate() {
         // 글머리표가 하나도 없던 문서는 문단 모양 목록 앞에 새 글머리표를 둔다
@@ -747,6 +1170,7 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
             for (lang, fonts) in new_fonts.iter().enumerate() {
                 put_u32(&mut d, 4 + lang * 4, (counts[lang] + fonts.len()) as u32);
             }
+            put_u32(&mut d, 0, (bin_count + new_bin_recs.len()) as u32);
             put_u32(&mut d, 32, (fill_count + new_fills.len()) as u32);
             put_u32(&mut d, 36, (char_count + new_chars.len()) as u32);
             put_u32(&mut d, 48, bullet_chars.len() as u32);
@@ -754,6 +1178,11 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
             out.extend(record(r.tag, r.level, &d));
         } else {
             out.extend_from_slice(&data[r.start..r.end]);
+        }
+        if Some(i) == last_bin {
+            for b in &new_bin_recs {
+                out.extend(record(TAG_BIN_DATA, r.level, b));
+            }
         }
         for (lang, end) in face_ends.iter().enumerate() {
             if *end == Some(i) {
@@ -948,7 +1377,7 @@ mod tests {
         for name in ["hello_world.hwp", "outline.hwp", "draw_text.hwp", "group_with_draw_text.hwp"] {
             let bytes = sample(name);
             let doc = hwp::read_from(Cursor::new(bytes.clone())).unwrap();
-            let saved = write(&bytes, &doc).unwrap();
+            let saved = write(&bytes, &doc, &no_images).unwrap();
             let back = hwp::read_from(Cursor::new(saved)).unwrap();
             assert_eq!(texts(&back), texts(&doc), "{name}");
         }
@@ -975,7 +1404,7 @@ mod tests {
         added.dirty = true;
         doc.sections[0].paragraphs.insert(1, added);
 
-        let saved = write(&bytes, &doc).unwrap();
+        let saved = write(&bytes, &doc, &no_images).unwrap();
         let back = hwp::read_from(Cursor::new(saved)).unwrap();
         assert_eq!(texts(&back)[0], "고친 첫 문단 굵은 빨강");
         assert_eq!(texts(&back)[1], "새 문단");
@@ -986,6 +1415,114 @@ mod tests {
         assert_eq!(back.para_styles[&pnext].left, 1000);
         // 구역 정의(첫 문단 컨트롤)가 살아 있어 용지 크기를 읽는다
         assert_eq!(back.sections[0].page.width, doc.sections[0].page.width);
+    }
+
+    fn no_images(_: &str) -> Option<(String, Vec<u8>)> {
+        None
+    }
+
+    #[test]
+    fn new_pictures_go_to_bin_data() {
+        let bytes = sample("hello_world.hwp");
+        let mut doc = hwp::read_from(Cursor::new(bytes.clone())).unwrap();
+        let png = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/32x32.png")).unwrap();
+        doc.images.insert("image9".into(), "key".into());
+        let pic = Shape {
+            kind: ShapeKind::Picture { image: "image9".into(), clip: None },
+            width: 2400,
+            height: 2400,
+            x: 0,
+            y: 0,
+            placement: None,
+            line: None,
+            fill: None,
+            shadow: None,
+            text: None,
+            rotation: 0.0,
+            src: None,
+        };
+        let mut p = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "그림 ".into(), link: None }, Inline::Shape(pic)]);
+        p.dirty = true;
+        doc.sections[0].paragraphs.push(p);
+        let source = |v: &str| (v == "key").then(|| ("image/png".to_string(), png.clone()));
+        let saved = write(&bytes, &doc, &source).unwrap();
+        let back = hwp::read_from(Cursor::new(saved)).unwrap();
+        let last = back.sections[0].paragraphs.last().unwrap();
+        let shape = last.inlines.iter().find_map(|i| if let Inline::Shape(s) = i { Some(s) } else { None }).expect("그림");
+        assert_eq!((shape.width, shape.height), (2400, 2400));
+        let ShapeKind::Picture { image, clip } = &shape.kind else { panic!("그림 개체") };
+        assert!(back.images[image].starts_with("data:image/png;base64,"), "BinData에서 그림을 읽는다");
+        assert!(clip.is_none(), "자르지 않은 그림");
+    }
+
+    fn text_para(text: &str) -> Paragraph {
+        let mut p = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: text.into(), link: None }]);
+        p.dirty = true;
+        p
+    }
+
+    #[test]
+    fn new_tables_and_footnotes() {
+        let bytes = sample("hello_world.hwp");
+        let mut doc = hwp::read_from(Cursor::new(bytes.clone())).unwrap();
+        let cell = |text: &str| Cell {
+            col_span: 1,
+            row_span: 1,
+            width: 10000,
+            height: 1500,
+            border_fill: None,
+            v_align: VAlign::Middle,
+            padding: [141, 510, 141, 510],
+            paragraphs: vec![text_para(text)],
+            list: None,
+            dirty: false,
+        };
+        let mut merged = cell("가");
+        merged.col_span = 2;
+        let table = Table {
+            width: 20000,
+            col_widths: vec![10000, 10000],
+            border_fill: Some(1),
+            rows: vec![vec![merged], vec![cell("다"), cell("라")]],
+            repeat_rows: 0,
+            caption: None,
+            src: None,
+            dirty: true,
+        };
+        let note = Inline::Note {
+            style: 0,
+            endnote: false,
+            paragraphs: vec![{
+                let mut p = Paragraph::new(
+                    0,
+                    0,
+                    false,
+                    vec![
+                        Inline::AutoNumber { style: 0, kind: AutoNumberKind::Footnote, format: NumberFormat::Digit, number: 1, prefix: String::new(), suffix: ")".into(), src: None },
+                        Inline::Text { style: 0, text: " 각주 글".into(), link: None },
+                    ],
+                );
+                p.dirty = true;
+                p
+            }],
+            src: None,
+            list: None,
+        };
+        let mut with_table = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "표 앞".into(), link: None }, Inline::Table(table), note]);
+        with_table.dirty = true;
+        doc.sections[0].paragraphs.push(with_table);
+
+        let saved = write(&bytes, &doc, &no_images).unwrap();
+        let back = hwp::read_from(Cursor::new(saved)).unwrap();
+        let last = back.sections[0].paragraphs.last().unwrap();
+        let t = last.inlines.iter().find_map(|i| if let Inline::Table(t) = i { Some(t) } else { None }).expect("표");
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.rows[0][0].col_span, 2);
+        assert_eq!(t.rows[1].len(), 2);
+        let first: String = t.rows[1][1].paragraphs[0].inlines.iter().filter_map(|i| if let Inline::Text { text, .. } = i { Some(text.as_str()) } else { None }).collect();
+        assert_eq!(first, "라");
+        let n = last.inlines.iter().find_map(|i| if let Inline::Note { paragraphs, .. } = i { Some(paragraphs) } else { None }).expect("각주");
+        assert!(matches!(&n[0].inlines[0], Inline::AutoNumber { kind: AutoNumberKind::Footnote, suffix, .. } if suffix == ")"));
     }
 
     /// 실제 문서: 모든 본문 문단을 새로 써서 저장해도 글이 같아야 한다 (저장소 밖 문서)
@@ -1012,7 +1549,7 @@ mod tests {
                     p.dirty = true;
                 }
             }
-            match write(&bytes, &doc).and_then(|saved| hwp::read_from(Cursor::new(saved))) {
+            match write(&bytes, &doc, &no_images).and_then(|saved| hwp::read_from(Cursor::new(saved))) {
                 Ok(back) if texts(&back) == texts(&doc) => println!("{name}: ok"),
                 Ok(_) => {
                     failed += 1;
@@ -1025,6 +1562,43 @@ mod tests {
             }
         }
         assert_eq!(failed, 0);
+    }
+
+    /// 진단: 개체 레코드 모양 (OMNIDOC_HWP_FILE)
+    #[test]
+    #[ignore]
+    fn print_object_records() {
+        let bytes = std::fs::read(std::env::var("OMNIDOC_HWP_FILE").unwrap()).unwrap();
+        let mut cfb = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+        let fh = read_stream(&mut cfb, "/FileHeader").unwrap();
+        println!("version {:#x}", u32_at(&fh, 32));
+        let raw = read_stream(&mut cfb, "/BodyText/Section0").unwrap();
+        let data = if u32_at(&fh, 36) & 1 != 0 { inflate(&raw).unwrap() } else { raw };
+        let recs = rec_list(&data).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for (i, r) in recs.iter().enumerate() {
+            let d = &data[r.data_start..r.end];
+            if r.tag == TAG_CTRL_HEADER {
+                let id = u32_at(d, 0).to_be_bytes();
+                let name = String::from_utf8_lossy(&id).to_string();
+                if !seen.insert(name.clone()) {
+                    continue;
+                }
+                println!("ctrl {name:?} level {} len {} data {:02x?}", r.level, d.len(), &d[..d.len().min(64)]);
+                for k in i + 1..recs.len().min(i + 8) {
+                    let c = recs[k];
+                    if c.level <= r.level {
+                        break;
+                    }
+                    let cd = &data[c.data_start..c.end];
+                    println!("   child tag {:#x} level {} len {} data {:02x?}", c.tag, c.level, cd.len(), &cd[..cd.len().min(80)]);
+                }
+            }
+            if r.tag == TAG_PARA_TEXT && seen.insert(format!("text{}", seen.len())) && seen.len() < 6 {
+                let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                println!("text {:?}", &units[..units.len().min(40)]);
+            }
+        }
     }
 
     /// 진단: 실제 문서의 문단 머리 값 (컨트롤 마스크 · 마지막 문단 표시)

@@ -76,6 +76,8 @@ const SHAPE_POLYGON: u32 = ctrl_id(b"$pol");
 const SHAPE_CURVE: u32 = ctrl_id(b"$cur");
 const SHAPE_CONTAINER: u32 = ctrl_id(b"$con");
 
+/// 파일 경로로 읽기 (테스트 · JSON 내보내기용. 앱은 원본을 보관하려고 read_from을 쓴다)
+#[allow(dead_code)]
 pub fn read(path: &Path) -> Result<FlowDocument, String> {
     let file = File::open(path).map_err(|e| format!("파일을 열 수 없습니다: {e}"))?;
     read_from(file)

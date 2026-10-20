@@ -66,7 +66,7 @@ async fn save_hwp_document(doc: model::FlowDocument, path: PathBuf) -> Result<()
     tauri::async_runtime::spawn_blocking(move || {
         let id = doc.source.ok_or("이 문서는 저장할 수 없습니다. (배포용 문서)")?;
         let original = packages::get(id).ok_or("원본 문서를 다시 열어 주세요. (열어 둔 지 오래되어 원본을 비웠습니다)")?;
-        let bytes = formats::hwp_write::write(&original, &doc)?;
+        let bytes = formats::hwp_write::write(&original, &doc, &images::bytes_of)?;
         write_atomically(&path, &bytes)
     })
     .await
