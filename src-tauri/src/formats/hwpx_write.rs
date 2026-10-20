@@ -451,13 +451,37 @@ impl Ctx<'_> {
             }
         };
 
+        // 형광펜은 글자(hp:t) 안의 시작 · 끝 표시. 글자 밖 개체를 만나면 끝내고 뒤에서 다시 시작한다.
+        let mut mark: Option<&str> = None;
         for inline in &p.inlines {
+            let next_mark = match inline {
+                Inline::Text { mark, .. } => mark.as_deref(),
+                Inline::Tab { .. } | Inline::LineBreak => mark,
+                _ => None,
+            };
+            if mark.is_some() && mark != next_mark {
+                if in_text {
+                    out.push_str("<hp:markpenEnd/>");
+                }
+                mark = None;
+            }
             match inline {
-                Inline::Text { style, text, .. } => {
+                Inline::Text { style, text, mark: m, .. } => {
+                    // 글자 묶음이 바뀌면 형광펜도 거기서 끝내고 새 묶음에서 다시 시작한다
+                    if mark.is_some() && run != Some(*style) {
+                        if in_text {
+                            out.push_str("<hp:markpenEnd/>");
+                        }
+                        mark = None;
+                    }
                     open_run(&mut out, &mut run, &mut in_text, *style);
                     if !in_text {
                         out.push_str("<hp:t>");
                         in_text = true;
+                    }
+                    if let (Some(color), None) = (m.as_deref(), mark) {
+                        out.push_str(&format!(r#"<hp:markpenBegin color="{color}"/>"#));
+                        mark = Some(color);
                     }
                     out.push_str(&escape(text));
                 }
@@ -494,6 +518,9 @@ impl Ctx<'_> {
                 }
             }
         }
+        if mark.is_some() && in_text {
+            out.push_str("<hp:markpenEnd/>");
+        }
         close_text(&mut out, &mut in_text);
         match run {
             Some(_) => out.push_str("</hp:run>"),
@@ -511,7 +538,7 @@ fn inline_src(inline: &Inline) -> Option<Src> {
         Inline::Shape(s) => s.src,
         Inline::Equation(e) => e.src,
         Inline::AutoNumber { src, .. } | Inline::Note { src, .. } => *src,
-        Inline::Hidden { src } => Some(*src),
+        Inline::Hidden { src, .. } => Some(*src),
         _ => None,
     }
 }
@@ -749,8 +776,16 @@ fn border_fill_xml(id: u32, f: &BorderFill) -> String {
         Some(c) => format!(r##"<hc:fillBrush><hc:winBrush faceColor="{c}" hatchColor="#999999" alpha="0"/></hc:fillBrush>"##),
         None => String::new(),
     };
+    // 대각선: 방향마다 켜고 끄며, 선 모양은 하나(hh:diagonal)
+    let on = |b: &Option<Border>| if b.is_some() { "CENTER" } else { "NONE" };
+    let diagonal = match f.slash.as_ref().or(f.back_slash.as_ref()) {
+        Some(_) => border("diagonal", if f.slash.is_some() { &f.slash } else { &f.back_slash }),
+        None => r##"<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/>"##.to_string(),
+    };
     format!(
-        r##"<hh:borderFill id="{id}" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"><hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>{}{}{}{}<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/>{fill}</hh:borderFill>"##,
+        r##"<hh:borderFill id="{id}" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"><hh:slash type="{}" Crooked="0" isCounter="0"/><hh:backSlash type="{}" Crooked="0" isCounter="0"/>{}{}{}{}{diagonal}{fill}</hh:borderFill>"##,
+        on(&f.slash),
+        on(&f.back_slash),
         border("leftBorder", &f.left),
         border("rightBorder", &f.right),
         border("topBorder", &f.top),
@@ -888,7 +923,29 @@ fn char_pr_xml(base: &str, id: u32, s: &CharStyle) -> String {
     for (_, key) in FONT_LANGS {
         xml = set_attr_all(&xml, "hh:spacing", key, &spacing);
     }
+    // 장평은 바뀌었을 때만 (언어마다 다른 원래 값을 지키려고)
+    let base_ratio = xml
+        .find("<hh:ratio")
+        .and_then(|at| attr_in(&xml[at..], "hangul"))
+        .and_then(|v| v.parse::<i32>().ok())
+        .unwrap_or(100);
+    if base_ratio != s.ratio {
+        let ratio = s.ratio.to_string();
+        for (_, key) in FONT_LANGS {
+            xml = set_attr_all(&xml, "hh:ratio", key, &ratio);
+        }
+    }
     xml
+}
+
+/// 태그 문자열에서 속성 값 (첫 태그만)
+fn attr_in(tag: &str, name: &str) -> Option<String> {
+    let end = tag.find('>')?;
+    let head = &tag[..end];
+    let key = format!(" {name}=\"");
+    let at = head.find(&key)? + key.len();
+    let close = head[at..].find('"')?;
+    Some(head[at..at + close].to_string())
 }
 
 fn para_pr_xml(base: &str, id: u32, s: &ParaStyle) -> String {
@@ -947,9 +1004,9 @@ mod tests {
         let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
         // 머리말 글을 바꾸고 문단을 하나 더한다
         let header = &mut doc.sections[0].headers[0];
-        header.paragraphs[0].inlines = vec![Inline::Text { style: 0, text: "새 머리말".into(), link: None }];
+        header.paragraphs[0].inlines = vec![Inline::Text { style: 0, text: "새 머리말".into(), link: None, mark: None }];
         header.paragraphs[0].dirty = true;
-        let mut second = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "둘째 줄".into(), link: None }]);
+        let mut second = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "둘째 줄".into(), link: None, mark: None }]);
         second.dirty = true;
         header.paragraphs.push(second);
         // 본문 셋째 문단 끝에 각주를 새로 단다
@@ -959,7 +1016,7 @@ mod tests {
             false,
             vec![
                 Inline::AutoNumber { style: 0, kind: AutoNumberKind::Footnote, format: NumberFormat::Digit, number: 2, prefix: String::new(), suffix: ")".into(), src: None },
-                Inline::Text { style: 0, text: " 새 각주".into(), link: None },
+                Inline::Text { style: 0, text: " 새 각주".into(), link: None, mark: None },
             ],
         );
         let p = &mut doc.sections[0].paragraphs[3];
@@ -1006,7 +1063,7 @@ mod tests {
         let png = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/32x32.png")).unwrap();
         doc.images.insert("image9".into(), "new-key".into());
         let pic = Shape {
-            kind: ShapeKind::Picture { image: "image9".into(), clip: None },
+            kind: ShapeKind::Picture { image: "image9".into(), clip: None, effect: None },
             width: 7500,
             height: 3000,
             x: 0,
@@ -1074,6 +1131,26 @@ mod tests {
     }
 
     #[test]
+    fn markpen_round_trip() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let p = &mut doc.sections[0].paragraphs[0];
+        p.inlines.retain(|i| matches!(i, Inline::Hidden { .. }));
+        p.inlines.push(Inline::Text { style: 0, text: "앞 ".into(), link: None, mark: None });
+        p.inlines.push(Inline::Text { style: 0, text: "칠한 글".into(), link: None, mark: Some("#FFFF00".into()) });
+        p.inlines.push(Inline::Text { style: 0, text: " 뒤".into(), link: None, mark: None });
+        p.dirty = true;
+        let saved = write(&bytes, &doc, &no_images).unwrap();
+        let back = hwpx::read_from(Cursor::new(saved)).unwrap();
+        let marked: Vec<(String, Option<String>)> = back.sections[0].paragraphs[0]
+            .inlines
+            .iter()
+            .filter_map(|i| if let Inline::Text { text, mark, .. } = i { Some((text.clone(), mark.clone())) } else { None })
+            .collect();
+        assert_eq!(marked, vec![("앞 ".into(), None), ("칠한 글".into(), Some("#FFFF00".into())), (" 뒤".into(), None)]);
+    }
+
+    #[test]
     fn edited_paragraphs_and_new_styles_round_trip() {
         let bytes = sample_bytes();
         let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
@@ -1096,6 +1173,11 @@ mod tests {
             superscript: false,
             subscript: false,
             letter_spacing: 0,
+            ratio: 100,
+            text_shadow: None,
+            outline: false,
+            emboss: false,
+            engrave: false,
             fonts: base.fonts.clone(),
             serif: base.serif,
             src: None,
@@ -1110,7 +1192,7 @@ mod tests {
             }
         }
         first.dirty = true;
-        let mut added = Paragraph::new(0, new_id, false, vec![Inline::Text { style: new_id, text: "새 문단".into(), link: None }]);
+        let mut added = Paragraph::new(0, new_id, false, vec![Inline::Text { style: new_id, text: "새 문단".into(), link: None, mark: None }]);
         added.dirty = true;
         doc.sections[0].paragraphs.insert(1, added);
         let count = doc.sections[0].paragraphs.len();
@@ -1142,9 +1224,9 @@ mod tests {
             .find_map(|i| if let Inline::Table(t) = i { Some(t) } else { None })
             .unwrap();
         let cell = &mut table.rows[1][0];
-        cell.paragraphs[0].inlines = vec![Inline::Text { style: 0, text: "칸 고침".into(), link: None }];
+        cell.paragraphs[0].inlines = vec![Inline::Text { style: 0, text: "칸 고침".into(), link: None, mark: None }];
         cell.paragraphs[0].dirty = true;
-        let extra = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "칸 둘째 줄".into(), link: None }]);
+        let extra = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "칸 둘째 줄".into(), link: None, mark: None }]);
         cell.paragraphs.push(extra);
 
         let saved = write(&bytes, &doc, &no_images).unwrap();
@@ -1217,7 +1299,7 @@ mod tests {
         let solid = Border { style: BorderStyle::Solid, width: 0.12, color: "#000000".into() };
         doc.border_fills.insert(
             fill_id,
-            BorderFill { left: Some(solid.clone()), right: Some(solid.clone()), top: Some(solid.clone()), bottom: Some(solid), background: Some("#FFEEDD".into()), src: None },
+            BorderFill { left: Some(solid.clone()), right: Some(solid.clone()), top: Some(solid.clone()), bottom: Some(solid), background: Some("#FFEEDD".into()), slash: None, back_slash: None, src: None },
         );
         let cell = |text: &str| Cell {
             col_span: 1,
@@ -1227,7 +1309,7 @@ mod tests {
             border_fill: Some(fill_id),
             v_align: VAlign::Middle,
             padding: [141, 510, 141, 510],
-            paragraphs: vec![Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: text.into(), link: None }])],
+            paragraphs: vec![Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: text.into(), link: None, mark: None }])],
             list: None,
             dirty: false,
         };
@@ -1335,6 +1417,7 @@ mod tests {
             bullet: None,
             border_fill: None,
             border_offset: [0; 4],
+            border_connect: false,
             tabs: vec![],
             auto_tab_right: false,
             src: None,

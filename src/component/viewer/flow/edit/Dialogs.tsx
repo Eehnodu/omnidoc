@@ -114,10 +114,15 @@ export function CharDialog({ style, onApply, onClose }: { style: CharStyle; onAp
             <input type="number" value={v.letterSpacing} min={-50} max={50} onChange={(e) => set({ letterSpacing: Number(e.target.value) })} />%
           </span>
         </Field>
+        <Field label="장평">
+          <span className="dialog__unit">
+            <input type="number" value={v.ratio ?? 100} min={50} max={200} onChange={(e) => set({ ratio: Math.min(200, Math.max(50, Number(e.target.value) || 100)) })} />%
+          </span>
+        </Field>
         <Field label="글자 색">
           <input type="color" value={v.color} onChange={(e) => set({ color: e.target.value.toUpperCase() })} />
         </Field>
-        <Field label="형광펜">
+        <Field label="음영 색">
           <span className="dialog__inline">
             <input type="checkbox" checked={!!v.shade} onChange={(e) => set({ shade: e.target.checked ? "#FFFF00" : null })} />
             {v.shade && <input type="color" value={v.shade} onChange={(e) => set({ shade: e.target.value.toUpperCase() })} />}

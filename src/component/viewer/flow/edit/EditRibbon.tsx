@@ -5,7 +5,9 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  Eraser,
   FileText,
+  Highlighter,
   ImagePlus,
   MessageSquareQuote,
   Italic,
@@ -23,7 +25,7 @@ import {
 } from "lucide-react";
 import { CharStyle, ParaStyle } from "../../../../types/flow";
 import { CharDialog, FONTS, looksSerif, PageDialog, ParaDialog } from "./Dialogs";
-import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, insertNote, isCollapsed, sectionOf, setPage } from "./model";
+import { applyCharStyle, applyMark, applyParaStyle, currentCharStyle, currentParaStyle, insertNote, isCollapsed, sectionOf, setPage } from "./model";
 import { Editor } from "./useEditor";
 import TableMenu from "./TableMenu";
 import { insertPicture } from "./objects";
@@ -46,6 +48,8 @@ const BULLET_INDENT = 1500;
 export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props) {
   const sel = editor.sel;
   const [dialog, setDialog] = useState<"char" | "para" | "page" | null>(null);
+  // 형광펜 색 (한글 기본 노랑)
+  const [markColor, setMarkColor] = useState("#FFFF00");
   // 한글과 같은 단축키: Alt+L 글자 모양, Alt+T 문단 모양
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -167,6 +171,38 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
           <span style={{ borderBottomColor: char?.color ?? "#000000" }}>가</span>
           <input type="color" value={char?.color ?? "#000000"} disabled={!sel} onChange={(e) => setChar({ color: e.target.value.toUpperCase() })} />
         </label>
+        <Tool
+          label="형광펜 (고른 글자에 칠하기)"
+          onClick={() => {
+            editor.apply((d, s) => applyMark(d, s, markColor));
+            refocus();
+          }}
+          disabled={!sel || isCollapsed(sel)}
+        >
+          <Highlighter size={16} style={{ color: markColor === "#FFFF00" ? undefined : markColor }} />
+        </Tool>
+        <label className="ribbon__color" title="형광펜 색">
+          <span style={{ borderBottomColor: markColor }}>펜</span>
+          <input
+            type="color"
+            value={markColor.toLowerCase()}
+            onChange={(e) => {
+              const color = e.target.value.toUpperCase();
+              setMarkColor(color);
+              if (sel && !isCollapsed(sel)) editor.apply((d, s) => applyMark(d, s, color));
+            }}
+          />
+        </label>
+        <Tool
+          label="형광펜 지우기"
+          onClick={() => {
+            editor.apply((d, s) => applyMark(d, s, null));
+            refocus();
+          }}
+          disabled={!sel || isCollapsed(sel)}
+        >
+          <Eraser size={16} />
+        </Tool>
         <Tool label="글자 모양 (Alt+L)" onClick={() => setDialog("char")} disabled={!char}>
           <Type size={16} />
         </Tool>

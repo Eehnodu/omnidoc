@@ -61,7 +61,7 @@ fn insert_text(p: &mut Paragraph, rng: &mut Rng, styles: &[u32]) {
         // 새 글자 조각 (그리지 않는 조각들 뒤에)
         let at = p.inlines.iter().take_while(|i| matches!(i, Inline::Hidden { .. })).count();
         let style = styles[rng.below(styles.len())];
-        p.inlines.insert(at, Inline::Text { style, text: word.into(), link: None });
+        p.inlines.insert(at, Inline::Text { style, text: word.into(), link: None, mark: None });
     } else {
         let k = texts[rng.below(texts.len())];
         if let Inline::Text { text, .. } = &mut p.inlines[k] {
@@ -131,7 +131,7 @@ fn mutate(doc: &mut FlowDocument, seed: u64, count: usize) {
                         let j = rng.below(cell.paragraphs.len());
                         insert_text(&mut cell.paragraphs[j], &mut rng, &char_ids);
                     } else {
-                        let mut q = Paragraph::new(0, 0, false, vec![Inline::Text { style: char_ids[0], text: "칸".into(), link: None }]);
+                        let mut q = Paragraph::new(0, 0, false, vec![Inline::Text { style: char_ids[0], text: "칸".into(), link: None, mark: None }]);
                         q.dirty = true;
                         cell.paragraphs.push(q);
                     }

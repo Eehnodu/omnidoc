@@ -352,6 +352,15 @@ fn parse_char_pr(cp: Node, fonts: &HashMap<String, Vec<Font>>) -> CharStyle {
         superscript: child(cp, NS_HH, "supscript").is_some(),
         subscript: child(cp, NS_HH, "subscript").is_some(),
         letter_spacing: child(cp, NS_HH, "spacing").and_then(|s| attr_i32(s, "hangul")).unwrap_or(0),
+        ratio: child(cp, NS_HH, "ratio").and_then(|s| attr_i32(s, "hangul")).filter(|r| *r > 0).unwrap_or(100),
+        text_shadow: child(cp, NS_HH, "shadow").filter(|s| s.attribute("type").is_some_and(|t| t != "NONE")).map(|s| TextShadow {
+            color: color(s.attribute("color")).unwrap_or_else(|| "#B2B2B2".into()),
+            x: attr_i32(s, "offsetX").unwrap_or(10),
+            y: attr_i32(s, "offsetY").unwrap_or(10),
+        }),
+        outline: child(cp, NS_HH, "outline").and_then(|o| o.attribute("type")).is_some_and(|t| t != "NONE"),
+        emboss: child(cp, NS_HH, "emboss").is_some(),
+        engrave: child(cp, NS_HH, "engrave").is_some(),
         fonts: faces,
         serif: hangul.is_some_and(|f| f.serif),
     }
@@ -416,6 +425,7 @@ fn parse_para_pr(pp: Node, bullets: &HashMap<u32, String>) -> ParaStyle {
                 [g("offsetTop"), g("offsetRight"), g("offsetBottom"), g("offsetLeft")]
             })
             .unwrap_or([0; 4]),
+        border_connect: border.is_some_and(|b| b.attribute("connect") == Some("1")),
         tabs: Vec::new(),
         auto_tab_right: false,
     }
@@ -454,12 +464,17 @@ fn parse_border_fill(bf: Node) -> BorderFill {
                 .and_then(|c| color(c.attribute("value")))
         });
 
+    // 대각선: 모양은 hh:diagonal 하나, 방향마다 켜짐(hh:slash · hh:backSlash type이 NONE이 아님)
+    let diagonal = border("diagonal");
+    let on = |name: &str| child(bf, NS_HH, name).and_then(|n| n.attribute("type")).is_some_and(|t| t != "NONE");
     BorderFill {
         left: border("leftBorder"),
         right: border("rightBorder"),
         top: border("topBorder"),
         bottom: border("bottomBorder"),
         background,
+        slash: diagonal.clone().filter(|_| on("slash")),
+        back_slash: diagonal.filter(|_| on("backSlash")),
         src: None,
     }
 }
@@ -536,7 +551,26 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         })
         .unwrap_or_default();
 
-    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor }, outline_id, masters)
+    // 단 정의가 둘째부터 나오는 문단에서 단 설정이 바뀐다
+    let mut column_changes = Vec::new();
+    let mut seen_first = false;
+    for (i, p) in root.children().filter(|n| is(n, NS_HP, "p")).enumerate() {
+        for c in p.descendants().filter(|n| is(n, NS_HP, "colPr")) {
+            // 표 · 글상자 안 문단의 단 정의는 본문 단과 상관없다
+            if c.ancestors().any(|a| is(&a, NS_HP, "subList")) {
+                continue;
+            }
+            if !seen_first {
+                seen_first = true;
+                continue;
+            }
+            let count = attr_u32(c, "colCount").unwrap_or(1);
+            let columns = (count > 1).then(|| Columns { count, gap: attr_i32(c, "sameGap").unwrap_or(1134) });
+            column_changes.push(ColumnChange { paragraph: i, columns });
+        }
+    }
+
+    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor, column_changes }, outline_id, masters)
 }
 
 /// 구역 설정의 쪽 테두리/배경 · 첫 쪽 감추기
@@ -695,6 +729,8 @@ fn parse_page(pp: Node) -> Page {
 struct ParaState {
     inlines: Vec<Inline>,
     link: Option<String>,
+    /// 형광펜 (시작 ~ 끝이 여러 글자 묶음에 걸칠 수 있다)
+    mark: Option<String>,
     page_number_reset: Option<u32>,
     hide: Option<PageHide>,
 }
@@ -712,13 +748,13 @@ fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph
         .and_then(|r| attr_u32(r, "charPrIDRef"))
         .unwrap_or(0);
 
-    let mut st = ParaState { inlines: Vec::new(), link: None, page_number_reset: None, hide: None };
+    let mut st = ParaState { inlines: Vec::new(), link: None, mark: None, page_number_reset: None, hide: None };
     for run in p.children().filter(|n| is(n, NS_HP, "run")) {
         let char_style = attr_u32(run, "charPrIDRef").unwrap_or(0);
         for item in run.children().filter(|n| n.is_element()) {
             // 우리가 모르는 이름공간의 조각도 저장할 때 잃지 않게 둔다
             if item.tag_name().namespace() != Some(NS_HP) {
-                st.inlines.push(Inline::Hidden { src: src_of(item) });
+                st.inlines.push(Inline::Hidden { src: src_of(item), show: None });
                 continue;
             }
             let before = st.inlines.len();
@@ -741,6 +777,11 @@ fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph
             }
             if item.tag_name().name() != "t" {
                 remember_src(&mut st.inlines, before, src_of(item));
+                // 글자 겹치기 · 덧말은 편집하지 않고 그리기만 한다
+                let one = st.inlines.len() == before + 1;
+                if let (true, Some(Inline::Hidden { show, .. })) = (one, st.inlines.last_mut()) {
+                    *show = hwpx_shown(item, char_style);
+                }
             }
         }
     }
@@ -752,11 +793,32 @@ fn parse_paragraph(p: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Paragraph
     para
 }
 
+/// 글자 겹치기(hp:compose) · 덧말(hp:dutmal)의 그릴 내용
+fn hwpx_shown(n: Node, style: u32) -> Option<Shown> {
+    match n.tag_name().name() {
+        "compose" => {
+            let text = n.attribute("composeText").unwrap_or("").to_string();
+            (!text.is_empty()).then(|| Shown::Compose {
+                style,
+                text,
+                circle: n.attribute("circleType").unwrap_or("CHAR").to_string(),
+                spread: n.attribute("composeType") == Some("SPREAD"),
+                size: attr_i32(n, "charSz").unwrap_or(0),
+            })
+        }
+        "dutmal" => {
+            let text = |name: &str| child(n, NS_HP, name).and_then(|t| t.text()).unwrap_or("").to_string();
+            Some(Shown::Dutmal { style, main: text("mainText"), sub: text("subText"), below: n.attribute("posType") == Some("BOTTOM") })
+        }
+        _ => None,
+    }
+}
+
 /// 글자 묶음 안 조각 하나(표 · 도형 · 컨트롤 …)를 읽은 뒤: 개체 하나가 생겼으면 그 개체에 원본 위치를 달고,
 /// 아무것도 안 생겼으면(구역 정의 · 머리말 · 필드 등) 그리지 않는 조각으로 남긴다.
 fn remember_src(inlines: &mut Vec<Inline>, before: usize, src: Src) {
     match inlines.len() - before {
-        0 => inlines.push(Inline::Hidden { src }),
+        0 => inlines.push(Inline::Hidden { src, show: None }),
         1 => match inlines.last_mut() {
             Some(Inline::Table(t)) => t.src = Some(src),
             Some(Inline::Shape(s)) => s.src = Some(src),
@@ -831,32 +893,36 @@ fn external_url(command: &str) -> Option<String> {
 fn parse_text(t: Node, style: u32, st: &mut ParaState) {
     let link = st.link.clone();
     for node in t.children() {
+        let mark = st.mark.clone();
+        let put = |inlines: &mut Vec<Inline>, s: &str| push_text(inlines, style, s, link.as_deref(), mark.as_deref());
         if node.is_text() {
-            push_text(&mut st.inlines, style, node.text().unwrap_or(""), link.as_deref());
+            put(&mut st.inlines, node.text().unwrap_or(""));
             continue;
         }
         match node.tag_name().name() {
             "tab" => st.inlines.push(Inline::Tab { style }),
             "lineBreak" => st.inlines.push(Inline::LineBreak),
-            "nbSpace" => push_text(&mut st.inlines, style, "\u{00A0}", link.as_deref()),
-            "fwSpace" => push_text(&mut st.inlines, style, "\u{3000}", link.as_deref()),
-            "hyphen" => push_text(&mut st.inlines, style, "-", link.as_deref()),
+            "nbSpace" => put(&mut st.inlines, "\u{00A0}"),
+            "fwSpace" => put(&mut st.inlines, "\u{3000}"),
+            "hyphen" => put(&mut st.inlines, "-"),
+            "markpenBegin" => st.mark = color(node.attribute("color")).or_else(|| Some("#FFFF00".into())),
+            "markpenEnd" => st.mark = None,
             _ => {}
         }
     }
 }
 
-fn push_text(out: &mut Vec<Inline>, style: u32, s: &str, link: Option<&str>) {
+fn push_text(out: &mut Vec<Inline>, style: u32, s: &str, link: Option<&str>, mark: Option<&str>) {
     if s.is_empty() {
         return;
     }
-    if let Some(Inline::Text { style: last, text, link: last_link }) = out.last_mut() {
-        if *last == style && last_link.as_deref() == link {
+    if let Some(Inline::Text { style: last, text, link: last_link, mark: last_mark }) = out.last_mut() {
+        if *last == style && last_link.as_deref() == link && last_mark.as_deref() == mark {
             text.push_str(s);
             return;
         }
     }
-    out.push(Inline::Text { style, text: s.to_string(), link: link.map(String::from) });
+    out.push(Inline::Text { style, text: s.to_string(), link: link.map(String::from), mark: mark.map(String::from) });
 }
 
 // ───────── 도형 ─────────
@@ -957,10 +1023,17 @@ fn parse_shape(n: Node, top_level: bool, para_styles: &BTreeMap<u32, ParaStyle>)
             }
             ShapeKind::Polygon { points, closed: false }
         }
-        "pic" => ShapeKind::Picture {
-            image: n.descendants().find(|c| is(c, NS_HC, "img"))?.attribute("binaryItemIDRef")?.to_string(),
-            clip: pic_clip(n),
-        },
+        "pic" => {
+            let img = n.descendants().find(|c| is(c, NS_HC, "img"))?;
+            let effect = ImageEffect {
+                gray: img.attribute("effect") == Some("GRAY_SCALE"),
+                black_white: img.attribute("effect") == Some("BLACK_WHITE"),
+                bright: attr_i32(img, "bright").unwrap_or(0),
+                contrast: attr_i32(img, "contrast").unwrap_or(0),
+            };
+            let plain = !effect.gray && !effect.black_white && effect.bright == 0 && effect.contrast == 0;
+            ShapeKind::Picture { image: img.attribute("binaryItemIDRef")?.to_string(), clip: pic_clip(n), effect: (!plain).then_some(effect) }
+        }
         "container" => {
             // 자식 위치 · 크기는 묶음의 원래 크기 기준이라 지금 크기에 맞춰 늘리거나 줄인다
             let (sx, sy) = (width as f32 / org_w.max(1) as f32, height as f32 / org_h.max(1) as f32);
@@ -990,10 +1063,29 @@ fn parse_shape(n: Node, top_level: bool, para_styles: &BTreeMap<u32, ParaStyle>)
             s if s.contains("SLIM") || s.contains("THICK") || s.starts_with("DOUBLE") => BorderStyle::Double,
             _ => BorderStyle::Solid,
         };
+        let arrow = |style: &str, size: &str, fill: &str| -> Option<Arrow> {
+            let s = l.attribute(style)?;
+            let kind = match s {
+                "ARROW" => "arrow",
+                "SPEAR" => "spear",
+                "CONCAVE_ARROW" => "concave",
+                "EMPTY_DIAMOND" | "FILLED_DIAMOND" => "diamond",
+                "EMPTY_CIRCLE" | "FILLED_CIRCLE" => "circle",
+                "EMPTY_BOX" | "FILLED_BOX" => "box",
+                _ => return None,
+            };
+            Some(Arrow {
+                kind: kind.into(),
+                filled: s.starts_with("FILLED") || (!s.starts_with("EMPTY") && l.attribute(fill) != Some("0")),
+                size: arrow_size(l.attribute(size).unwrap_or("MEDIUM_MEDIUM")),
+            })
+        };
         Some(ShapeLine {
             color: color(l.attribute("color")).unwrap_or_else(|| "#000000".into()),
             width: attr_i32(l, "width").unwrap_or(0),
             style,
+            head: arrow("headStyle", "headSz", "headfill"),
+            tail: arrow("tailStyle", "tailSz", "tailfill"),
         })
     });
     // 그림의 테두리는 선 종류가 있어도 굵기가 0이면 그리지 않는 경우가 많아 그대로 둔다
@@ -1024,6 +1116,19 @@ fn parse_shape(n: Node, top_level: bool, para_styles: &BTreeMap<u32, ParaStyle>)
     }
     let caption = child(n, NS_HP, "caption").map(|c| parse_caption(c, para_styles));
     Some(Shape { src: None, kind, width, height, x, y, placement, line, fill, shadow, text, rotation, caption })
+}
+
+/// 화살표 크기 "너비_길이"(SMALL · MEDIUM · LARGE) → 0~8
+fn arrow_size(v: &str) -> u8 {
+    let n = |s: &str| match s {
+        "SMALL" => 0,
+        "LARGE" => 2,
+        _ => 1,
+    };
+    let mut parts = v.split('_');
+    let w = n(parts.next().unwrap_or("MEDIUM"));
+    let h = n(parts.next().unwrap_or("MEDIUM"));
+    w * 3 + h
 }
 
 /// 수식: 스크립트(hp:script)와 한글이 계산해 둔 상자 크기 · 기준선

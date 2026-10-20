@@ -32,6 +32,8 @@ export interface Section {
   list?: Src;
   /** 바탕쪽 · 쪽 테두리/배경 · 첫 쪽 감추기 (보기 전용) */
   decor?: PageDecor;
+  /** 구역 중간에서 단 설정이 바뀌는 문단과 그 뒤 다단 (null이면 한 단) */
+  columnChanges?: { paragraph: number; columns: { count: number; gap: number } | null }[];
 }
 
 export interface PageDecor {
@@ -139,7 +141,7 @@ export interface Paragraph {
 }
 
 export type Inline =
-  | { type: "text"; style: number; text: string; link?: string }
+  | { type: "text"; style: number; text: string; link?: string; /** 형광펜 색 */ mark?: string }
   | { type: "tab"; style: number }
   | { type: "lineBreak" }
   | ({ type: "table" } & Table)
@@ -158,7 +160,12 @@ export type Inline =
   | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[]; src?: Src; list?: Src }
   | ({ type: "equation" } & Equation)
   /** 그리지 않는 원본 조각 (구역 정의 · 머리말 컨트롤 · 필드 등). 저장할 때 그대로 옮긴다. */
-  | { type: "hidden"; src: Src };
+  | { type: "hidden"; src: Src; /** 편집하지 않지만 그리는 것 */ show?: Shown };
+
+/** 글자 겹치기 · 덧말 */
+export type Shown =
+  | { type: "compose"; style: number; text: string; circle: string; spread: boolean; size: number }
+  | { type: "dutmal"; style: number; main: string; sub: string; below: boolean };
 
 /** 수식. script는 한컴 수식 스크립트 (src/lib/hwpEquation.ts가 MathML로 바꾼다). */
 export interface Equation {
@@ -197,7 +204,7 @@ export interface Shape {
   y: number;
   /** null이면 글자처럼 본문 흐름 안에 놓인다 */
   placement: Placement | null;
-  line: { color: string; width: number; style: Border["style"] } | null;
+  line: { color: string; width: number; style: Border["style"]; head?: Arrow | null; tail?: Arrow | null } | null;
   fill:
     | { type: "color"; color: string; opacity: number }
     | { type: "gradient"; colors: string[]; angle: number }
@@ -217,8 +224,23 @@ export type ShapeKind =
   | { type: "ellipse" }
   | { type: "line"; x1: number; y1: number; x2: number; y2: number }
   | { type: "polygon"; points: [number, number][]; closed: boolean }
-  | { type: "picture"; image: string; clip: Clip }
+  | { type: "picture"; image: string; clip: Clip; effect?: ImageEffect | null }
   | { type: "group"; children: Shape[] };
+
+/** 선 끝 화살표. size 0(작게)~8(크게) = 너비 × 3 + 길이 */
+export interface Arrow {
+  kind: "arrow" | "spear" | "concave" | "diamond" | "circle" | "box";
+  filled: boolean;
+  size: number;
+}
+
+/** 그림 효과: 회색조 · 흑백 · 밝기 · 대비(-100~100) */
+export interface ImageEffect {
+  gray?: boolean;
+  blackWhite?: boolean;
+  bright: number;
+  contrast: number;
+}
 
 export type RelTo = "paper" | "page" | "column" | "para";
 
@@ -278,6 +300,13 @@ export interface CharStyle {
   superscript: boolean;
   subscript: boolean;
   letterSpacing: number;
+  /** 장평 (글자 폭 %, 없으면 100) */
+  ratio?: number;
+  /** 글자 그림자 (거리는 글자 크기 대비 %) */
+  textShadow?: { color: string; x: number; y: number } | null;
+  outline?: boolean;
+  emboss?: boolean;
+  engrave?: boolean;
   fonts: string[];
   serif: boolean;
   /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
@@ -304,6 +333,8 @@ export interface ParaStyle {
   borderFill: number | null;
   /** 문단 테두리 안쪽 간격: 위 · 오른쪽 · 아래 · 왼쪽 */
   borderOffset: [number, number, number, number];
+  /** 같은 테두리를 쓰는 이웃 문단과 테두리를 이어 한 상자로 */
+  borderConnect?: boolean;
   /** 탭 위치 (문단 왼쪽 여백 기준) */
   tabs: { pos: number; kind: "left" | "right" | "center" | "decimal"; leader: Border["style"] | null }[];
   /** 문단 오른쪽 끝 자동 오른쪽 탭 */
@@ -326,6 +357,9 @@ export interface BorderFill {
   top: Border | null;
   bottom: Border | null;
   background: string | null;
+  /** 칸 대각선: 오른쪽 위로(/) · 오른쪽 아래로(\) */
+  slash?: Border | null;
+  backSlash?: Border | null;
   /** 원본 정의 위치. 편집으로 새로 만든 테두리/배경은 없다 */
   src?: Src;
 }

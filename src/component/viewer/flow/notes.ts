@@ -104,8 +104,48 @@ export interface Prepared {
   doc: FlowDocument;
   numbers: Map<object, number>;
   footnotes: Footnote[][];
-  /** 문서 끝에 붙인 미주 문단의 편집 경로 (구분선은 null) */
+  /** 그리는 문서에서 자리가 원래와 다른 문단의 편집 경로 (끝에 붙인 미주, 나눠 그린 구역 뒤쪽. 구분선은 null) */
   appended: Map<Paragraph, string | null>;
+  /** 그리는 구역 → 원래 구역 번호, 그 구역이 원래 구역의 몇째 문단부터인지 (단 설정이 바뀌는 곳에서 나눠 그린다) */
+  regions?: { section: number; start: number }[];
+}
+
+/**
+ * 구역 중간에서 단 설정이 바뀌면 그곳부터 따로 그리는 구역으로 나눈다 (쪽도 새로 시작한다).
+ * 편집 · 저장은 원래 구역 그대로라, 옮겨진 문단은 appended에 원래 경로를 적어 둔다.
+ */
+export function splitColumnRegions(prepared: Prepared): Prepared {
+  const { doc } = prepared;
+  if (!doc.sections.some((s) => s.columnChanges?.length)) return prepared;
+  const sections: Section[] = [];
+  const footnotes: Footnote[][] = [];
+  const regions: { section: number; start: number }[] = [];
+  const appended = new Map(prepared.appended);
+  doc.sections.forEach((section, s) => {
+    const cuts = (section.columnChanges ?? []).filter((c) => c.paragraph > 0 && c.paragraph < section.paragraphs.length);
+    const starts = [0, ...cuts.map((c) => c.paragraph)];
+    starts.forEach((start, k) => {
+      const end = starts[k + 1] ?? section.paragraphs.length;
+      const display = sections.length;
+      const paragraphs = section.paragraphs.slice(start, end);
+      paragraphs.forEach((p, i) => {
+        if ((display !== s || i + start !== i) && !appended.has(p)) appended.set(p, `${s}:${start + i}`);
+      });
+      sections.push({
+        ...section,
+        paragraphs,
+        columns: k === 0 ? section.columns : cuts[k - 1].columns,
+        // 이어 그리는 부분은 구역 첫 쪽이 아니다
+        decor: k === 0 || !section.decor ? section.decor : { ...section.decor, first: { header: false, footer: false, masterPage: false, pageNumber: false, border: "all", fill: "all" } },
+        columnChanges: undefined,
+      });
+      footnotes.push(
+        (prepared.footnotes[s] ?? []).filter((f) => f.paragraph >= start && f.paragraph < end).map((f) => ({ ...f, paragraph: f.paragraph - start })),
+      );
+      regions.push({ section: s, start });
+    });
+  });
+  return { ...prepared, doc: { ...doc, sections }, footnotes, appended, regions };
 }
 
 /**

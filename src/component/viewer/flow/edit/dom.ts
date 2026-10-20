@@ -43,11 +43,12 @@ export function posFromDom(doc: FlowDocument, node: Node, offset: number): Pos |
   const model = getParagraph(doc, path);
   if (!model) return null;
 
-  // 문단 요소 자체를 가리키면(offset = 자식 번호) 그 앞까지 있는 조각 뒤로
-  if (el === para && node === para) {
+  // 문단 요소 자체(장평으로 줄인 문단이면 그 안쪽 상자)를 가리키면(offset = 자식 번호) 그 앞까지 있는 조각 뒤로
+  const box = el.classList.contains("flow-squeeze") && ownParagraph(el) === para ? el : para;
+  if (el === box && node === box) {
     let index = 0;
-    for (let k = 0; k < offset && k < para.childNodes.length; k++) {
-      const child = para.childNodes[k];
+    for (let k = 0; k < offset && k < box.childNodes.length; k++) {
+      const child = box.childNodes[k];
       if (child instanceof HTMLElement && child.dataset.i != null) index = Number(child.dataset.i) + 1;
     }
     return { path, offset: offsetBefore(model.inlines, index) };

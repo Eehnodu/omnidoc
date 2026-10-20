@@ -162,6 +162,53 @@
   text-indent: 0;
 }
 
+/* 장평: 문단 글을 넓게 흘린 뒤 가로로 줄여 그린다 (FlowParagraph) */
+.flow-squeeze {
+  display: block;
+  transform-origin: 0 0;
+}
+
+/* 글자 겹치기: 한 글자 칸에 테두리와 글자들을 겹쳐 그린다 */
+.flow-compose {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.1em;
+  height: 1.1em;
+  vertical-align: -0.15em;
+  text-indent: 0;
+  line-height: 1;
+}
+
+.flow-compose__shape {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.flow-compose__text {
+  position: relative;
+  white-space: nowrap;
+}
+
+.flow-compose__text--overlap {
+  display: inline-grid;
+}
+
+.flow-compose__text--overlap > span {
+  grid-area: 1 / 1;
+  text-align: center;
+}
+
+/* 덧말: 본말 위(아래)에 작은 글자 */
+.flow-dutmal rt {
+  font-size: 0.5em;
+  line-height: 1;
+}
+
 /* 어울림 · 자리 차지 개체 (문단 맨 앞에 띄운다) */
 .flow-wrap {
   display: block;

@@ -147,9 +147,11 @@ export function installMockTauri() {
           return window.confirm(String(args?.message ?? ""));
         case "plugin:dialog|message": {
           // ask()는 message 명령으로 묻고, 누른 단추 이름(직접 붙인 이름이면 그 글자)을 돌려받는다
-          const buttons = args?.buttons as { ok?: string; cancel?: string } | string | undefined;
+          // 플러그인은 직접 붙인 단추를 { OkCancelCustom: [확인, 취소] } 모양으로 넘긴다
+          const buttons = args?.buttons as { OkCancelCustom?: [string, string]; OkCustom?: string } | string | undefined;
           const ok = window.confirm(String(args?.message ?? ""));
-          if (typeof buttons === "object" && buttons) return ok ? (buttons.ok ?? "Ok") : (buttons.cancel ?? "Cancel");
+          if (typeof buttons === "object" && buttons?.OkCancelCustom) return ok ? buttons.OkCancelCustom[0] : buttons.OkCancelCustom[1];
+          if (typeof buttons === "object" && buttons?.OkCustom) return buttons.OkCustom;
           if (buttons === "YesNo") return ok ? "Yes" : "No";
           return ok ? "Ok" : "Cancel";
         }

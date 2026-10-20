@@ -8,13 +8,27 @@ const PT_TO_PX = 96 / 72;
 
 // 한컴 글꼴(함초롬 등)이 없는 PC가 대부분이라 계열별로 비슷한 시스템 글꼴을 뒤에 붙인다.
 // 옛한글(아래아 등)은 바탕이 조합하지 못해 맑은 고딕을 뒤에 붙여 그 글자만 대신 그리게 한다
-const SERIF_FALLBACK = '"Batang", "바탕", "Noto Serif KR", "Malgun Gothic", serif';
-const SANS_FALLBACK = '"Malgun Gothic", "맑은 고딕", "Pretendard Variable", sans-serif';
+// 문자표 기호(사용자 정의 영역 U+F020~F0FF, 대개 워드에서 온 Wingdings · Symbol 글자)는 어느 글꼴에도 없어
+// 네모로 나오므로 맨 끝에 기호 글꼴을 붙여 그 글자만 기호로 그린다.
+const SYMBOL_FALLBACK = '"Wingdings", "Symbol"';
+const SERIF_FALLBACK = `"Batang", "바탕", "Noto Serif KR", "Malgun Gothic", ${SYMBOL_FALLBACK}, serif`;
+const SANS_FALLBACK = `"Malgun Gothic", "맑은 고딕", "Pretendard Variable", ${SYMBOL_FALLBACK}, sans-serif`;
 
-export function charCss(s: CharStyle | undefined): CSSProperties {
+/**
+ * 글자 모양 CSS. squeeze: 이 글자가 놓인 문단을 가로로 줄여 그린 장평(%, FlowParagraph).
+ * 그와 다른 장평은 글자 폭을 바꿀 수 없어 자간으로 어림한다 (한글 글자 폭 ≈ 0.9em).
+ */
+export function charCss(s: CharStyle | undefined, squeeze = 100): CSSProperties {
   if (!s) return {};
   const decorations = [s.underline && "underline", s.strike && "line-through"].filter(Boolean);
   const scripted = s.superscript || s.subscript;
+  const ratio = s.ratio ?? 100;
+  const spacing = s.letterSpacing / 100 + (ratio !== squeeze ? (ratio / squeeze - 1) * 0.9 : 0);
+  const shadows = [
+    s.textShadow && `${s.textShadow.x / 100}em ${s.textShadow.y / 100}em 0 ${s.textShadow.color}`,
+    s.emboss && "-0.04em -0.04em 0 #FFFFFF, 0.04em 0.04em 0 #707070",
+    s.engrave && "0.04em 0.04em 0 #FFFFFF, -0.04em -0.04em 0 #707070",
+  ].filter(Boolean);
   return {
     fontFamily: [...s.fonts.map((f) => `"${f}"`), s.serif ? SERIF_FALLBACK : SANS_FALLBACK].join(", "),
     fontSize: `${s.size * PT_TO_PX * (scripted ? 0.7 : 1)}px`,
@@ -24,7 +38,11 @@ export function charCss(s: CharStyle | undefined): CSSProperties {
     fontStyle: s.italic ? "italic" : undefined,
     textDecoration: decorations.length ? decorations.join(" ") : undefined,
     verticalAlign: s.superscript ? "super" : s.subscript ? "sub" : undefined,
-    letterSpacing: s.letterSpacing ? `${s.letterSpacing / 100}em` : undefined,
+    letterSpacing: spacing ? `${spacing.toFixed(4)}em` : undefined,
+    textShadow: shadows.length ? shadows.join(", ") : undefined,
+    // 외곽선: 속이 빈 글자
+    ...(s.outline ? { WebkitTextStroke: `0.03em ${s.color}`, color: "transparent" } : {}),
+    ...(s.emboss || s.engrave ? { color: "#C0C0C0" } : {}),
   };
 }
 
@@ -65,11 +83,23 @@ function borderCss(b: Border | null): string | undefined {
 
 export function borderFillCss(bf: BorderFill | undefined): CSSProperties {
   if (!bf) return {};
+  // 대각선은 칸 크기에 맞춰 늘어나는 그러데이션 한 줄로 긋는다.
+  // "to bottom right"의 50% 선이 왼쪽 아래 ~ 오른쪽 위 모서리를 지난다(/).
+  const lines = [
+    bf.slash && diagonalCss("to bottom right", bf.slash),
+    bf.backSlash && diagonalCss("to top right", bf.backSlash),
+  ].filter(Boolean);
   return {
     borderLeft: borderCss(bf.left),
     borderRight: borderCss(bf.right),
     borderTop: borderCss(bf.top),
     borderBottom: borderCss(bf.bottom),
     backgroundColor: bf.background ?? undefined,
+    backgroundImage: lines.length ? lines.join(", ") : undefined,
   };
+}
+
+function diagonalCss(direction: string, b: Border): string {
+  const half = Math.max(1, (b.width * 96) / 25.4) / 2;
+  return `linear-gradient(${direction}, transparent calc(50% - ${half}px), ${b.color} calc(50% - ${half}px), ${b.color} calc(50% + ${half}px), transparent calc(50% + ${half}px))`;
 }

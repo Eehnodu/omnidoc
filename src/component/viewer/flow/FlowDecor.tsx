@@ -1,6 +1,7 @@
 import { CSSProperties, useContext } from "react";
 import { MasterPage, PageBorder, Section, ShowOn } from "../../../types/flow";
-import { FlowContext, FlowParagraph } from "./FlowBlocks";
+import { FlowParagraph } from "./FlowBlocks";
+import { FlowContext } from "./context";
 import { Floating, FlowPageShapes, isPageAnchored } from "./FlowShape";
 import { borderFillCss, px } from "./style";
 

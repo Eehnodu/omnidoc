@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CharStyle, FlowDocument, Inline, Paragraph, ParaStyle } from "../../../../types/flow";
 import {
   applyCharStyle,
+  applyMark,
   applyParaStyle,
   backspace,
   comparePos,
@@ -186,6 +187,16 @@ describe("편집 모델", () => {
     expect(paragraphText(getParagraph(r.doc, "0:0/0.g1.t:0")!)).toBe("둘!");
     expect(paragraphText(getParagraph(r.doc, "0:0/0.g0.t:0")!)).toBe("하나");
     expect(r.doc.sections[0].paragraphs[0].dirty).toBeUndefined();
+  });
+
+  it("형광펜을 칠하고 지우며, 칠한 글자 뒤에 이어 쓰면 형광펜을 이어받는다", () => {
+    const d = doc(para(text("가나다라")));
+    const r = applyMark(d, { anchor: { path: "0:0", offset: 1 }, focus: { path: "0:0", offset: 3 } }, "#FFFF00");
+    expect(r.doc.sections[0].paragraphs[0].inlines).toEqual([text("가"), { ...text("나다"), mark: "#FFFF00" }, text("라")]);
+    const typed = typeText(r.doc, at("0:0", 3), "X");
+    expect(typed.doc.sections[0].paragraphs[0].inlines[1]).toEqual({ ...text("나다X"), mark: "#FFFF00" });
+    const cleared = applyMark(r.doc, { anchor: { path: "0:0", offset: 0 }, focus: { path: "0:0", offset: 4 } }, null);
+    expect(cleared.doc.sections[0].paragraphs[0].inlines).toEqual([text("가나다라")]);
   });
 
   it("위치 비교는 문서 순서를 따른다", () => {

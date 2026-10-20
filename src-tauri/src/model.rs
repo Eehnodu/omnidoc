@@ -56,6 +56,16 @@ pub struct Section {
     /// 바탕쪽 · 쪽 테두리/배경 · 첫 쪽 감추기 (보기 전용, 저장할 때는 원본을 그대로 둔다)
     #[serde(default)]
     pub decor: PageDecor,
+    /// 구역 중간에서 단 설정이 바뀌는 곳: (문단 번호, 그 문단부터의 다단. None이면 한 단)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_changes: Vec<ColumnChange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnChange {
+    pub paragraph: usize,
+    pub columns: Option<Columns>,
 }
 
 /// 쪽 꾸밈: 바탕쪽 · 쪽 테두리/배경 · 구역 첫 쪽 감추기
@@ -344,6 +354,9 @@ pub enum Inline {
         /// 하이퍼링크 주소 (문서 밖으로 가는 http · https · mailto만)
         #[serde(skip_serializing_if = "Option::is_none")]
         link: Option<String>,
+        /// 형광펜 색 (#RRGGBB)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mark: Option<String>,
     },
     Tab { style: u32 },
     LineBreak,
@@ -374,7 +387,12 @@ pub enum Inline {
     },
     Equation(Equation),
     /// 화면에 그리지 않는 원본 조각 (구역 정의 · 머리말 · 필드 등). 저장할 때 그대로 옮긴다.
-    Hidden { src: Src },
+    Hidden {
+        src: Src,
+        /// 편집하지 않지만 화면에 그리는 것 (글자 겹치기 · 덧말)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        show: Option<Shown>,
+    },
 }
 
 /// 수식. 스크립트는 한컴 수식 문법 그대로 두고 프런트엔드에서 MathML로 바꿔 그린다.
@@ -446,7 +464,12 @@ pub enum ShapeKind {
     Line { x1: f32, y1: f32, x2: f32, y2: f32 },
     /// 꼭짓점들 (도형 크기 대비 비율 0~1)
     Polygon { points: Vec<[f32; 2]>, closed: bool },
-    Picture { image: String, clip: Option<Clip> },
+    Picture {
+        image: String,
+        clip: Option<Clip>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<ImageEffect>,
+    },
     Group { children: Vec<Shape> },
 }
 
@@ -503,6 +526,35 @@ pub struct ShapeLine {
     /// 선 굵기 (HWPUNIT)
     pub width: i32,
     pub style: BorderStyle,
+    /// 선 시작 · 끝 화살표
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<Arrow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<Arrow>,
+}
+
+/// 화살표 모양: arrow · spear · concave · diamond · circle · box, size 0(작게)~8(크게)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrow {
+    pub kind: String,
+    pub filled: bool,
+    pub size: u8,
+}
+
+/// 그림 효과
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageEffect {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gray: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub black_white: bool,
+    /// 밝기 · 대비 (-100 ~ 100)
+    #[serde(default)]
+    pub bright: i32,
+    #[serde(default)]
+    pub contrast: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -628,6 +680,19 @@ pub struct CharStyle {
     pub subscript: bool,
     /// 자간 (글자 크기 대비 %)
     pub letter_spacing: i32,
+    /// 장평 (글자 폭 %, 100이 보통)
+    #[serde(default = "hundred")]
+    pub ratio: i32,
+    /// 글자 그림자
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_shadow: Option<TextShadow>,
+    /// 외곽선 · 양각 · 음각
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub outline: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub emboss: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub engrave: bool,
     /// 앞쪽이 우선. 영문 글꼴, 한글 글꼴 순.
     pub fonts: Vec<String>,
     pub serif: bool,
@@ -657,6 +722,9 @@ pub struct ParaStyle {
     pub border_fill: Option<u32>,
     /// 문단 테두리 안쪽 간격: 위 · 오른쪽 · 아래 · 왼쪽
     pub border_offset: [i32; 4],
+    /// 같은 테두리를 쓰는 이웃 문단과 테두리를 이어 한 상자로
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub border_connect: bool,
     /// 탭 위치 (문단 왼쪽 여백 기준)
     pub tabs: Vec<TabStop>,
     /// 문단 오른쪽 끝에 자동 오른쪽 탭
@@ -718,6 +786,11 @@ pub struct BorderFill {
     pub top: Option<Border>,
     pub bottom: Option<Border>,
     pub background: Option<String>,
+    /// 칸 대각선: 오른쪽 위로(/) · 오른쪽 아래로(\)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slash: Option<Border>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back_slash: Option<Border>,
     /// 원본 정의 위치. 편집으로 새로 만든 테두리/배경은 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src: Option<Src>,
@@ -739,4 +812,27 @@ pub enum BorderStyle {
     Dashed,
     Dotted,
     Double,
+}
+
+/// 그리기만 하는 조각의 내용
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Shown {
+    /// 글자 겹치기: 글자들을 한 칸에 겹치거나(펼침이 아니면) 나란히 놓고 테두리 모양(circle)을 두른다
+    Compose { style: u32, text: String, circle: String, spread: bool, size: i32 },
+    /// 덧말: 본말 위(아래)에 작은 글자
+    Dutmal { style: u32, main: String, sub: String, below: bool },
+}
+
+fn hundred() -> i32 {
+    100
+}
+
+/// 글자 그림자: 색과 글자 크기 대비 % 거리
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextShadow {
+    pub color: String,
+    pub x: i32,
+    pub y: i32,
 }

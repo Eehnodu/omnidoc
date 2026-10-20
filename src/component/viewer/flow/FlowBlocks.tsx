@@ -1,26 +1,39 @@
 import { createContext, CSSProperties, ReactNode, useContext, useLayoutEffect, useRef } from "react";
-import { Caption, FlowDocument, Inline, Paragraph, Table } from "../../../types/flow";
-import { borderFillCss, charCss, paraCss, px } from "./style";
+import { FlowContext, NoteNumberContext, ObjectPathContext, PageNumberContext } from "./context";
+
+export { FlowContext, NoteNumberContext, ObjectPathContext, PageNumberContext };
+import { Caption, CharStyle, FlowDocument, Inline, Paragraph, Shown, Table } from "../../../types/flow";
+import { borderFillCss, charCss, charCss as charStyleCss, paraCss, px } from "./style";
 import { Floating, FlowFloatingInline, FlowWrapBox, FlowWrapFloat, isWrapFloat, settleWrapFloats } from "./FlowShape";
 import type { WrapBox } from "./paginate";
 import { layoutTabs } from "./tabs";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { formatNumberShape } from "../../../lib/numberShape";
 
-/** 스타일 표 · 이미지는 문서 전체가 공유하므로 컨텍스트로 내려준다. */
-export const FlowContext = createContext<FlowDocument | null>(null);
 
-/** 지금 그리는 쪽의 번호. 자동 번호(쪽 번호)가 쓴다. */
-export const PageNumberContext = createContext(1);
 
-/** 각주 · 미주 객체 → 번호. 문서 전체에서 차례대로 매긴다. */
-export const NoteNumberContext = createContext<Map<object, number>>(new Map());
+/** 지금 그리는 문단을 가로로 줄인 장평 (%). 글자 조각은 이와 다른 장평만 자간으로 어림한다. */
+const SqueezeContext = createContext(100);
 
 /**
- * 지금 그리는 개체(표 · 도형)의 편집 경로 "문단경로/개체번호". 개체 안 문단(글상자 등)이 자기 경로를 만들 때 쓴다.
- * 편집할 수 없는 곳(머리말 · 쪽 기준 도형 · 재기용 화면)은 null.
+ * 문단을 통째로 가로로 줄여 그릴 장평: 글이 가장 많이 쓴 장평. 탭 · 표 · 도형 · 수식 · 피할 자리가 있으면
+ * (가로 위치를 따로 계산하거나 줄이면 안 되는 것) 줄이지 않고 글자마다 자간으로 어림한다.
  */
-export const ObjectPathContext = createContext<string | null>(null);
+function squeezeOf(paragraph: Paragraph, doc: FlowDocument, blocked: boolean): number {
+  if (blocked) return 100;
+  const weight = new Map<number, number>();
+  for (const i of paragraph.inlines) {
+    if (i.type === "tab" || i.type === "table" || i.type === "shape" || i.type === "equation") return 100;
+    if (i.type === "text") {
+      const r = doc.charStyles[i.style]?.ratio ?? 100;
+      weight.set(r, (weight.get(r) ?? 0) + i.text.length);
+    }
+  }
+  if (weight.size === 0) return doc.charStyles[paragraph.charStyle]?.ratio ?? 100;
+  return [...weight.entries()].sort((a, b) => b[1] - a[1])[0][0];
+}
+
+
 
 function useFlow(): FlowDocument {
   const doc = useContext(FlowContext);
@@ -30,10 +43,22 @@ function useFlow(): FlowDocument {
 
 /** path: 편집 경로 (편집할 수 없는 문단은 없음). 화면 요소의 data-path로 달아 커서 위치를 찾는다. */
 /** wraps: 쪽 기준 개체를 피할 자리 (쪽에 놓을 때 쪽 나누기가 정한다), bodyWidth: 본문(단) 폭 */
-export function FlowParagraph({ paragraph, path, wraps, bodyWidth }: { paragraph: Paragraph; path?: string; wraps?: WrapBox[]; bodyWidth?: number }) {
+/** join: 이웃 문단과 이어진 문단 테두리 (위 · 아래 선을 긋지 않는다) */
+export function FlowParagraph({
+  paragraph,
+  path,
+  wraps,
+  bodyWidth,
+  join,
+}: {
+  paragraph: Paragraph;
+  path?: string;
+  wraps?: WrapBox[];
+  bodyWidth?: number;
+  join?: { top: boolean; bottom: boolean };
+}) {
   const doc = useFlow();
   const para = doc.paraStyles[paragraph.style];
-  const baseChar = charCss(doc.charStyles[paragraph.charStyle]);
   const ref = useRef<HTMLDivElement>(null);
   const hasTabs = paragraph.inlines.some((i) => i.type === "tab");
   const floats = paragraph.inlines.flatMap((inline, i) => (isWrapFloat(inline) ? [{ inline: inline as Floating, i }] : []));
@@ -44,19 +69,14 @@ export function FlowParagraph({ paragraph, path, wraps, bodyWidth }: { paragraph
     if (hasTabs) layoutTabs(ref.current, para);
   }, [hasTabs, paragraph, para, floats.length]);
 
-  return (
-    // 빈 문단도 글자 크기만큼 높이를 차지하도록 첫 글자 모양을 문단에도 준다
-    <div ref={ref} className="flow-p" data-path={path} style={{ ...baseChar, ...paraStyle(para, doc) }}>
-      {wraps?.map((box, k) => <FlowWrapBox key={`w${k}`} box={box} width={bodyWidth} />)}
-      {/* 글이 피해 가는 개체는 문단 위쪽 기준이라 맨 앞에 띄운다 (제자리에는 커서 자리만 남긴다) */}
-      {floats.map(({ inline, i }) => (
-        <ObjectPathContext.Provider key={`f${i}`} value={path ? `${path}/${i}` : null}>
-          <FlowWrapFloat item={inline} />
-        </ObjectPathContext.Provider>
-      ))}
+  // 장평: 문단을 가로로 줄여 그리면 글자 폭 · 줄바꿈이 한글과 같아진다
+  const squeeze = squeezeOf(paragraph, doc, hasTabs || floats.length > 0 || !!wraps?.length);
+  const k = squeeze / 100;
+  const content = (
+    <>
       {(paragraph.marker ?? para?.bullet) && (
         // 내어쓰기 폭만큼 글머리표 · 번호 자리를 잡아 둘째 줄과 본문 시작이 맞게 한다
-        <span className="flow-bullet" style={{ minWidth: para && para.indent < 0 ? px(-para.indent) : undefined }}>
+        <span className="flow-bullet" style={{ minWidth: para && para.indent < 0 ? px(-para.indent) / k : undefined }}>
           {paragraph.marker ?? para?.bullet}
         </span>
       )}
@@ -65,6 +85,33 @@ export function FlowParagraph({ paragraph, path, wraps, bodyWidth }: { paragraph
       ))}
       {/* 그릴 것이 없는 문단(빈 문단 · 구역 정의만 있는 문단)도 한 줄 높이와 커서 자리를 갖게 한다 */}
       {paragraph.inlines.every((i) => i.type === "hidden") && "\u200b"}
+    </>
+  );
+
+  return (
+    // 빈 문단도 글자 크기만큼 높이를 차지하도록 첫 글자 모양을 문단에도 준다
+    <div ref={ref} className="flow-p" data-path={path} style={{ ...charCss(doc.charStyles[paragraph.charStyle], squeeze), ...paraStyle(para, doc, join) }}>
+      {wraps?.map((box, n) => (
+        <FlowWrapBox key={`w${n}`} box={box} width={bodyWidth} inset={[Number(paraStyle(para, doc).paddingLeft ?? 0), Number(paraStyle(para, doc).paddingRight ?? 0)]} />
+      ))}
+      {/* 글이 피해 가는 개체는 문단 위쪽 기준이라 맨 앞에 띄운다 (제자리에는 커서 자리만 남긴다) */}
+      {floats.map(({ inline, i }) => (
+        <ObjectPathContext.Provider key={`f${i}`} value={path ? `${path}/${i}` : null}>
+          <FlowWrapFloat item={inline} />
+        </ObjectPathContext.Provider>
+      ))}
+      <SqueezeContext.Provider value={squeeze}>
+        {squeeze === 100 ? (
+          content
+        ) : (
+          <span
+            className="flow-squeeze"
+            style={{ width: `${100 / k}%`, transform: `scaleX(${k})`, textIndent: para ? px(para.indent) / k : undefined }}
+          >
+            {content}
+          </span>
+        )}
+      </SqueezeContext.Provider>
     </div>
   );
 }
@@ -72,6 +119,8 @@ export function FlowParagraph({ paragraph, path, wraps, bodyWidth }: { paragraph
 /** 글자 조각 하나. 화면 요소에 data-i(조각 번호)를 달아 커서 위치와 모델 위치를 서로 바꾼다. */
 function FlowInline({ inline, index, path }: { inline: Inline; index: number; path?: string }) {
   const doc = useFlow();
+  const squeeze = useContext(SqueezeContext);
+  const charCss = (st: CharStyle | undefined) => charStyleCss(st, squeeze);
   // 개체는 크기 · 배치가 제각각이라 상자 없는 껍데기(display: contents)로 감싸 번호만 단다
   const object = (node: ReactNode) => (
     <span className="flow-obj" data-i={index}>
@@ -89,7 +138,7 @@ function FlowInline({ inline, index, path }: { inline: Inline; index: number; pa
             href={url}
             title={`${url}
 Ctrl+클릭하여 열기`}
-            style={charCss(doc.charStyles[inline.style])}
+            style={withMark(charCss(doc.charStyles[inline.style]), inline.mark)}
             onClick={(e) => {
               // 앱 창 안에서 따라가지 않는다. 편집 중이라 그냥 누르면 커서를 놓고, Ctrl+클릭하면 기본 브라우저로 연다
               e.preventDefault();
@@ -101,7 +150,7 @@ Ctrl+클릭하여 열기`}
         );
       }
       return (
-        <span data-i={index} style={charCss(doc.charStyles[inline.style])}>
+        <span data-i={index} style={withMark(charCss(doc.charStyles[inline.style]), inline.mark)}>
           {withOldHangul(inline.text)}
         </span>
       );
@@ -120,12 +169,66 @@ Ctrl+클릭하여 열기`}
     case "equation":
       return object(<FlowFloatingInline item={inline} />);
     case "hidden":
-      return null;
+      return inline.show ? <FlowShown shown={inline.show} /> : null;
   }
 }
 
+/** 글자 겹치기 테두리: 원 · 사각형 · 둥근 사각형 · 마름모 · 삼각형 (REVERSAL은 칠하고 글자를 희게) */
+function composeShape(circle: string): { path: string | null; filled: boolean } {
+  const filled = circle.includes("REVERSAL");
+  if (circle.includes("CIRCLE") && !circle.includes("CIRCULATE")) return { path: "circle", filled };
+  if (circle.includes("ROUNDED")) return { path: "rounded", filled };
+  if (circle.includes("RECTANGLE")) return { path: "M2 2H98V98H2Z", filled };
+  if (circle.includes("RHOMBUS")) return { path: "M50 2L98 50L50 98L2 50Z", filled };
+  if (circle.includes("TRIANGLE") || circle.includes("TIRANGLE")) return { path: "M50 4L97 94H3Z", filled };
+  return { path: null, filled: false };
+}
+
+/** 글자 겹치기 · 덧말 (편집하지 않고 그리기만 한다) */
+function FlowShown({ shown }: { shown: Shown }) {
+  const doc = useFlow();
+  const css = charCss(doc.charStyles[shown.style]);
+  if (shown.type === "dutmal") {
+    return (
+      <ruby className="flow-dutmal" style={{ ...css, rubyPosition: shown.below ? "under" : "over" } as CSSProperties}>
+        {shown.main}
+        <rt>{shown.sub}</rt>
+      </ruby>
+    );
+  }
+  const shape = composeShape(shown.circle);
+  const scale = Math.max(0.3, (100 + shown.size) / 100);
+  const chars = Array.from(shown.text);
+  return (
+    <span className="flow-compose" style={css}>
+      {shape.path && (
+        <svg className="flow-compose__shape" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
+          {shape.path === "circle" ? (
+            <circle cx="50" cy="50" r="47" fill={shape.filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="5" />
+          ) : shape.path === "rounded" ? (
+            <rect x="3" y="3" width="94" height="94" rx="22" fill={shape.filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="5" />
+          ) : (
+            <path d={shape.path} fill={shape.filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="5" />
+          )}
+        </svg>
+      )}
+      <span
+        className={`flow-compose__text${shown.spread ? "" : " flow-compose__text--overlap"}`}
+        style={{ fontSize: `${scale / Math.max(1, shown.spread ? chars.length * 0.6 : 1)}em`, color: shape.filled ? "#FFFFFF" : undefined }}
+      >
+        {shown.spread ? chars.join("") : chars.map((c, i) => <span key={i}>{c}</span>)}
+      </span>
+    </span>
+  );
+}
+
+/** 형광펜: 글자 배경을 칠한다 */
+function withMark(css: CSSProperties, mark: string | undefined): CSSProperties {
+  return mark ? { ...css, backgroundColor: mark } : css;
+}
+
 /** 문단 모양 + 문단 테두리/배경. 테두리와 글 사이 간격은 안쪽 여백에 더한다. */
-function paraStyle(para: FlowDocument["paraStyles"][number] | undefined, doc: FlowDocument): CSSProperties {
+function paraStyle(para: FlowDocument["paraStyles"][number] | undefined, doc: FlowDocument, join?: { top: boolean; bottom: boolean }): CSSProperties {
   const base = paraCss(para);
   const bf = para?.borderFill ? doc.borderFills[para.borderFill] : undefined;
   if (!para || !bf || (!bf.background && !bf.left && !bf.right && !bf.top && !bf.bottom)) return base;
@@ -133,6 +236,9 @@ function paraStyle(para: FlowDocument["paraStyles"][number] | undefined, doc: Fl
   return {
     ...base,
     ...borderFillCss(bf),
+    // 이어진 테두리: 이웃 문단과 맞닿는 선은 긋지 않는다
+    ...(join?.top ? { borderTop: undefined } : {}),
+    ...(join?.bottom ? { borderBottom: undefined } : {}),
     paddingTop: px(t),
     paddingBottom: px(b),
     paddingLeft: Number(base.paddingLeft ?? 0) + px(l),

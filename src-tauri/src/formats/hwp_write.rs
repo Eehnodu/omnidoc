@@ -8,7 +8,7 @@
 //! - 새 글자 · 문단 모양 · 글꼴 · 글머리표 · 테두리는 DocInfo 끝에 더하고 개수(ID_MAPPINGS)를 늘린다
 //! - 편집 용지는 구역 정의의 PAGE_DEF를 고친다
 
-use super::hwp::{records, INLINE_CTRL};
+use super::hwp::{records, INLINE_CTRL, RANGE_MARKPEN, TAG_PARA_RANGE_TAG};
 use crate::model::*;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
@@ -701,6 +701,8 @@ impl Ctx<'_> {
         let mut ctrls: Vec<u8> = Vec::new();
         let mut mask: u32 = 0;
         let mut style_now = p.char_style;
+        // 형광펜 영역 (시작, 끝, 색)
+        let mut marks: Vec<(u32, u32, String)> = Vec::new();
         let set_style = |shapes: &mut Vec<(u32, u32)>, pos: usize, style: u32| {
             if shapes.last().map(|s| s.1) != Some(style) {
                 if shapes.last().is_some_and(|s| s.0 == pos as u32) {
@@ -714,15 +716,23 @@ impl Ctx<'_> {
 
         for inline in &p.inlines {
             match inline {
-                Inline::Text { style, text, .. } => {
+                Inline::Text { style, text, mark, .. } => {
                     style_now = *style;
                     set_style(&mut shapes, units.len(), *style);
+                    let start = units.len() as u32;
                     for u in text.encode_utf16() {
                         match u {
                             // 묶음 빈칸 · 고정폭 빈칸은 글자 컨트롤로
                             0x00A0 => units.push(30),
                             0x3000 => units.push(31),
                             _ => units.push(u),
+                        }
+                    }
+                    if let Some(color) = mark {
+                        let end = units.len() as u32;
+                        match marks.last_mut() {
+                            Some(last) if last.1 == start && &last.2 == color => last.1 = end,
+                            _ => marks.push((start, end, color.clone())),
                         }
                     }
                 }
@@ -737,7 +747,7 @@ impl Ctx<'_> {
                     units.push(10);
                     mask |= 1 << 10;
                 }
-                Inline::Hidden { src } if src.part & INLINE_CTRL != 0 => {
+                Inline::Hidden { src, .. } if src.part & INLINE_CTRL != 0 => {
                     set_style(&mut shapes, units.len(), style_now);
                     let bytes = self.slice(*src)?;
                     let code = u16_at(bytes, 0);
@@ -774,7 +784,7 @@ impl Ctx<'_> {
             *b = if p.page_break && !style_break { *b | 0b0100 } else { *b & !0b0100 };
         }
         put_u16(&mut head, 12, shapes.len() as u16);
-        put_u16(&mut head, 14, 0);
+        put_u16(&mut head, 14, marks.len() as u16);
         put_u16(&mut head, 16, 1);
 
         let mut out = record(TAG_PARA_HEADER, level, &head);
@@ -789,6 +799,13 @@ impl Ctx<'_> {
         seg.resize(36, 0);
         put_u32(&mut seg, 0, 0);
         out.extend(record(TAG_PARA_LINE_SEG, level + 1, &seg));
+        if !marks.is_empty() {
+            let tags: Vec<u8> = marks
+                .iter()
+                .flat_map(|(a, b, color)| [a.to_le_bytes(), b.to_le_bytes(), ((RANGE_MARKPEN << 24) | colorref(color)).to_le_bytes()].concat())
+                .collect();
+            out.extend(record(TAG_PARA_RANGE_TAG, level + 1, &tags));
+        }
         out.extend(ctrls);
         Ok(out)
     }
@@ -925,7 +942,7 @@ fn inline_src(inline: &Inline) -> Option<Src> {
         Inline::Shape(s) => s.src,
         Inline::Equation(e) => e.src,
         Inline::AutoNumber { src, .. } | Inline::Note { src, .. } => *src,
-        Inline::Hidden { src } => Some(*src),
+        Inline::Hidden { src, .. } => Some(*src),
         _ => None,
     }
 }
@@ -1253,8 +1270,11 @@ fn width_index(mm: f32) -> u8 {
 }
 
 fn border_fill_bytes(f: &BorderFill) -> Vec<u8> {
-    let mut d = vec![0u8; 2];
-    for b in [&f.left, &f.right, &f.top, &f.bottom] {
+    // 속성: 2~4비트 / 대각선, 5~7비트 \ 대각선 (1 = 가운데)
+    let attr: u16 = if f.slash.is_some() { 1 << 2 } else { 0 } | if f.back_slash.is_some() { 1 << 5 } else { 0 };
+    let mut d = attr.to_le_bytes().to_vec();
+    let diagonal = f.slash.clone().or_else(|| f.back_slash.clone());
+    for b in [&f.left, &f.right, &f.top, &f.bottom, &diagonal] {
         match b {
             Some(b) => {
                 d.push(match b.style {
@@ -1269,8 +1289,6 @@ fn border_fill_bytes(f: &BorderFill) -> Vec<u8> {
             None => d.extend_from_slice(&[0, 0, 0, 0, 0, 0]),
         }
     }
-    // 대각선: 없음
-    d.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
     match &f.background {
         Some(c) => {
             d.extend_from_slice(&1u32.to_le_bytes());
@@ -1309,6 +1327,14 @@ fn patch_char_shape(d: &mut [u8], s: &CharStyle) {
     for i in 0..LANGS {
         if let Some(b) = d.get_mut(21 + i) {
             *b = s.letter_spacing.clamp(-50, 50) as i8 as u8;
+        }
+    }
+    // 장평은 바뀌었을 때만 (언어마다 다른 원래 값을 지키려고)
+    if d.get(14).is_some_and(|&b| b as i32 != s.ratio) {
+        for i in 0..LANGS {
+            if let Some(b) = d.get_mut(14 + i) {
+                *b = s.ratio.clamp(50, 200) as u8;
+            }
         }
     }
 }
@@ -1400,11 +1426,11 @@ mod tests {
 
         let p = &mut doc.sections[0].paragraphs[0];
         p.inlines.retain(|i| matches!(i, Inline::Hidden { .. }));
-        p.inlines.push(Inline::Text { style: 0, text: "고친 첫 문단 ".into(), link: None });
-        p.inlines.push(Inline::Text { style: next, text: "굵은 빨강".into(), link: None });
+        p.inlines.push(Inline::Text { style: 0, text: "고친 첫 문단 ".into(), link: None, mark: None });
+        p.inlines.push(Inline::Text { style: next, text: "굵은 빨강".into(), link: None, mark: None });
         p.style = pnext;
         p.dirty = true;
-        let mut added = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "새 문단".into(), link: None }]);
+        let mut added = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "새 문단".into(), link: None, mark: None }]);
         added.dirty = true;
         doc.sections[0].paragraphs.insert(1, added);
 
@@ -1421,7 +1447,26 @@ mod tests {
         assert_eq!(back.sections[0].page.width, doc.sections[0].page.width);
     }
 
-    fn no_images(_: &str) -> Option<(String, Vec<u8>)> {
+    #[test]
+    fn markpen_round_trip() {
+        let bytes = sample("hello_world.hwp");
+        let mut doc = hwp::read_from(Cursor::new(bytes.clone())).unwrap();
+        let p = &mut doc.sections[0].paragraphs[0];
+        p.inlines.retain(|i| matches!(i, Inline::Hidden { .. }));
+        p.inlines.push(Inline::Text { style: 0, text: "앞 ".into(), link: None, mark: None });
+        p.inlines.push(Inline::Text { style: 0, text: "칠한 글".into(), link: None, mark: Some("#00FF00".into()) });
+        p.dirty = true;
+        let saved = write(&bytes, &doc, &no_images).unwrap();
+        let back = hwp::read_from(Cursor::new(saved)).unwrap();
+        let marked: Vec<(String, Option<String>)> = back.sections[0].paragraphs[0]
+            .inlines
+            .iter()
+            .filter_map(|i| if let Inline::Text { text, mark, .. } = i { Some((text.clone(), mark.clone())) } else { None })
+            .collect();
+        assert_eq!(marked, vec![("앞 ".into(), None), ("칠한 글".into(), Some("#00FF00".into()))]);
+    }
+
+        fn no_images(_: &str) -> Option<(String, Vec<u8>)> {
         None
     }
 
@@ -1432,7 +1477,7 @@ mod tests {
         let png = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/32x32.png")).unwrap();
         doc.images.insert("image9".into(), "key".into());
         let pic = Shape {
-            kind: ShapeKind::Picture { image: "image9".into(), clip: None },
+            kind: ShapeKind::Picture { image: "image9".into(), clip: None, effect: None },
             width: 2400,
             height: 2400,
             x: 0,
@@ -1446,7 +1491,7 @@ mod tests {
             caption: None,
             src: None,
         };
-        let mut p = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "그림 ".into(), link: None }, Inline::Shape(pic)]);
+        let mut p = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "그림 ".into(), link: None, mark: None }, Inline::Shape(pic)]);
         p.dirty = true;
         doc.sections[0].paragraphs.push(p);
         let source = |v: &str| (v == "key").then(|| ("image/png".to_string(), png.clone()));
@@ -1455,13 +1500,13 @@ mod tests {
         let last = back.sections[0].paragraphs.last().unwrap();
         let shape = last.inlines.iter().find_map(|i| if let Inline::Shape(s) = i { Some(s) } else { None }).expect("그림");
         assert_eq!((shape.width, shape.height), (2400, 2400));
-        let ShapeKind::Picture { image, clip } = &shape.kind else { panic!("그림 개체") };
+        let ShapeKind::Picture { image, clip, .. } = &shape.kind else { panic!("그림 개체") };
         assert!(back.images[image].starts_with("data:image/png;base64,"), "BinData에서 그림을 읽는다");
         assert!(clip.is_none(), "자르지 않은 그림");
     }
 
     fn text_para(text: &str) -> Paragraph {
-        let mut p = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: text.into(), link: None }]);
+        let mut p = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: text.into(), link: None, mark: None }]);
         p.dirty = true;
         p
     }
@@ -1504,7 +1549,7 @@ mod tests {
                     false,
                     vec![
                         Inline::AutoNumber { style: 0, kind: AutoNumberKind::Footnote, format: NumberFormat::Digit, number: 1, prefix: String::new(), suffix: ")".into(), src: None },
-                        Inline::Text { style: 0, text: " 각주 글".into(), link: None },
+                        Inline::Text { style: 0, text: " 각주 글".into(), link: None, mark: None },
                     ],
                 );
                 p.dirty = true;
@@ -1513,7 +1558,7 @@ mod tests {
             src: None,
             list: None,
         };
-        let mut with_table = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "표 앞".into(), link: None }, Inline::Table(table), note]);
+        let mut with_table = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "표 앞".into(), link: None, mark: None }, Inline::Table(table), note]);
         with_table.dirty = true;
         doc.sections[0].paragraphs.push(with_table);
 
@@ -1622,6 +1667,24 @@ mod tests {
         for c in recs[i + 1..].iter().take_while(|c| c.level > r.level).take(40) {
             let cd = &data[c.data_start..c.end];
             println!("  tag {:#x} level {} len {} {:02x?}", c.tag, c.level, cd.len(), &cd[..cd.len().min(48)]);
+        }
+    }
+
+    /// 진단: 영역 태그(형광펜 등) 레코드 (OMNIDOC_HWP_FILE, 모든 구역)
+    #[test]
+    #[ignore]
+    fn print_range_tags() {
+        let bytes = std::fs::read(std::env::var("OMNIDOC_HWP_FILE").unwrap()).unwrap();
+        let mut cfb = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+        let fh = read_stream(&mut cfb, "/FileHeader").unwrap();
+        for s in 0.. {
+            let Ok(raw) = read_stream(&mut cfb, &format!("/BodyText/Section{s}")) else { break };
+            let data = if u32_at(&fh, 36) & 1 != 0 { inflate(&raw).unwrap() } else { raw };
+            for r in rec_list(&data).unwrap().iter().filter(|r| r.tag == 0x46) {
+                let d = &data[r.data_start..r.end];
+                let items: Vec<(u32, u32, u32)> = d.chunks_exact(12).map(|c| (u32_at(c, 0), u32_at(c, 4), u32_at(c, 8))).collect();
+                println!("section {s} range tags {items:x?}");
+            }
         }
     }
 

@@ -1,6 +1,7 @@
-import { CSSProperties, ReactNode, useContext } from "react";
-import { Inline, Page, Placement, Shape } from "../../../types/flow";
-import { Captioned, FlowContext, FlowParagraph, ObjectPathContext } from "./FlowBlocks";
+import { CSSProperties, ReactNode, useContext, useId } from "react";
+import { Arrow, ImageEffect, Inline, Page, Placement, Shape } from "../../../types/flow";
+import { Captioned, FlowParagraph } from "./FlowBlocks";
+import { FlowContext, ObjectPathContext } from "./context";
 import { FlowEquation } from "./FlowEquation";
 import { px } from "./style";
 import type { WrapBox, Zone } from "./paginate";
@@ -97,19 +98,20 @@ export function FlowWrapFloat({ item }: { item: Floating }) {
  * 쪽 기준 개체를 문단 안에서 피할 자리: 문단 위쪽에서 top만큼은 글이 지나가고(shape-outside),
  * 그 아래 개체 높이만큼은 개체 옆(넓은 쪽)이나 아래로 글이 흐른다.
  */
-export function FlowWrapBox({ box, width }: { box: WrapBox; width?: number }) {
+/** inset: 문단 왼쪽 · 오른쪽 안쪽 여백 (피할 자리는 본문 기준이라 문단 글 영역 기준으로 옮긴다) */
+export function FlowWrapBox({ box, width, inset = [0, 0] }: { box: WrapBox; width?: number; inset?: [number, number] }) {
   const height = box.top + box.height;
-  const inset = `inset(${box.top}px 0 0 0)`;
+  const clip = `inset(${box.top}px 0 0 0)`;
   if (box.full || width == null) {
-    return <span className="flow-wrap" aria-hidden style={{ float: "left", width: "100%", height, shapeOutside: inset }} />;
+    return <span className="flow-wrap" aria-hidden style={{ float: "left", width: "100%", height, shapeOutside: clip }} />;
   }
   // 글은 개체 왼쪽 · 오른쪽 중 넓은 쪽으로 흐른다
   const leftRoom = box.left;
   const rightRoom = width - box.right;
   return leftRoom > rightRoom ? (
-    <span className="flow-wrap" aria-hidden style={{ float: "right", width: Math.max(0, width - box.left), height, shapeOutside: inset }} />
+    <span className="flow-wrap" aria-hidden style={{ float: "right", width: Math.max(0, width - box.left - inset[1]), height, shapeOutside: clip }} />
   ) : (
-    <span className="flow-wrap" aria-hidden style={{ float: "left", width: Math.max(0, box.right), height, shapeOutside: inset }} />
+    <span className="flow-wrap" aria-hidden style={{ float: "left", width: Math.max(0, box.right - inset[0]), height, shapeOutside: clip }} />
   );
 }
 
@@ -240,9 +242,62 @@ function rgba(hex: string, opacity: number): string {
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${opacity.toFixed(3)})`;
 }
 
+/** 화살표 모양 (marker 좌표 0~10) */
+function ArrowMarker({ id, arrow, color, lineWidth, start }: { id: string; arrow: Arrow; color: string; lineWidth: number; start: boolean }) {
+  const factor = [0.7, 1, 1.4];
+  const unit = Math.max(6, lineWidth * 3);
+  const w = unit * factor[Math.floor(arrow.size / 3) % 3];
+  const h = unit * factor[arrow.size % 3];
+  const fill = arrow.filled ? color : "#FFFFFF";
+  const stroke = { stroke: color, strokeWidth: 1, vectorEffect: "non-scaling-stroke" as const };
+  const body =
+    arrow.kind === "circle" ? (
+      <circle cx="5" cy="5" r="4" fill={fill} {...stroke} />
+    ) : arrow.kind === "box" ? (
+      <rect x="1" y="1" width="8" height="8" fill={fill} {...stroke} />
+    ) : arrow.kind === "diamond" ? (
+      <path d="M0 5L5 0L10 5L5 10Z" fill={fill} {...stroke} />
+    ) : arrow.kind === "spear" ? (
+      <path d="M0 0L10 5L0 10L3 5Z" fill={color} {...stroke} />
+    ) : arrow.kind === "concave" ? (
+      <path d="M0 0L10 5L0 10L5 5Z" fill={color} {...stroke} />
+    ) : (
+      <path d="M0 0L10 5L0 10Z" fill={color} {...stroke} />
+    );
+  // 끝점이 화살 끝에 오게: 모양 가운데(원 · 사각형 · 마름모)나 화살 끝(10)에 맞춘다
+  const refX = arrow.kind === "circle" || arrow.kind === "box" || arrow.kind === "diamond" ? 5 : 10;
+  return (
+    <marker
+      id={id}
+      viewBox="0 0 10 10"
+      refX={refX}
+      refY="5"
+      markerWidth={h}
+      markerHeight={w}
+      markerUnits="userSpaceOnUse"
+      orient={start ? "auto-start-reverse" : "auto"}
+    >
+      {body}
+    </marker>
+  );
+}
+
+/** 그림 효과 → CSS filter */
+function imageFilter(effect: ImageEffect | null | undefined): string | undefined {
+  if (!effect) return undefined;
+  const parts = [
+    effect.gray && "grayscale(1)",
+    effect.blackWhite && "grayscale(1) contrast(8)",
+    effect.bright && `brightness(${1 + effect.bright / 100})`,
+    effect.contrast && `contrast(${1 + effect.contrast / 100})`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" ") : undefined;
+}
+
 export function FlowShapeBox({ shape }: { shape: Shape }) {
   const base = useContext(ObjectPathContext);
   const doc = useContext(FlowContext);
+  const markerId = useId();
   const w = px(shape.width);
   const h = px(shape.height);
   const line = shape.line;
@@ -288,18 +343,29 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
     case "polygon": {
       const dash = line?.style === "dashed" ? `${lineWidth * 4} ${lineWidth * 2}` : line?.style === "dotted" ? `${lineWidth} ${lineWidth * 2}` : undefined;
       const stroke = { stroke: line?.color ?? "none", strokeWidth: lineWidth, strokeDasharray: dash, vectorEffect: "non-scaling-stroke" as const };
+      // 열린 선(직선 · 꺾은선 · 곡선)의 시작 · 끝 화살표
+      const open = kind.type === "line" || !kind.closed;
+      const head = open && line?.head ? `${markerId}h` : undefined;
+      const tail = open && line?.tail ? `${markerId}t` : undefined;
+      const markers = { markerStart: head ? `url(#${CSS.escape(head)})` : undefined, markerEnd: tail ? `url(#${CSS.escape(tail)})` : undefined };
       body = (
         <svg
           className="flow-shape__body"
           // 좌표가 이미 px라 viewBox를 두지 않는다. 크기가 0인 SVG는 아예 그려지지 않아서(가로 · 세로선) 최소 1px.
           style={{ overflow: "visible", minWidth: 1, minHeight: 1,filter: shadow ? `drop-shadow(${shadow.x}px ${shadow.y}px 0 ${shadow.color})` : undefined }}
         >
+          {(head || tail) && line && (
+            <defs>
+              {head && line.head && <ArrowMarker id={head} arrow={line.head} color={line.color} lineWidth={lineWidth} start />}
+              {tail && line.tail && <ArrowMarker id={tail} arrow={line.tail} color={line.color} lineWidth={lineWidth} start={false} />}
+            </defs>
+          )}
           {kind.type === "line" ? (
-            <line x1={kind.x1 * w} y1={kind.y1 * h} x2={kind.x2 * w} y2={kind.y2 * h} {...stroke} />
+            <line x1={kind.x1 * w} y1={kind.y1 * h} x2={kind.x2 * w} y2={kind.y2 * h} {...stroke} {...markers} />
           ) : kind.closed ? (
             <polygon points={kind.points.map(([x, y]) => `${x * w},${y * h}`).join(" ")} fill={fill.backgroundColor?.toString() ?? "none"} {...stroke} />
           ) : (
-            <polyline points={kind.points.map(([x, y]) => `${x * w},${y * h}`).join(" ")} fill="none" {...stroke} />
+            <polyline points={kind.points.map(([x, y]) => `${x * w},${y * h}`).join(" ")} fill="none" {...stroke} {...markers} />
           )}
         </svg>
       );
@@ -320,6 +386,7 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
           draggable={false}
           style={{
             ...imgStyle,
+            filter: imageFilter(kind.effect),
             border: line ? `${lineWidth}px ${line.style} ${line.color}` : undefined,
             boxShadow: shadow ? `${shadow.x}px ${shadow.y}px 0 ${shadow.color}` : undefined,
           }}

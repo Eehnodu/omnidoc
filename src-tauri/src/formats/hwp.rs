@@ -40,6 +40,9 @@ const TAG_PARA_CHAR_SHAPE: u16 = 0x44;
 const TAG_CTRL_HEADER: u16 = 0x47;
 const TAG_LIST_HEADER: u16 = 0x48;
 const TAG_PAGE_DEF: u16 = 0x49;
+pub(super) const TAG_PARA_RANGE_TAG: u16 = 0x46;
+/// 영역 태그 종류: 형광펜
+pub(super) const RANGE_MARKPEN: u32 = 2;
 const TAG_PAGE_BORDER_FILL: u16 = 0x4B;
 const TAG_SHAPE_COMPONENT: u16 = 0x4C;
 const TAG_TABLE: u16 = 0x4D;
@@ -66,6 +69,49 @@ const CTRL_NEW_NUMBER: u32 = ctrl_id(b"nwno");
 const CTRL_PAGE_HIDE: u32 = ctrl_id(b"pghd");
 const CTRL_FOOTNOTE: u32 = ctrl_id(b"fn  ");
 const CTRL_ENDNOTE: u32 = ctrl_id(b"en  ");
+const CTRL_COMPOSE: u32 = ctrl_id(b"tcmp");
+const CTRL_DUTMAL: u32 = ctrl_id(b"tdut");
+
+/// 글자 겹치기 테두리 번호 → HWPX 이름
+const COMPOSE_CIRCLES: [&str; 14] = [
+    "CHAR",
+    "SHAPE_CIRCLE",
+    "SHAPE_REVERSAL_CIRCLE",
+    "SHAPE_RECTANGLE",
+    "SHAPE_REVERSAL_RECTANGLE",
+    "SHAPE_TRIANGLE",
+    "SHAPE_REVERSAL_TIRANGLE",
+    "SHAPE_LIGHT",
+    "SHAPE_RHOMBUS",
+    "SHAPE_REVERSAL_RHOMBUS",
+    "SHAPE_ROUNDED_RECT",
+    "SHAPE_EMPTY_CIRCULATE_TRIANGLE",
+    "SHAPE_THIN_CIRCULATE_TRIANGLE",
+    "SHAPE_THICK_CIRCULATE_TRIANGLE",
+];
+
+/// 글자 겹치기(tcmp: 글자 수 · 글자들 · 테두리 · 안 글자 크기 · 펼침) · 덧말(tdut: 본말 · 덧말 · 위치)의 그릴 내용
+fn hwp_shown(d: &[u8], style: u32) -> Option<Shown> {
+    match u32_at(d, 0) {
+        CTRL_COMPOSE => {
+            let (text, p) = string_at(d, 4);
+            let text: String = text.chars().filter(|c| *c != '\0').collect();
+            (!text.is_empty()).then(|| Shown::Compose {
+                style,
+                text,
+                circle: COMPOSE_CIRCLES.get(u8_at(d, p) as usize).unwrap_or(&"CHAR").to_string(),
+                size: u8_at(d, p + 1) as i8 as i32,
+                spread: u8_at(d, p + 2) != 0,
+            })
+        }
+        CTRL_DUTMAL => {
+            let (main, p) = string_at(d, 4);
+            let (sub, p) = string_at(d, p);
+            Some(Shown::Dutmal { style, main, sub, below: u32_at(d, p) == 1 })
+        }
+        _ => None,
+    }
+}
 const FIELD_HYPERLINK: u32 = ctrl_id(b"%hlk");
 const SHAPE_PICTURE: u32 = ctrl_id(b"$pic");
 const SHAPE_RECT: u32 = ctrl_id(b"$rec");
@@ -595,6 +641,16 @@ fn parse_char_shape<'a>(d: &[u8], font: &impl Fn(usize, u16) -> Option<&'a Font>
         superscript: attr & (1 << 15) != 0,
         subscript: attr & (1 << 16) != 0,
         letter_spacing: d.get(21).map(|&b| b as i8 as i32).unwrap_or(0),
+        // 장평(언어별 u8, 한글이 처음) · 속성 8~10비트 외곽선, 11~12비트 그림자, 13 양각, 14 음각
+        ratio: d.get(14).map(|&b| b as i32).filter(|r| *r > 0).unwrap_or(100),
+        text_shadow: (bits(attr, 11, 12) != 0).then(|| TextShadow {
+            color: color(u32_at(d, 64)).unwrap_or_else(|| "#B2B2B2".into()),
+            x: u8_at(d, 50) as i8 as i32,
+            y: u8_at(d, 51) as i8 as i32,
+        }),
+        outline: bits(attr, 8, 10) != 0,
+        emboss: attr & (1 << 13) != 0,
+        engrave: attr & (1 << 14) != 0,
         fonts: faces,
         serif: hangul.is_some_and(|f| f.serif),
     }
@@ -642,6 +698,8 @@ fn parse_para_shape(d: &[u8], header: &FileHeader, bullets: &[String]) -> ParaSt
         // 테두리/배경 id(u16) 뒤로 간격 왼쪽 · 오른쪽 · 위 · 아래(i16)
         border_fill: Some(u16_at(d, 32) as u32).filter(|&id| id > 0),
         border_offset: [i16_at(d, 38) as i32, i16_at(d, 36) as i32, i16_at(d, 40) as i32, i16_at(d, 34) as i32],
+        // 속성 28비트: 문단 테두리 연결
+        border_connect: attr & (1 << 28) != 0,
         tabs: Vec::new(),
         auto_tab_right: false,
     }
@@ -682,7 +740,19 @@ fn parse_border_fill(d: &[u8]) -> BorderFill {
     } else {
         None
     };
-    BorderFill { left: border(0), right: border(1), top: border(2), bottom: border(3), background, src: None }
+    // 대각선: 속성 2~4비트(/) · 5~7비트(\)가 켜져 있으면 다섯째 선 모양으로 긋는다
+    let attr = u16_at(d, 0) as u32;
+    let diagonal = border(4);
+    BorderFill {
+        left: border(0),
+        right: border(1),
+        top: border(2),
+        bottom: border(3),
+        background,
+        slash: diagonal.clone().filter(|_| bits(attr, 2, 4) != 0),
+        back_slash: diagonal.filter(|_| bits(attr, 5, 7) != 0),
+        src: None,
+    }
 }
 
 // ───────── BodyText ─────────
@@ -755,7 +825,22 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
         .map(|i| parse_decor(recs, i, header))
         .unwrap_or_default();
 
-    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor }
+    // 단 정의(cold)가 둘째부터 나오는 본문 문단에서 단 설정이 바뀐다
+    let mut column_changes = Vec::new();
+    let tops: Vec<usize> = (0..recs.len()).filter(|&i| recs[i].level == 0 && recs[i].tag == TAG_PARA_HEADER).collect();
+    let mut seen_first = false;
+    for (k, &i) in tops.iter().enumerate() {
+        for c in children(recs, i).into_iter().filter(|&c| recs[c].tag == TAG_CTRL_HEADER && u32_at(recs[c].data, 0) == CTRL_COLUMNS) {
+            if !seen_first {
+                seen_first = true;
+                continue;
+            }
+            let (count, gap) = (bits(u16_at(recs[c].data, 4) as u32, 2, 9), i16_at(recs[c].data, 6) as i32);
+            column_changes.push(ColumnChange { paragraph: k, columns: (count > 1).then_some(Columns { count, gap }) });
+        }
+    }
+
+    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor, column_changes }
 }
 
 /// 구역 정의(secd) 속성의 첫 쪽 감추기 · 쪽 테두리/배경(양쪽 · 짝수 · 홀수) · 바탕쪽(양쪽 · 홀수 · 짝수 순서)
@@ -915,10 +1000,25 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
     let text_at = kids.iter().find(|&&j| recs[j].tag == TAG_PARA_TEXT).map(|&j| recs[j].end - recs[j].data.len()).unwrap_or(0);
 
     let char_style_at = |pos: u32| shapes.iter().take_while(|(start, _)| *start <= pos).last().map(|s| s.1).unwrap_or(0);
+    // 영역 태그: 시작 · 끝(글자 위치) · 태그(위 8비트 종류, 아래 24비트 값). 종류 2는 형광펜(값은 색).
+    let marks: Vec<(u32, u32, String)> = kids
+        .iter()
+        .find(|&&j| recs[j].tag == TAG_PARA_RANGE_TAG)
+        .map(|&j| {
+            recs[j]
+                .data
+                .chunks_exact(12)
+                .filter(|c| u32_at(c, 8) >> 24 == RANGE_MARKPEN)
+                .filter_map(|c| Some((u32_at(c, 0), u32_at(c, 4), color(u32_at(c, 8) & 0xFF_FFFF)?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mark_at = |pos: u32| marks.iter().find(|(a, b, _)| *a <= pos && pos < *b).map(|m| m.2.clone());
 
     let mut inlines = Vec::new();
     let mut run: Vec<u16> = Vec::new();
     let mut run_style = char_style_at(0);
+    let mut run_mark = mark_at(0);
     let mut next_ctrl = 0;
     let mut new_page_number = None;
     let mut hide = None;
@@ -927,9 +1027,9 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
 
     // 하이퍼링크 필드 안의 글자는 주소를 달아 둔다 (필드 시작 = 확장 컨트롤 3, 필드 끝 = 인라인 컨트롤 4)
     let mut link: Option<String> = None;
-    let flush = |run: &mut Vec<u16>, style: u32, inlines: &mut Vec<Inline>, link: &Option<String>| {
+    let flush = |run: &mut Vec<u16>, style: u32, inlines: &mut Vec<Inline>, link: &Option<String>, mark: &Option<String>| {
         if !run.is_empty() {
-            push_text(inlines, style, &String::from_utf16_lossy(run), link.as_deref());
+            push_text(inlines, style, &String::from_utf16_lossy(run), link.as_deref(), mark.as_deref());
             run.clear();
         }
     };
@@ -937,9 +1037,11 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
     while k < text.len() {
         let code = text[k];
         let style = char_style_at(pos);
-        if style != run_style {
-            flush(&mut run, run_style, &mut inlines, &link);
+        let mark = mark_at(pos);
+        if style != run_style || mark != run_mark {
+            flush(&mut run, run_style, &mut inlines, &link, &run_mark);
             run_style = style;
+            run_mark = mark;
         }
 
         if code > 31 {
@@ -956,7 +1058,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
             // 글자 컨트롤 (1글자 크기)
             0 | 25..=29 => {}
             10 => {
-                flush(&mut run, run_style, &mut inlines, &link);
+                flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                 inlines.push(Inline::LineBreak);
             }
             13 => break,
@@ -966,36 +1068,36 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
             _ => {
                 // 인라인 · 확장 컨트롤 (8글자 크기)
                 if code == 9 {
-                    flush(&mut run, run_style, &mut inlines, &link);
+                    flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                     inlines.push(Inline::Tab { style: run_style });
                 }
                 if code == 4 && link.is_some() {
-                    flush(&mut run, run_style, &mut inlines, &link);
+                    flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                     link = None;
                 }
                 let extended = matches!(code, 1 | 2 | 3 | 11 | 12 | 14..=18 | 21..=23);
                 if !extended && code != 9 {
                     // 필드 끝 등 인라인 컨트롤은 그리지 않지만 저장할 때 그대로 옮긴다 (글자 레코드 안 16바이트)
-                    flush(&mut run, run_style, &mut inlines, &link);
+                    flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                     let at = (text_at + k * 2) as u32;
-                    inlines.push(Inline::Hidden { src: Src { part: PART.with(|p| p.get()) | INLINE_CTRL, start: at, end: at + 16 } });
+                    inlines.push(Inline::Hidden { src: Src { part: PART.with(|p| p.get()) | INLINE_CTRL, start: at, end: at + 16 }, show: None });
                 }
                 if extended {
                     if let Some(&c) = ctrls.get(next_ctrl) {
                         // 컨트롤 앞까지의 글자를 먼저 내보내야 컨트롤이 만든 개체 하나만 세어 원본 위치를 단다
-                        flush(&mut run, run_style, &mut inlines, &link);
+                        flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                         let before = inlines.len();
                         let d = recs[c].data;
                         match u32_at(d, 0) {
                             CTRL_TABLE | CTRL_GSO | CTRL_EQUATION => {
                                 if let Some(obj) = parse_object(recs, c, run_style, header) {
-                                    flush(&mut run, run_style, &mut inlines, &link);
+                                    flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                                     inlines.push(obj);
                                 }
                             }
                             // 자동 번호: 속성(종류 0~3비트 · 번호 모양 4~11비트) · 번호(u16)
                             CTRL_AUTO_NUMBER => {
-                                flush(&mut run, run_style, &mut inlines, &link);
+                                flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                                 let attr = u32_at(d, 4);
                                 let kind = match bits(attr, 0, 3) {
                                     0 => AutoNumberKind::Page,
@@ -1026,11 +1128,11 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                                 hide = Some(PageHide { header: attr & 1 != 0, footer: attr & 2 != 0, page_number: attr & 0x20 != 0 });
                             }
                             FIELD_HYPERLINK => {
-                                flush(&mut run, run_style, &mut inlines, &link);
+                                flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                                 link = hyperlink_url(&string_at(d, 9).0);
                             }
                             id @ (CTRL_FOOTNOTE | CTRL_ENDNOTE) => {
-                                flush(&mut run, run_style, &mut inlines, &link);
+                                flush(&mut run, run_style, &mut inlines, &link, &run_mark);
                                 let kids = children(recs, c);
                                 let lh = kids.iter().position(|&j| recs[j].tag == TAG_LIST_HEADER);
                                 let paragraphs = lh.map(|lh| list_paragraphs(recs, &kids, lh, header)).unwrap_or_default();
@@ -1041,8 +1143,8 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                         }
                         // 컨트롤 하나: 개체가 생겼으면 원본 위치를 달고, 아니면 그리지 않는 조각으로 남긴다
                         if inlines.len() == before {
-                            flush(&mut run, run_style, &mut inlines, &link);
-                            inlines.push(Inline::Hidden { src: rec_src(recs, c) });
+                            flush(&mut run, run_style, &mut inlines, &link, &run_mark);
+                            inlines.push(Inline::Hidden { src: rec_src(recs, c), show: hwp_shown(recs[c].data, run_style) });
                         } else if inlines.len() == before + 1 {
                             let src = Some(rec_src(recs, c));
                             match inlines.last_mut() {
@@ -1064,7 +1166,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
         k += 1;
         pos += 1;
     }
-    flush(&mut run, run_style, &mut inlines, &link);
+    flush(&mut run, run_style, &mut inlines, &link, &run_mark);
 
     let mut para = Paragraph::new(style, char_style_at(0), breaks & 0b0100 != 0, inlines);
     para.page_number_reset = new_page_number;
@@ -1083,14 +1185,14 @@ fn hanyang_pua(code: u16) -> Option<&'static [u16]> {
     })
 }
 
-fn push_text(out: &mut Vec<Inline>, style: u32, s: &str, link: Option<&str>) {
-    if let Some(Inline::Text { style: last, text, link: last_link }) = out.last_mut() {
-        if *last == style && last_link.as_deref() == link {
+fn push_text(out: &mut Vec<Inline>, style: u32, s: &str, link: Option<&str>, mark: Option<&str>) {
+    if let Some(Inline::Text { style: last, text, link: last_link, mark: last_mark }) = out.last_mut() {
+        if *last == style && last_link.as_deref() == link && last_mark.as_deref() == mark {
             text.push_str(s);
             return;
         }
     }
-    out.push(Inline::Text { style, text: s.to_string(), link: link.map(String::from) });
+    out.push(Inline::Text { style, text: s.to_string(), link: link.map(String::from), mark: mark.map(String::from) });
 }
 
 /// 하이퍼링크 필드 명령("http\\://주소;1;0;0;")에서 문서 밖 주소만 꺼낸다. "?#…"는 문서 안 책갈피라 뺀다.
@@ -1205,10 +1307,26 @@ fn parse_shape(recs: &[Record], i: usize, top_level: bool, header: &FileHeader) 
     // 테두리선: 색 · 굵기 · 속성(종류 0~5비트) · 바깥/안쪽
     let line = (p + 13 <= d.len())
         .then(|| {
-            line_style(bits(u32_at(d, p + 8), 0, 5)).map(|style| ShapeLine {
+            let attr = u32_at(d, p + 8);
+            // 화살표: 시작 10~15비트 · 끝 16~21비트 모양, 22~25 · 26~29비트 크기, 30 · 31비트 채움
+            let arrow = |kind: u32, size: u32, fill: bool| -> Option<Arrow> {
+                let kind = match kind {
+                    1 => "arrow",
+                    2 => "spear",
+                    3 => "concave",
+                    4 => "diamond",
+                    5 => "circle",
+                    6 => "box",
+                    _ => return None,
+                };
+                Some(Arrow { kind: kind.into(), filled: fill || matches!(kind, "arrow" | "spear" | "concave"), size: size.min(8) as u8 })
+            };
+            line_style(bits(attr, 0, 5)).map(|style| ShapeLine {
                 color: color(u32_at(d, p)).unwrap_or_else(|| "#000000".into()),
                 width: i32_at(d, p + 4),
                 style,
+                head: arrow(bits(attr, 10, 15), bits(attr, 22, 25), attr & (1 << 30) != 0),
+                tail: arrow(bits(attr, 16, 21), bits(attr, 26, 29), attr & (1 << 31) != 0),
             })
         })
         .flatten();
@@ -1249,8 +1367,13 @@ fn parse_shape(recs: &[Record], i: usize, top_level: bool, header: &FileHeader) 
             let pic = recs[child(TAG_SHAPE_PICTURE)?].data;
             // 테두리(12) + 꼭짓점 4개(32) 뒤에 자르기 left · top · right · bottom, 여백(8), 그림 정보
             let crop = [i32_at(pic, 44), i32_at(pic, 48), i32_at(pic, 52), i32_at(pic, 56)];
+            // 그림 정보: 밝기(i8) · 대비(i8) · 효과(0 그대로, 1 회색조, 2 흑백) · 그림 번호
+            let fx = u8_at(pic, 70);
+            let effect = ImageEffect { gray: fx == 1, black_white: fx == 2, bright: u8_at(pic, 68) as i8 as i32, contrast: u8_at(pic, 69) as i8 as i32 };
+            let plain = !effect.gray && !effect.black_white && effect.bright == 0 && effect.contrast == 0;
             ShapeKind::Picture {
                 image: image_key(u16_at(pic, 71)),
+                effect: (!plain).then_some(effect),
                 // 이미지 원본 크기를 알아야 비율로 바꿀 수 있어서 나중에(fix_image_clips) 채운다
                 clip: Some(Clip { left: crop[0] as f32, top: crop[1] as f32, right: crop[2] as f32, bottom: crop[3] as f32 }),
             }
@@ -1469,7 +1592,7 @@ fn fix_image_clips<R: Read + Seek>(doc: &mut FlowDocument, bins: &[Option<BinIte
 
     fn walk_shape(shape: &mut Shape, fix: &impl Fn(&str, &mut Option<Clip>)) {
         match &mut shape.kind {
-            ShapeKind::Picture { image, clip } => fix(image, clip),
+            ShapeKind::Picture { image, clip, .. } => fix(image, clip),
             ShapeKind::Group { children } => children.iter_mut().for_each(|c| walk_shape(c, fix)),
             _ => {}
         }
@@ -1646,8 +1769,8 @@ mod tests {
     fn carries_headers_and_page_number_to_next_sections() {
         let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom, list: None };
         let mut sections = vec![
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default() },
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default() },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default(), column_changes: vec![] },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default(), column_changes: vec![] },
         ];
         sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
         carry_page_decorations(&mut sections);
@@ -1687,6 +1810,7 @@ mod tests {
             page_number: None,
             columns: None,
             decor: Default::default(),
+            column_changes: vec![],
         }];
         apply_numbering(&mut sections, &numbering, &[1]);
         let markers: Vec<_> = sections[0].paragraphs.iter().map(|p| p.marker.clone()).collect();

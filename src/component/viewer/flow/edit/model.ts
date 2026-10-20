@@ -173,15 +173,16 @@ export function paragraphText(p: Paragraph): string {
 }
 
 /** 위치 앞쪽 글자의 글자 모양 (새로 넣는 글자가 이어받는다) */
-export function styleAt(p: Paragraph, offset: number): { style: number; link?: string } {
+export function styleAt(p: Paragraph, offset: number): { style: number; link?: string; mark?: string } {
   let at = 0;
-  let found: { style: number; link?: string } | null = null;
+  let found: { style: number; link?: string; mark?: string } | null = null;
   for (const inline of p.inlines) {
     const len = inlineLength(inline);
     if (inline.type === "text" || inline.type === "tab") {
-      // 링크는 링크 글자 한가운데에 넣을 때만 이어받는다 (끝에 이어 쓰면 일반 글자)
+      // 링크는 링크 글자 한가운데에 넣을 때만 이어받는다 (끝에 이어 쓰면 일반 글자). 형광펜은 앞 글자를 따른다.
       const inside = inline.type === "text" && at < offset && offset < at + len;
-      if (at < offset || (!found && at === offset)) found = { style: inline.style, link: inside ? inline.link : undefined };
+      const mark = inline.type === "text" && at < offset ? inline.mark : undefined;
+      if (at < offset || (!found && at === offset)) found = { style: inline.style, link: inside ? inline.link : undefined, mark };
     }
     at += len;
     if (at >= offset && found) break;
@@ -215,7 +216,7 @@ export function normalize(inlines: Inline[]): Inline[] {
   for (const inline of inlines) {
     if (inline.type === "text" && inline.text === "") continue;
     const last = out[out.length - 1];
-    if (inline.type === "text" && last?.type === "text" && last.style === inline.style && last.link === inline.link) {
+    if (inline.type === "text" && last?.type === "text" && last.style === inline.style && last.link === inline.link && last.mark === inline.mark) {
       out[out.length - 1] = { ...last, text: last.text + inline.text };
     } else out.push(inline);
   }
@@ -230,7 +231,7 @@ export function insertInlines(p: Paragraph, offset: number, items: Inline[]): Pa
 export function insertText(p: Paragraph, offset: number, text: string, style?: number): Paragraph {
   if (!text) return p;
   const at = styleAt(p, offset);
-  return insertInlines(p, offset, [{ type: "text", style: style ?? at.style, text, ...(at.link ? { link: at.link } : {}) }]);
+  return insertInlines(p, offset, [{ type: "text", style: style ?? at.style, text, ...(at.link ? { link: at.link } : {}), ...(at.mark ? { mark: at.mark } : {}) }]);
 }
 
 /** [a, b) 내용을 지운다. 그리지 않는 조각(구역 정의 · 필드 표시 등)은 남긴다. */
@@ -551,6 +552,32 @@ export function applyCharStyle(doc: FlowDocument, sel: Selection, patch: Partial
     });
   }
   return { doc: { ...d, charStyles: styles }, sel };
+}
+
+/** 고른 글자에 형광펜을 칠한다 (color가 null이면 지운다) */
+export function applyMark(doc: FlowDocument, sel: Selection, color: string | null): EditResult {
+  if (isCollapsed(sel)) return { doc, sel };
+  const { start, end } = orderedRange(doc, sel);
+  const { container, index: i } = splitPath(start.path);
+  const j = splitPath(end.path).index;
+  let d = doc;
+  for (let k = i; k <= j; k++) {
+    d = updateParagraph(d, joinPath(container, k), (p) => {
+      const a = k === i ? start.offset : 0;
+      const b = k === j ? end.offset : paragraphLength(p);
+      if (b <= a) return p;
+      const first = cut(p.inlines, a);
+      const second = cut(first.inlines, b);
+      const inlines = second.inlines.map((inline, n): Inline => {
+        if (n < first.index || n >= second.index || inline.type !== "text") return inline;
+        const { mark: _old, ...rest } = inline;
+        void _old;
+        return color ? { ...rest, mark: color } : rest;
+      });
+      return { ...p, inlines: normalize(inlines) };
+    });
+  }
+  return { doc: d, sel };
 }
 
 /** 커서 · 선택이 걸친 문단들의 문단 모양을 바꾼다 */

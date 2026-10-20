@@ -9,8 +9,9 @@ import { DocumentInfo } from "../../../types/document";
 import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
 import ViewerShell, { Segmented, ViewerError, ViewerLoading } from "../ViewerShell";
-import { FlowContext, FlowParagraph, NoteNumberContext, PageNumberContext } from "./FlowBlocks";
-import { Footnote, separator, withNotes } from "./notes";
+import { FlowParagraph } from "./FlowBlocks";
+import { FlowContext, NoteNumberContext, PageNumberContext } from "./context";
+import { Footnote, separator, splitColumnRegions, withNotes } from "./notes";
 import { Floating, FlowPageShapes, isPageAnchored, pageZones } from "./FlowShape";
 import { MasterLayer, mastersFor, PageBorderLayer } from "./FlowDecor";
 import { BlockMeasure, isContinuation, maxChunkHeight, NoteMeasure, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
@@ -40,11 +41,25 @@ export default function FlowViewer({ doc, load, onStatus, onModified, onReopen }
 
 type Prepared = ReturnType<typeof withNotes>;
 
-/** 문단 객체 → 편집 경로. 문서 끝에 붙인 미주 문단은 실제 주석 경로(구분선은 없음) */
+/** 문단 객체 → 편집 경로. 문서 끝에 붙인 미주 · 나눠 그린 구역의 문단은 원래 경로(구분선은 없음) */
 function pathOf(prepared: Prepared, s: number, index: number): string | undefined {
   const p = prepared.doc.sections[s]?.paragraphs[index];
   if (p && prepared.appended.has(p)) return prepared.appended.get(p) ?? undefined;
   return `${s}:${index}`;
+}
+
+/** 그리는 구역 번호 → 원래 구역 번호 (머리말 · 꼬리말 경로) */
+const realSection = (prepared: Prepared, s: number) => prepared.regions?.[s]?.section ?? s;
+
+/** 원래 (구역, 문단) → 그리는 (구역, 문단) */
+function displayOf(prepared: Prepared, s: number, p: number): [number, number] {
+  const regions = prepared.regions;
+  if (!regions) return [s, p];
+  let found: [number, number] = [s, p];
+  regions.forEach((r, d) => {
+    if (r.section === s && r.start <= p) found = [d, p - r.start];
+  });
+  return found;
 }
 
 function FlowEditorView({
@@ -84,7 +99,7 @@ function FlowEditorView({
   }, []);
 
   // 미주를 문서 끝 문단으로 이어 붙이고 각주는 구역마다 모은 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
-  const prepared = useMemo(() => withNotes(withImageUrls(editor.view.doc), splitTable), [editor.view.doc]);
+  const prepared = useMemo(() => splitColumnRegions(withNotes(withImageUrls(editor.view.doc), splitTable)), [editor.view.doc]);
 
   // 쪽 배치: plans[구역][쪽][단]. 숨겨 둔 영역에 그려서 높이를 잰 뒤 정한다.
   // 고친 뒤에는 잴 때까지 이전 배치를 (넣고 지운 문단 수만큼 밀어서) 그대로 쓰고, 입력이 멈추면 다시 잰다.
@@ -138,8 +153,10 @@ function FlowEditorView({
   // 문단이 놓인 쪽을 화면으로 가져온다 (멀리 있어 아직 그리지 않은 쪽도 그리게)
   const pagesInfo = useRef(pages);
   pagesInfo.current = pages;
+  const preparedRef = useRef(prepared);
+  preparedRef.current = prepared;
   const reveal = useCallback((path: string) => {
-    const [s, p] = path.split("/")[0].split(":").map(Number);
+    const [s, p] = displayOf(preparedRef.current, ...(path.split("/")[0].split(":").map(Number) as [number, number]));
     const index = pagesInfo.current.findIndex((pg) => pg.section === s && pg.columns.flat().some((slice) => slice.paragraph === p));
     const slot = pagesRef.current?.children[index] as HTMLElement | undefined;
     if (!slot) return;
@@ -514,7 +531,7 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
             {info.columns.map((plan, c) => (
               <div key={c} className="flow-column" style={{ width: bodyBox(section).columnWidth, position: "relative" }}>
                 {plan.map((slice, i) => (
-                  <PlacedParagraph key={i} slice={slice} width={bodyBox(section).columnWidth} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
+                  <PlacedParagraph key={i} slice={slice} join={joinOf(prepared.doc, section, plan, i)} width={bodyBox(section).columnWidth} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
                 ))}
                 <PageFootnotes section={section} footnotes={footnotes} plan={plan} style={{ left: 0, right: 0, bottom: 0 }} />
               </div>
@@ -523,7 +540,7 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
         ) : (
           <>
             {info.columns[0].map((slice, i) => (
-              <PlacedParagraph key={i} slice={slice} width={bodyBox(section).columnWidth} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
+              <PlacedParagraph key={i} slice={slice} join={joinOf(prepared.doc, section, info.columns[0], i)} width={bodyBox(section).columnWidth} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
             ))}
             <PageFootnotes
               section={section}
@@ -540,14 +557,14 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
         {header && (
           <div className={`flow-page__header flow-page__band--${header.vAlign ?? "top"}`} style={headerBox}>
             {header.paragraphs.map((p, i) => (
-              <FlowParagraph key={i} paragraph={p} path={`${info.section}.h${section.headers.indexOf(header)}:${i}`} />
+              <FlowParagraph key={i} paragraph={p} path={`${realSection(prepared, info.section)}.h${section.headers.indexOf(header)}:${i}`} />
             ))}
           </div>
         )}
         {footer && (
           <div className={`flow-page__footer flow-page__band--${footer.vAlign ?? "bottom"}`} style={footerBox}>
             {footer.paragraphs.map((p, i) => (
-              <FlowParagraph key={i} paragraph={p} path={`${info.section}.f${section.footers.indexOf(footer)}:${i}`} />
+              <FlowParagraph key={i} paragraph={p} path={`${realSection(prepared, info.section)}.f${section.footers.indexOf(footer)}:${i}`} />
             ))}
           </div>
         )}
@@ -558,9 +575,37 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
   );
 }
 
+/** 같은 단 안 이웃 문단과 문단 테두리가 이어지나 (같은 테두리 · 둘 다 잇기) */
+function joinOf(doc: FlowDocument, section: Section, plan: PagePlan, i: number): { top: boolean; bottom: boolean } | undefined {
+  const styleAt = (k: number) => {
+    const slice = plan[k];
+    const p = slice ? section.paragraphs[slice.paragraph] : undefined;
+    return p ? doc.paraStyles[p.style] : undefined;
+  };
+  const me = styleAt(i);
+  if (!me?.borderConnect || me.borderFill == null) return undefined;
+  const same = (k: number) => {
+    const o = styleAt(k);
+    return !!o?.borderConnect && o.borderFill === me.borderFill;
+  };
+  return { top: same(i - 1), bottom: same(i + 1) };
+}
+
 /** 쪽에 놓인 문단 하나. 쪽 기준 개체를 피해 내린 만큼 앞을 비운다. */
-function PlacedParagraph({ slice, paragraph, path, width }: { slice: PageSlice; paragraph: Paragraph; path?: string; width: number }) {
-  const body = <FlowParagraph paragraph={paragraph} path={path} wraps={slice.wraps} bodyWidth={width} />;
+function PlacedParagraph({
+  slice,
+  paragraph,
+  path,
+  width,
+  join,
+}: {
+  slice: PageSlice;
+  paragraph: Paragraph;
+  path?: string;
+  width: number;
+  join?: { top: boolean; bottom: boolean };
+}) {
+  const body = <FlowParagraph paragraph={paragraph} path={path} wraps={slice.wraps} bodyWidth={width} join={join} />;
   if (!slice.gap) return body;
   return (
     <>
