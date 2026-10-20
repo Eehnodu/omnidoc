@@ -3,10 +3,11 @@
  * 모두 새 문서를 돌려주는 순수 함수다 (되돌리기는 이전 문서를 그대로 들고 있으면 된다).
  *
  * 문단 경로(Path): 구역 문단은 "구역:문단", 개체 안 문단은 "부모문단경로/개체번호.자리:문단".
- *   표 칸 "0:12/3.1.2:0"(12번 문단 3번 개체 1행 2열의 0번 문단), 글상자 "0:4/0.t:1", 캡션 "0:7/1.cap:0", 각주 "0:9/2.n:0"
+ *   표 칸 "0:12/3.1.2:0"(12번 문단 3번 개체 1행 2열의 0번 문단), 글상자 "0:4/0.t:1", 캡션 "0:7/1.cap:0", 각주 "0:9/2.n:0",
+ *   묶음 안 글상자 "0:4/0.g1.g0.t:0"(묶음의 1번 → 그 안 0번 도형의 글상자)
  * 문단 안 위치(offset): 글자 하나 = 1, 탭 · 줄바꿈 · 개체 = 1, 그리지 않는 조각(hidden) = 0.
  */
-import { CharStyle, FlowDocument, Inline, Paragraph, ParaStyle, Section, Table } from "../../../../types/flow";
+import { CharStyle, FlowDocument, Inline, Paragraph, ParaStyle, Section, Shape, Table } from "../../../../types/flow";
 
 export type Path = string;
 export interface Pos {
@@ -28,6 +29,29 @@ export function splitPath(path: Path): { container: string; index: number } {
 
 export const joinPath = (container: string, index: number): Path => `${container}:${index}`;
 
+/** 묶음 안으로 "g번호"를 따라 내려간 도형과 남은 자리 ("t") */
+function groupChild(shape: Shape, where: string[]): { shape: Shape; rest: string[] } | null {
+  let cur = shape;
+  let k = 0;
+  while (where[k]?.startsWith("g")) {
+    if (cur.kind.type !== "group") return null;
+    const child = cur.kind.children[Number(where[k].slice(1))];
+    if (!child) return null;
+    cur = child;
+    k++;
+  }
+  return { shape: cur, rest: where.slice(k) };
+}
+
+/** 묶음 안 도형 하나를 바꾼 새 도형 */
+function updateGroupChild(shape: Shape, where: string[], fn: (s: Shape) => Shape): Shape {
+  if (!where[0]?.startsWith("g")) return fn(shape);
+  if (shape.kind.type !== "group") return shape;
+  const n = Number(where[0].slice(1));
+  const children = shape.kind.children.map((c, k) => (k === n ? updateGroupChild(c, where.slice(1), fn) : c));
+  return { ...shape, kind: { ...shape.kind, children } };
+}
+
 /** 머리말 · 꼬리말 목록 경로 "구역.h번호" · "구역.f번호" */
 const HEADER_FOOTER = /^(\d+)\.([hf])(\d+)$/;
 
@@ -48,7 +72,12 @@ export function getParagraphs(doc: FlowDocument, container: string): Paragraph[]
     if (where[0] === "cap") return inline.caption?.paragraphs ?? null;
     return inline.rows[Number(where[0])]?.[Number(where[1])]?.paragraphs ?? null;
   }
-  if (inline.type === "shape" && where[0] === "t") return inline.text?.paragraphs ?? null;
+  if (inline.type === "shape") {
+    const found = groupChild(inline, where);
+    if (found?.rest[0] === "t") return found.shape.text?.paragraphs ?? null;
+    if (found?.rest[0] === "cap") return found.shape.caption?.paragraphs ?? null;
+    return null;
+  }
   if (inline.type === "note" && where[0] === "n") return inline.paragraphs;
   return null;
 }
@@ -92,7 +121,20 @@ export function updateParagraphs(doc: FlowDocument, container: string, fn: (ps: 
           const rows = inline.rows.map((row, rr) => (rr !== r ? row : row.map((cell, cc) => (cc !== c ? cell : { ...cell, paragraphs: fn(cell.paragraphs) }))));
           return { ...inline, rows };
         }
-        if (inline.type === "shape" && where[0] === "t" && inline.text) return { ...inline, text: { ...inline.text, paragraphs: fn(inline.text.paragraphs) } };
+        if (inline.type === "shape" && where[where.length - 1] === "t") {
+          return {
+            ...inline,
+            ...updateGroupChild(inline, where.slice(0, -1), (s) => (s.text ? { ...s, text: { ...s.text, paragraphs: fn(s.text.paragraphs) } } : s)),
+            type: "shape",
+          };
+        }
+        if (inline.type === "shape" && where[where.length - 1] === "cap") {
+          return {
+            ...inline,
+            ...updateGroupChild(inline, where.slice(0, -1), (s) => (s.caption ? { ...s, caption: { ...s.caption, paragraphs: fn(s.caption.paragraphs) } } : s)),
+            type: "shape",
+          };
+        }
         if (inline.type === "note" && where[0] === "n") return { ...inline, paragraphs: fn(inline.paragraphs) };
         return inline;
       }),
@@ -234,8 +276,9 @@ export function comparePos(a: Pos, b: Pos): number {
   const pb = b.path.split(/[/:.]/);
   for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
     if (pa[i] === pb[i]) continue;
-    const na = Number(pa[i]);
-    const nb = Number(pb[i]);
+    // 묶음 안 도형 번호 "g3"도 숫자로 비교한다
+    const na = Number(pa[i].replace(/^g/, ""));
+    const nb = Number(pb[i].replace(/^g/, ""));
     if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
     return pa[i] < pb[i] ? -1 : 1;
   }

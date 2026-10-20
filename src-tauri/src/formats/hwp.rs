@@ -40,6 +40,7 @@ const TAG_PARA_CHAR_SHAPE: u16 = 0x44;
 const TAG_CTRL_HEADER: u16 = 0x47;
 const TAG_LIST_HEADER: u16 = 0x48;
 const TAG_PAGE_DEF: u16 = 0x49;
+const TAG_PAGE_BORDER_FILL: u16 = 0x4B;
 const TAG_SHAPE_COMPONENT: u16 = 0x4C;
 const TAG_TABLE: u16 = 0x4D;
 const TAG_SHAPE_LINE: u16 = 0x4E;
@@ -748,7 +749,92 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
         .filter(|(count, _)| *count > 1)
         .map(|(count, gap)| Columns { count, gap });
 
-    Section { list: None, page, paragraphs, headers, footers, page_number, columns }
+    let decor = recs
+        .iter()
+        .position(|r| r.tag == TAG_CTRL_HEADER && u32_at(r.data, 0) == CTRL_SECTION)
+        .map(|i| parse_decor(recs, i, header))
+        .unwrap_or_default();
+
+    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor }
+}
+
+/// 구역 정의(secd) 속성의 첫 쪽 감추기 · 쪽 테두리/배경(양쪽 · 짝수 · 홀수) · 바탕쪽(양쪽 · 홀수 · 짝수 순서)
+fn parse_decor(recs: &[Record], secd: usize, header: &FileHeader) -> PageDecor {
+    let attr = u32_at(recs[secd].data, 4);
+    let on = |bit: u32| attr & (1 << bit) != 0;
+    let show = |hide_first: u32, first_only: u32| {
+        if on(first_only) {
+            ShowOn::FirstOnly
+        } else if on(hide_first) {
+            ShowOn::HideFirst
+        } else {
+            ShowOn::All
+        }
+    };
+    let mut decor = PageDecor {
+        first: FirstPageHide {
+            header: on(0),
+            footer: on(1),
+            master_page: on(2),
+            border: show(3, 8),
+            fill: show(4, 9),
+            page_number: on(5),
+        },
+        ..Default::default()
+    };
+    let kids = children(recs, secd);
+    let applies = [PageApply::Both, PageApply::Even, PageApply::Odd];
+    for (k, &j) in kids.iter().filter(|&&j| recs[j].tag == TAG_PAGE_BORDER_FILL).enumerate() {
+        let d = recs[j].data;
+        let a = u32_at(d, 0);
+        let border_fill = u16_at(d, 12) as u32;
+        if border_fill == 0 {
+            continue;
+        }
+        decor.borders.push(PageBorder {
+            apply: applies.get(k).copied().unwrap_or(PageApply::Both),
+            border_fill,
+            from_paper: a & 1 != 0,
+            header_inside: a & 2 != 0,
+            footer_inside: a & 4 != 0,
+            fill_area: match bits(a, 3, 4) {
+                1 => FillArea::Page,
+                2 => FillArea::Border,
+                _ => FillArea::Paper,
+            },
+            offset: [u16_at(d, 4) as i32, u16_at(d, 6) as i32, u16_at(d, 8) as i32, u16_at(d, 10) as i32],
+        });
+    }
+    // 바탕쪽: 문단 목록 머리(LIST_HEADER, 뒤에 글 영역 너비 · 높이) + 문단들
+    let masters = [MasterApply::Both, MasterApply::Odd, MasterApply::Even];
+    for (k, lh) in kids.iter().enumerate().filter(|(_, j)| recs[**j].tag == TAG_LIST_HEADER).map(|(k, _)| k).enumerate() {
+        let d = recs[kids[lh]].data;
+        decor.master_pages.push(MasterPage {
+            apply: masters.get(k).copied().unwrap_or(MasterApply::Both),
+            paragraphs: list_paragraphs(recs, &kids, lh, header),
+            width: i32_at(d, 8),
+            height: i32_at(d, 12),
+            duplicate: false,
+            front: false,
+        });
+    }
+    decor
+}
+
+/// 캡션: 문단 목록 머리 뒤 캡션 속성(0~1비트 방향) · 캡션 폭(u32) · 개체와 사이(i16)
+fn parse_caption(recs: &[Record], kids: &[usize], lh: usize, header: &FileHeader) -> Caption {
+    let d = recs[kids[lh]].data;
+    Caption {
+        side: match bits(u32_at(d, 8), 0, 1) {
+            0 => CaptionSide::Left,
+            1 => CaptionSide::Right,
+            2 => CaptionSide::Top,
+            _ => CaptionSide::Bottom,
+        },
+        paragraphs: list_paragraphs(recs, kids, lh, header),
+        width: i32_at(d, 12),
+        gap: i16_at(d, 16) as i32,
+    }
 }
 
 /// kids[lh]의 문단 목록 머리(LIST_HEADER) 뒤에 형제로 이어지는 문단들
@@ -1023,8 +1109,12 @@ fn parse_object(recs: &[Record], c: usize, style: u32, header: &FileHeader) -> O
     match u32_at(d, 0) {
         CTRL_TABLE => parse_table(recs, c, width, header).map(Inline::Table),
         CTRL_GSO => {
-            let component = children(recs, c).into_iter().find(|&j| recs[j].tag == TAG_SHAPE_COMPONENT)?;
+            let kids = children(recs, c);
+            let at = kids.iter().position(|&j| recs[j].tag == TAG_SHAPE_COMPONENT)?;
+            let component = kids[at];
             let mut shape = parse_shape(recs, component, true, header)?;
+            // 개체 요소보다 앞에 있는 문단 목록은 캡션이다
+            shape.caption = kids[..at].iter().position(|&j| recs[j].tag == TAG_LIST_HEADER).map(|lh| parse_caption(recs, &kids, lh, header));
             // 맨 바깥 개체의 크기 · 위치는 공통 속성 값이 기준이다
             shape.width = width;
             shape.height = height;
@@ -1202,7 +1292,7 @@ fn parse_shape(recs: &[Record], i: usize, top_level: bool, header: &FileHeader) 
         }
     });
 
-    Some(Shape { src: None, kind, width: cur_w, height: cur_h, x, y, placement: None, line, fill, shadow, text, rotation })
+    Some(Shape { src: None, kind, width: cur_w, height: cur_h, x, y, placement: None, line, fill, shadow, text, rotation, caption: None })
 }
 
 /// 선 종류 번호 → 모양. 0은 선 없음 (테두리/배경과 같은 번호 체계).
@@ -1257,15 +1347,10 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
 
     // 표 레코드보다 앞에 있는 문단 목록은 캡션이다. 목록 머리 뒤 캡션 속성 0~1비트가 방향.
     let table_at = kids.iter().position(|&j| recs[j].tag == TAG_TABLE)?;
-    let caption = kids[..table_at].iter().position(|&j| recs[j].tag == TAG_LIST_HEADER).map(|lh| Caption {
-        side: match bits(u32_at(recs[kids[lh]].data, 8), 0, 1) {
-            0 => CaptionSide::Left,
-            1 => CaptionSide::Right,
-            2 => CaptionSide::Top,
-            _ => CaptionSide::Bottom,
-        },
-        paragraphs: list_paragraphs(recs, &kids, lh, header),
-    });
+    let caption = kids[..table_at]
+        .iter()
+        .position(|&j| recs[j].tag == TAG_LIST_HEADER)
+        .map(|lh| parse_caption(recs, &kids, lh, header));
 
     // 셀: 문단 목록 머리(LIST_HEADER) 다음에 그 셀의 문단들이 형제로 이어진다
     let mut cells: Vec<(u16, bool, Cell)> = Vec::new();
@@ -1561,8 +1646,8 @@ mod tests {
     fn carries_headers_and_page_number_to_next_sections() {
         let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom, list: None };
         let mut sections = vec![
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None },
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default() },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default() },
         ];
         sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
         carry_page_decorations(&mut sections);
@@ -1601,6 +1686,7 @@ mod tests {
             footers: vec![],
             page_number: None,
             columns: None,
+            decor: Default::default(),
         }];
         apply_numbering(&mut sections, &numbering, &[1]);
         let markers: Vec<_> = sections[0].paragraphs.iter().map(|p| p.marker.clone()).collect();

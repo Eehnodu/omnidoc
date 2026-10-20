@@ -30,6 +30,47 @@ export interface Section {
   columns: { count: number; gap: number } | null;
   /** 본문 문단 목록의 원본 위치 */
   list?: Src;
+  /** 바탕쪽 · 쪽 테두리/배경 · 첫 쪽 감추기 (보기 전용) */
+  decor?: PageDecor;
+}
+
+export interface PageDecor {
+  masterPages: MasterPage[];
+  borders: PageBorder[];
+  first: {
+    header: boolean;
+    footer: boolean;
+    masterPage: boolean;
+    pageNumber: boolean;
+    border: ShowOn;
+    fill: ShowOn;
+  };
+}
+
+export type ShowOn = "all" | "hideFirst" | "firstOnly";
+
+export interface MasterPage {
+  apply: "both" | "even" | "odd" | "last" | { page: number };
+  paragraphs: Paragraph[];
+  /** 글 영역 크기 (0이면 본문 크기) */
+  width: number;
+  height: number;
+  /** 양쪽용과 겹쳐 함께 찍는다 */
+  duplicate: boolean;
+  /** 본문 앞에 그린다 */
+  front: boolean;
+}
+
+export interface PageBorder {
+  apply: "both" | "even" | "odd";
+  borderFill: number;
+  /** 위치 기준이 종이(true) · 본문(false) */
+  fromPaper: boolean;
+  headerInside: boolean;
+  footerInside: boolean;
+  fillArea: "paper" | "page" | "border";
+  /** 왼쪽 · 오른쪽 · 위 · 아래 */
+  offset: [number, number, number, number];
 }
 
 export interface HeaderFooter {
@@ -139,6 +180,14 @@ export interface Equation {
   src?: Src;
 }
 
+/** 표 · 그림 · 도형 캡션. width는 왼쪽 · 오른쪽 캡션의 폭, gap은 개체와 사이 (HWPUNIT) */
+export interface Caption {
+  side: "left" | "right" | "top" | "bottom";
+  paragraphs: Paragraph[];
+  width?: number;
+  gap?: number;
+}
+
 export interface Shape {
   kind: ShapeKind;
   width: number;
@@ -157,6 +206,8 @@ export interface Shape {
   shadow: { color: string; x: number; y: number; opacity: number } | null;
   text: { paragraphs: Paragraph[]; padding: [number, number, number, number]; vAlign: Cell["vAlign"]; list?: Src } | null;
   rotation: number;
+  /** 그림 · 도형 캡션 */
+  caption?: Caption | null;
   /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
   src?: Src;
 }
@@ -191,7 +242,7 @@ export interface Table {
   rows: Cell[][];
   /** 쪽이 넘어갈 때 다시 그릴 머리글 행 수 */
   repeatRows: number;
-  caption: { side: "left" | "right" | "top" | "bottom"; paragraphs: Paragraph[] } | null;
+  caption: Caption | null;
   /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
   src?: Src;
   /** (화면 전용) 쪽 경계에서 행 안을 자른 조각: 머리글 header행 뒤의 행들을 from~to px만 보인다 */

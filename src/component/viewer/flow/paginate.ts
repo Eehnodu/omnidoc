@@ -33,6 +33,29 @@ export interface BlockMeasure {
   table?: TableMeasure;
   /** 이 문단(표 행 안 제외)에 단 각주 번호 */
   notes?: number[];
+  /** 이 문단에 단 쪽 기준 개체 중 글이 피해 갈 세로 범위 (본문 위쪽 기준 px). 이 문단이 놓인 쪽에 적용된다. */
+  zones?: Zone[];
+}
+
+/** 쪽 기준 개체가 본문에서 차지하는 사각형 (본문 왼쪽 위 기준 px) */
+export interface Zone {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  /** 본문(단) 폭 */
+  width: number;
+  /** 글이 옆으로 흐르지 않는다 (자리 차지, 또는 옆에 남는 자리가 거의 없음) */
+  full: boolean;
+}
+
+/** 문단 안에서 글이 피해 갈 사각형 (문단 위쪽 · 본문 왼쪽 기준 px) */
+export interface WrapBox {
+  top: number;
+  height: number;
+  left: number;
+  right: number;
+  full: boolean;
 }
 
 /** 쪽 아래 각주 자리를 재는 값 */
@@ -49,6 +72,10 @@ export interface PageSlice {
   rows?: { start: number; end: number; header: boolean; clip?: RowClip };
   /** 이 조각과 함께 이 쪽 아래에 둘 각주 번호 */
   notes?: number[];
+  /** 쪽 기준 개체를 피하려고 이 조각 앞에 비워 둘 높이 */
+  gap?: number;
+  /** 문단 안에서 글이 피해 갈 개체 자리 (줄이 그 위 · 아래 · 옆으로 흐른다) */
+  wraps?: WrapBox[];
 }
 
 /** 행 안에서 자른 조각: start행 위쪽 기준 from부터 to까지만 보인다 (to가 없으면 끝까지) */
@@ -66,6 +93,21 @@ const MIN_PIECE = 48;
 export type PagePlan = PageSlice[];
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+/** y부터 높이 h인 내용이 영역들과 겹치지 않게 내려야 하는 거리 */
+export function pushBelow(y: number, h: number, zones: Zone[]): number {
+  let at = y;
+  for (let moved = true; moved; ) {
+    moved = false;
+    for (const z of zones) {
+      if (z.top < at + h - 0.5 && z.bottom > at + 0.5) {
+        at = z.bottom;
+        moved = true;
+      }
+    }
+  }
+  return at - y;
+}
 
 /** 행 병합 정보로 reach를 만든다. rowSpans[r] = r행 셀들의 rowSpan */
 export function rowReach(rowSpans: number[][]): number[] {
@@ -111,6 +153,10 @@ export function paginate(blocks: BlockMeasure[], bodyHeight: number, noteMeasure
   let y = 0;
   // 이 쪽 아래에 둘 각주들
   let pageNotes: number[] = [];
+  // 이 쪽에 놓인 쪽 기준 개체들이 차지한 영역 (글이 피해 간다)
+  let pageZones: Zone[] = [];
+  // 다음에 놓을 조각 앞에 비워 둘 높이
+  let pendingGap = 0;
 
   const noteArea = (ids: number[]) =>
     ids.length && noteMeasure ? noteMeasure.separator + sum(ids.map((i) => noteMeasure.heights[i] ?? 0)) : 0;
@@ -122,32 +168,102 @@ export function paginate(blocks: BlockMeasure[], bodyHeight: number, noteMeasure
     page = [];
     y = 0;
     pageNotes = [];
+    pageZones = [];
+    pendingGap = 0;
   };
   const place = (slice: PageSlice, ids: number[]) => {
-    page.push(ids.length ? { ...slice, notes: ids } : slice);
+    let s = ids.length ? { ...slice, notes: ids } : slice;
+    if (pendingGap > 0) {
+      s = { ...s, gap: pendingGap };
+      pendingGap = 0;
+    }
+    page.push(s);
     pageNotes = [...pageNotes, ...ids];
+  };
+  /** 표 문단을 놓기 전: 이 쪽(과 이 문단 자신)의 개체 영역을 피해 내린다. 내린 뒤 넘치면 새 쪽에서. */
+  const clearZones = (h: number, own: Zone[], ids: number[]) => {
+    if (pageZones.length === 0 && own.length === 0) return;
+    let gap = pushBelow(y, h, [...pageZones, ...own]);
+    if (gap > 0 && y + gap + h > limit(ids) && page.length) {
+      newPage();
+      gap = pushBelow(0, h, own);
+    }
+    y += gap;
+    pendingGap = gap;
+  };
+  /**
+   * 글 문단: 문단이 시작하는 자리가 자리 차지 영역 안이면 그 아래로 내리고,
+   * 문단에 걸치는 개체 영역은 문단 안 피할 자리(wraps)로 넘겨 줄이 위 · 아래 · 옆으로 흐르게 한다.
+   * 옆으로 흐르면 글 폭이 좁아진 만큼 길어진다고 보고 늘어난 높이(extra)를 어림한다 (넉넉하게).
+   */
+  const fitAround = (h: number, zones: Zone[]) => {
+    let gap = 0;
+    for (let moved = true; moved; ) {
+      moved = false;
+      for (const z of zones) {
+        if (z.full && z.top <= y + gap + 0.5 && z.bottom > y + gap + 0.5) {
+          gap = z.bottom - y;
+          moved = true;
+        }
+      }
+    }
+    const top = y + gap;
+    const wraps: WrapBox[] = [];
+    let extra = 0;
+    for (const z of zones) {
+      if (z.bottom <= top + 0.5 || z.top >= top + h - 0.5) continue;
+      const t = Math.max(0, z.top - top);
+      const band = z.bottom - Math.max(z.top, top);
+      const textInBand = h - t;
+      if (z.full) {
+        wraps.push({ top: t, height: band, left: z.left, right: z.right, full: true });
+        extra += band;
+        continue;
+      }
+      // 개체 옆 넓은 쪽 폭 / 본문 폭 만큼만 글이 들어간다
+      const width = Math.max(1, z.width);
+      const ratio = Math.min(1, Math.max(0.05, Math.max(z.left, width - z.right) / width));
+      const narrowed = textInBand / ratio + 4;
+      const used = Math.min(band, narrowed);
+      wraps.push({ top: t, height: used, left: z.left, right: z.right, full: false });
+      const newHeight = narrowed <= band ? t + narrowed : t + band + (textInBand - band * ratio);
+      extra += Math.max(0, newHeight - h);
+    }
+    return { gap, wraps, extra };
   };
 
   blocks.forEach((block, index) => {
     if (block.pageBreak && page.length) newPage();
     const ids = block.notes ?? [];
+    const own = block.zones ?? [];
 
     if (!block.table) {
       // 한 쪽보다 긴 문단은 어쩔 수 없이 넘치게 둔다
       if (y + block.height > limit(ids) && page.length) newPage();
-      place({ paragraph: index }, ids);
-      y += block.height;
+      let fit = fitAround(block.height, [...pageZones, ...own]);
+      if ((fit.gap > 0 || fit.extra > 0) && y + fit.gap + block.height + fit.extra > limit(ids) && page.length) {
+        newPage();
+        fit = fitAround(block.height, own);
+      }
+      y += fit.gap;
+      pendingGap = fit.gap;
+      place(fit.wraps.length ? { paragraph: index, wraps: fit.wraps } : { paragraph: index }, ids);
+      pageZones = [...pageZones, ...own];
+      y += block.height + fit.extra;
       return;
     }
 
     const rowIds = block.table.rowNotes?.flat() ?? [];
+    clearZones(Math.min(block.height, block.table.top + (block.table.rowHeights[0] ?? 0)), own, ids);
     if (y + block.height <= limit([...ids, ...rowIds])) {
       place({ paragraph: index }, [...ids, ...rowIds]);
+      pageZones = [...pageZones, ...own];
       y += block.height;
       return;
     }
 
     placeTable(block.table, index, ids);
+    pageZones = [...pageZones, ...own];
   });
 
   function placeTable(t: TableMeasure, index: number, headNotes: number[]) {

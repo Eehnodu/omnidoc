@@ -19,6 +19,7 @@ import {
   isCollapsed,
   joinPath,
   lineBreak,
+  orderedRange,
   paragraphLength,
   paragraphText,
   Pos,
@@ -95,8 +96,9 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
     setCaretBox(rect ? toLocal(rect) : null);
     if (isCollapsed(sel)) setSelBoxes([]);
     else {
-      const [a, b] = orderPos(sel.anchor, sel.focus, pages);
-      setSelBoxes(selectionRects(doc, pages, a, b).map((r) => toLocal(r)!).filter(Boolean));
+      // 칠하는 범위는 지우기 · 복사와 같은 범위 (다른 문단 목록에 걸치면 앞쪽 목록 안으로 줄인 것)
+      const { start, end } = orderedRange(doc, sel);
+      setSelBoxes(selectionRects(doc, pages, start, end).map((r) => toLocal(r)!).filter(Boolean));
     }
     return rect != null;
   }, [pagesRef, toLocal]);

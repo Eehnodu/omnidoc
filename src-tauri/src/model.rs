@@ -53,6 +53,99 @@ pub struct Section {
     /// 본문 문단 목록의 원본 위치 (첫 문단 시작 ~ 마지막 문단 끝)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<Src>,
+    /// 바탕쪽 · 쪽 테두리/배경 · 첫 쪽 감추기 (보기 전용, 저장할 때는 원본을 그대로 둔다)
+    #[serde(default)]
+    pub decor: PageDecor,
+}
+
+/// 쪽 꾸밈: 바탕쪽 · 쪽 테두리/배경 · 구역 첫 쪽 감추기
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageDecor {
+    #[serde(default)]
+    pub master_pages: Vec<MasterPage>,
+    #[serde(default)]
+    pub borders: Vec<PageBorder>,
+    #[serde(default)]
+    pub first: FirstPageHide,
+}
+
+/// 바탕쪽: 쪽마다 본문 뒤에 깔리는 내용
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MasterPage {
+    pub apply: MasterApply,
+    pub paragraphs: Vec<Paragraph>,
+    /// 글 영역 크기 (HWPUNIT, 0이면 본문 크기)
+    pub width: i32,
+    pub height: i32,
+    /// 양쪽용과 겹쳐 함께 찍는다 (홀수 · 짝수 · 마지막 쪽용)
+    pub duplicate: bool,
+    /// 본문 앞에 그린다
+    pub front: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MasterApply {
+    Both,
+    Even,
+    Odd,
+    /// 구역 마지막 쪽
+    Last,
+    /// 구역 안 몇째 쪽 (1부터)
+    Page(u32),
+}
+
+/// 쪽 테두리 · 배경
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageBorder {
+    pub apply: PageApply,
+    pub border_fill: u32,
+    /// 위치 기준이 종이(true)인지 본문(false)인지
+    pub from_paper: bool,
+    pub header_inside: bool,
+    pub footer_inside: bool,
+    /// 배경을 채울 영역
+    pub fill_area: FillArea,
+    /// 기준에서 띄울 거리: 왼쪽 · 오른쪽 · 위 · 아래 (HWPUNIT)
+    pub offset: [i32; 4],
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FillArea {
+    Paper,
+    Page,
+    Border,
+}
+
+/// 구역 첫 쪽에서 감추거나(hide) 첫 쪽에만 보이는(only) 것들
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstPageHide {
+    #[serde(default)]
+    pub header: bool,
+    #[serde(default)]
+    pub footer: bool,
+    #[serde(default)]
+    pub master_page: bool,
+    #[serde(default)]
+    pub page_number: bool,
+    #[serde(default)]
+    pub border: ShowOn,
+    #[serde(default)]
+    pub fill: ShowOn,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ShowOn {
+    #[default]
+    All,
+    HideFirst,
+    FirstOnly,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +429,9 @@ pub struct Shape {
     pub text: Option<TextBox>,
     /// 시계 방향 회전 (도)
     pub rotation: f32,
+    /// 그림 · 도형 캡션
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<Caption>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src: Option<Src>,
 }
@@ -471,6 +567,12 @@ pub struct Table {
 pub struct Caption {
     pub side: CaptionSide,
     pub paragraphs: Vec<Paragraph>,
+    /// 왼쪽 · 오른쪽 캡션의 폭 (HWPUNIT)
+    #[serde(default)]
+    pub width: i32,
+    /// 캡션과 개체 사이 (HWPUNIT)
+    #[serde(default)]
+    pub gap: i32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

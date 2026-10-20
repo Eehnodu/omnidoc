@@ -2,7 +2,7 @@
  * 찾기 · 바꾸기. 문서 순서대로 본문 문단과 그 안의 표 칸 · 글상자 · 캡션 · 각주 문단을 모두 훑는다.
  * 찾는 글은 문단 안에서만 이어진다 (문단을 넘는 글은 찾지 않는다, 한글과 같음).
  */
-import { FlowDocument, Paragraph } from "../../../../types/flow";
+import { FlowDocument, Paragraph, Shape } from "../../../../types/flow";
 import { EditResult, Path, paragraphText, Selection, typeText } from "./model";
 
 export interface Match {
@@ -38,12 +38,21 @@ function* walk(paragraphs: Paragraph[], container: string): Generator<{ path: Pa
         for (let r = 0; r < inline.rows.length; r++) {
           for (let c = 0; c < inline.rows[r].length; c++) yield* walk(inline.rows[r][c].paragraphs, `${base}.${r}.${c}`);
         }
-      } else if (inline.type === "shape" && inline.text && inline.kind.type !== "group") {
-        yield* walk(inline.text.paragraphs, `${base}.t`);
+      } else if (inline.type === "shape") {
+        yield* walkShape(inline, base);
       } else if (inline.type === "note") {
         yield* walk(inline.paragraphs, `${base}.n`);
       }
     }
+  }
+}
+
+/** 글상자 문단 (묶음이면 안쪽 도형들의 글상자까지, 경로 "….g번호") */
+function* walkShape(shape: Shape, base: string): Generator<{ path: Path; paragraph: Paragraph }> {
+  if (shape.text) yield* walk(shape.text.paragraphs, `${base}.t`);
+  if (shape.caption) yield* walk(shape.caption.paragraphs, `${base}.cap`);
+  if (shape.kind.type === "group") {
+    for (let k = 0; k < shape.kind.children.length; k++) yield* walkShape(shape.kind.children[k], `${base}.g${k}`);
   }
 }
 

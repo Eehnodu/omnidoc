@@ -56,7 +56,18 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         PART.with(|p| p.set(index as u32 + 1));
         let xml = read_entry(&mut zip, href)?;
         let section = Document::parse(&xml).map_err(|e| format!("{href} 해석 실패: {e}"))?;
-        let (section, outline_id) = parse_section(&section, &doc.para_styles);
+        let (mut section, outline_id, masters) = parse_section(&section, &doc.para_styles);
+        // 바탕쪽은 따로 된 XML에 있다 (보기 전용이라 원본 위치는 저장에 쓰지 않는 번호로 둔다)
+        PART.with(|p| p.set(MASTER_PART));
+        for id in masters {
+            let Some(href) = package.masters.get(&id) else { continue };
+            let Ok(xml) = read_entry(&mut zip, href) else { continue };
+            if let Ok(master) = Document::parse(&xml) {
+                if let Some(m) = parse_master_page(master.root_element(), &doc.para_styles) {
+                    section.decor.master_pages.push(m);
+                }
+            }
+        }
         doc.sections.push(section);
         outline_ids.push(outline_id);
     }
@@ -80,6 +91,9 @@ thread_local! {
     static PART: StdCell<u32> = const { StdCell::new(HEADER_PART) };
 }
 
+/// 바탕쪽 XML (저장할 때 고치지 않으므로 어느 부분과도 겹치지 않는 번호)
+const MASTER_PART: u32 = 0x4000_0000;
+
 fn src_of(n: Node) -> Src {
     let r = n.range();
     Src { part: PART.with(|p| p.get()), start: r.start as u32, end: r.end as u32 }
@@ -100,6 +114,8 @@ pub(super) struct Package {
     pub(super) sections: Vec<String>,
     /// 매니페스트 id → (경로, MIME)
     pub(super) images: HashMap<String, (String, String)>,
+    /// 바탕쪽: 매니페스트 id → 경로
+    pub(super) masters: HashMap<String, String>,
 }
 
 fn read_entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str) -> Result<String, String> {
@@ -150,12 +166,17 @@ pub(super) fn read_package<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Pa
         .cloned()
         .unwrap_or_else(|| "Contents/header.xml".into());
 
+    let masters = items
+        .iter()
+        .filter(|(_, (href, _))| href.to_ascii_lowercase().contains("masterpage"))
+        .map(|(id, (href, _))| (id.clone(), href.clone()))
+        .collect();
     let images = items
         .into_iter()
         .filter(|(_, (_, mime))| mime.starts_with("image/"))
         .collect();
 
-    Ok(Package { header, sections, images })
+    Ok(Package { header, sections, images, masters })
 }
 
 fn read_image<R: Read + Seek>(zip: &mut ZipArchive<R>, href: &str, mime: &str) -> Option<String> {
@@ -445,8 +466,8 @@ fn parse_border_fill(bf: Node) -> BorderFill {
 
 // ───────── sectionN.xml ─────────
 
-/// 구역 하나와 그 구역의 개요 번호 정의 번호(secPr outlineShapeIDRef)
-fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> (Section, u32) {
+/// 구역 하나와 그 구역의 개요 번호 정의 번호(secPr outlineShapeIDRef), 바탕쪽 매니페스트 id들
+fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> (Section, u32, Vec<String>) {
     let root = section.root_element();
     let page = root
         .descendants()
@@ -504,7 +525,82 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         }
     }
 
-    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns }, outline_id)
+    let sec_pr = root.descendants().find(|n| is(n, NS_HP, "secPr"));
+    let decor = sec_pr.map(parse_decor).unwrap_or_default();
+    let masters = sec_pr
+        .map(|s| {
+            s.children()
+                .filter(|n| is(n, NS_HP, "masterPage"))
+                .filter_map(|n| n.attribute("idRef").map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor }, outline_id, masters)
+}
+
+/// 구역 설정의 쪽 테두리/배경 · 첫 쪽 감추기
+fn parse_decor(sec_pr: Node) -> PageDecor {
+    let mut decor = PageDecor::default();
+    if let Some(v) = child(sec_pr, NS_HP, "visibility") {
+        let on = |k: &str| v.attribute(k) == Some("1");
+        let show = |k: &str| match v.attribute(k) {
+            Some("HIDE_FIRST") => ShowOn::HideFirst,
+            Some("SHOW_FIRST") | Some("SHOW_FIRST_ONLY") => ShowOn::FirstOnly,
+            _ => ShowOn::All,
+        };
+        decor.first = FirstPageHide {
+            header: on("hideFirstHeader"),
+            footer: on("hideFirstFooter"),
+            master_page: on("hideFirstMasterPage"),
+            page_number: on("hideFirstPageNum"),
+            border: show("border"),
+            fill: show("fill"),
+        };
+    }
+    for b in sec_pr.children().filter(|n| is(n, NS_HP, "pageBorderFill")) {
+        let Some(border_fill) = attr_u32(b, "borderFillIDRef") else { continue };
+        let offset = child(b, NS_HP, "offset");
+        let o = |k: &str| offset.and_then(|n| attr_i32(n, k)).unwrap_or(0);
+        decor.borders.push(PageBorder {
+            apply: match b.attribute("type") {
+                Some("EVEN") => PageApply::Even,
+                Some("ODD") => PageApply::Odd,
+                _ => PageApply::Both,
+            },
+            border_fill,
+            from_paper: b.attribute("textBorder") != Some("CONTENT"),
+            header_inside: b.attribute("headerInside") == Some("1"),
+            footer_inside: b.attribute("footerInside") == Some("1"),
+            fill_area: match b.attribute("fillArea") {
+                Some("PAGE") => FillArea::Page,
+                Some("BORDER") => FillArea::Border,
+                _ => FillArea::Paper,
+            },
+            offset: [o("left"), o("right"), o("top"), o("bottom")],
+        });
+    }
+    decor
+}
+
+/// 바탕쪽 XML (hm:masterPage > hp:subList > hp:p …)
+fn parse_master_page(root: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Option<MasterPage> {
+    let sub = child(root, NS_HP, "subList")?;
+    let apply = match root.attribute("type") {
+        Some("EVEN") => MasterApply::Even,
+        Some("ODD") => MasterApply::Odd,
+        Some("LAST_PAGE") => MasterApply::Last,
+        Some("OPTIONAL_PAGE") => MasterApply::Page(attr_u32(root, "pageNumber").unwrap_or(1).max(1)),
+        _ => MasterApply::Both,
+    };
+    Some(MasterPage {
+        apply,
+        paragraphs: sub_paragraphs(sub, para_styles),
+        width: attr_i32(sub, "textWidth").unwrap_or(0),
+        height: attr_i32(sub, "textHeight").unwrap_or(0),
+        duplicate: root.attribute("pageDuplicate") == Some("1"),
+        front: root.attribute("pageFront") == Some("1"),
+    })
 }
 
 /// 쪽 번호 위치: pos(BOTTOM_CENTER 등) · formatType · sideChar(번호 양옆 장식, 예: "- 1 -")
@@ -926,7 +1022,8 @@ fn parse_shape(n: Node, top_level: bool, para_styles: &BTreeMap<u32, ParaStyle>)
         x = 0;
         y = 0;
     }
-    Some(Shape { src: None, kind, width, height, x, y, placement, line, fill, shadow, text, rotation })
+    let caption = child(n, NS_HP, "caption").map(|c| parse_caption(c, para_styles));
+    Some(Shape { src: None, kind, width, height, x, y, placement, line, fill, shadow, text, rotation, caption })
 }
 
 /// 수식: 스크립트(hp:script)와 한글이 계산해 둔 상자 크기 · 기준선
@@ -1075,17 +1172,24 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
         } else {
             0
         },
-        caption: child(tbl, NS_HP, "caption").map(|c| Caption {
-            side: match c.attribute("side") {
-                Some("LEFT") => CaptionSide::Left,
-                Some("RIGHT") => CaptionSide::Right,
-                Some("TOP") => CaptionSide::Top,
-                _ => CaptionSide::Bottom,
-            },
-            paragraphs: child(c, NS_HP, "subList")
-                .map(|s| s.children().filter(|n| is(n, NS_HP, "p")).map(|p| parse_paragraph(p, para_styles)).collect())
-                .unwrap_or_default(),
-        }),
+        caption: child(tbl, NS_HP, "caption").map(|c| parse_caption(c, para_styles)),
+    }
+}
+
+/// 표 · 그림 · 도형의 캡션 (hp:caption side · width · gap > hp:subList)
+fn parse_caption(c: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Caption {
+    Caption {
+        side: match c.attribute("side") {
+            Some("LEFT") => CaptionSide::Left,
+            Some("RIGHT") => CaptionSide::Right,
+            Some("TOP") => CaptionSide::Top,
+            _ => CaptionSide::Bottom,
+        },
+        paragraphs: child(c, NS_HP, "subList")
+            .map(|s| s.children().filter(|n| is(n, NS_HP, "p")).map(|p| parse_paragraph(p, para_styles)).collect())
+            .unwrap_or_default(),
+        width: attr_i32(c, "width").unwrap_or(0),
+        gap: attr_i32(c, "gap").unwrap_or(0),
     }
 }
 

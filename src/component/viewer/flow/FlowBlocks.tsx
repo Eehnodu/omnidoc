@@ -1,8 +1,8 @@
 import { createContext, CSSProperties, ReactNode, useContext, useLayoutEffect, useRef } from "react";
-import { FlowDocument, Inline, Paragraph, Table } from "../../../types/flow";
+import { Caption, FlowDocument, Inline, Paragraph, Table } from "../../../types/flow";
 import { borderFillCss, charCss, paraCss, px } from "./style";
-import { FlowShapeInline, reservedHeight } from "./FlowShape";
-import { FlowEquation } from "./FlowEquation";
+import { Floating, FlowFloatingInline, FlowWrapBox, FlowWrapFloat, isWrapFloat, settleWrapFloats } from "./FlowShape";
+import type { WrapBox } from "./paginate";
 import { layoutTabs } from "./tabs";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -29,21 +29,31 @@ function useFlow(): FlowDocument {
 }
 
 /** path: 편집 경로 (편집할 수 없는 문단은 없음). 화면 요소의 data-path로 달아 커서 위치를 찾는다. */
-export function FlowParagraph({ paragraph, path }: { paragraph: Paragraph; path?: string }) {
+/** wraps: 쪽 기준 개체를 피할 자리 (쪽에 놓을 때 쪽 나누기가 정한다), bodyWidth: 본문(단) 폭 */
+export function FlowParagraph({ paragraph, path, wraps, bodyWidth }: { paragraph: Paragraph; path?: string; wraps?: WrapBox[]; bodyWidth?: number }) {
   const doc = useFlow();
   const para = doc.paraStyles[paragraph.style];
   const baseChar = charCss(doc.charStyles[paragraph.charStyle]);
-  const reserved = reservedHeight(paragraph.inlines.filter((i): i is Extract<Inline, { type: "shape" }> => i.type === "shape"));
   const ref = useRef<HTMLDivElement>(null);
   const hasTabs = paragraph.inlines.some((i) => i.type === "tab");
-  // 탭 너비는 그린 뒤 실제 위치를 재서 정한다 (화면에 보이기 전에)
+  const floats = paragraph.inlines.flatMap((inline, i) => (isWrapFloat(inline) ? [{ inline: inline as Floating, i }] : []));
+  // 어울림 개체가 놓일 쪽 · 탭 너비는 그린 뒤 실제 폭 · 위치를 재서 정한다 (화면에 보이기 전에)
   useLayoutEffect(() => {
-    if (hasTabs && ref.current) layoutTabs(ref.current, para);
-  }, [hasTabs, paragraph, para]);
+    if (!ref.current) return;
+    if (floats.length) settleWrapFloats(ref.current);
+    if (hasTabs) layoutTabs(ref.current, para);
+  }, [hasTabs, paragraph, para, floats.length]);
 
   return (
     // 빈 문단도 글자 크기만큼 높이를 차지하도록 첫 글자 모양을 문단에도 준다
-    <div ref={ref} className="flow-p" data-path={path} style={{ ...baseChar, ...paraStyle(para, doc), minHeight: reserved || undefined }}>
+    <div ref={ref} className="flow-p" data-path={path} style={{ ...baseChar, ...paraStyle(para, doc) }}>
+      {wraps?.map((box, k) => <FlowWrapBox key={`w${k}`} box={box} width={bodyWidth} />)}
+      {/* 글이 피해 가는 개체는 문단 위쪽 기준이라 맨 앞에 띄운다 (제자리에는 커서 자리만 남긴다) */}
+      {floats.map(({ inline, i }) => (
+        <ObjectPathContext.Provider key={`f${i}`} value={path ? `${path}/${i}` : null}>
+          <FlowWrapFloat item={inline} />
+        </ObjectPathContext.Provider>
+      ))}
       {(paragraph.marker ?? para?.bullet) && (
         // 내어쓰기 폭만큼 글머리표 · 번호 자리를 잡아 둘째 줄과 본문 시작이 맞게 한다
         <span className="flow-bullet" style={{ minWidth: para && para.indent < 0 ? px(-para.indent) : undefined }}>
@@ -102,13 +112,13 @@ Ctrl+클릭하여 열기`}
     case "table":
       return object(<FlowTable table={inline} />);
     case "shape":
-      return object(<FlowShapeInline shape={inline} />);
+      return object(<FlowFloatingInline item={inline} />);
     case "autoNumber":
       return object(<FlowAutoNumber inline={inline} />);
     case "note":
       return object(<FlowNoteRef inline={inline} />);
     case "equation":
-      return object(<FlowEquation eq={inline} />);
+      return object(<FlowFloatingInline item={inline} />);
     case "hidden":
       return null;
   }
@@ -195,7 +205,48 @@ function FlowTable({ table }: { table: Table }) {
   );
 }
 
+/**
+ * 캡션을 개체 옆(왼쪽 · 오른쪽)이나 위 · 아래에 붙인다. 캡션 문단 경로는 "개체경로.cap:문단".
+ * 표의 위 · 아래 캡션은 표 안 <caption>으로 그리므로 여기로 오지 않는다.
+ */
+export function Captioned({ caption, children }: { caption: Caption | null | undefined; children: ReactNode }) {
+  const base = useContext(ObjectPathContext);
+  if (!caption) return <>{children}</>;
+  const side = caption.side;
+  const across = side === "left" || side === "right";
+  const box = (
+    <span
+      className="flow-caption flow-caption--side"
+      style={across ? { width: caption.width ? px(caption.width) : undefined } : undefined}
+    >
+      {caption.paragraphs.map((p, i) => (
+        <FlowParagraph key={i} paragraph={p} path={base ? `${base}.cap:${i}` : undefined} />
+      ))}
+    </span>
+  );
+  const gap = px(caption.gap ?? 0);
+  return (
+    <span className={`flow-captioned flow-captioned--${side}`} style={{ gap }}>
+      {side === "left" || side === "top" ? box : null}
+      {children}
+      {side === "right" || side === "bottom" ? box : null}
+    </span>
+  );
+}
+
 function TableBox({ table }: { table: Table }) {
+  const side = table.caption?.side;
+  if (side === "left" || side === "right") {
+    return (
+      <Captioned caption={table.caption}>
+        <TableBox table={{ ...table, caption: null }} />
+      </Captioned>
+    );
+  }
+  return <TableGrid table={table} />;
+}
+
+function TableGrid({ table }: { table: Table }) {
   const doc = useFlow();
   // 칸 안 문단 경로: "표경로.원래행.열:문단". 쪽에서 잘린 표는 rowIndex로 원래 행 번호를 안다.
   const base = useContext(ObjectPathContext);
@@ -203,7 +254,6 @@ function TableBox({ table }: { table: Table }) {
   return (
     <table className="flow-table" style={{ width: px(table.width), ...borderFillCss(doc.borderFills[table.borderFill ?? -1]) }}>
       {table.caption && (
-        // 왼쪽 · 오른쪽 캡션은 아직 위쪽에 둔다
         <caption className="flow-caption" style={{ captionSide: table.caption.side === "bottom" ? "bottom" : "top" }}>
           {table.caption.paragraphs.map((p, i) => (
             <FlowParagraph key={i} paragraph={p} path={base ? `${base}.cap:${i}` : undefined} />

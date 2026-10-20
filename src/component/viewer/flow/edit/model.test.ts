@@ -166,6 +166,28 @@ describe("편집 모델", () => {
     expect(r.doc.sections[0].paragraphs.map((p) => p.charStyle)).toEqual([1, 1, 1]);
   });
 
+  it("묶음 안 도형의 글상자도 고친다", () => {
+    const box = (t: string) => ({
+      kind: { type: "rect" as const, radius: 0 },
+      width: 1,
+      height: 1,
+      x: 0,
+      y: 0,
+      placement: null,
+      line: null,
+      fill: null,
+      shadow: null,
+      rotation: 0,
+      text: { paragraphs: [para(text(t))], padding: [0, 0, 0, 0] as [number, number, number, number], vAlign: "top" as const },
+    });
+    const group: Inline = { type: "shape", ...box(""), text: null, kind: { type: "group", children: [box("하나"), box("둘")] } };
+    const d = doc(para(group));
+    const r = typeText(d, at("0:0/0.g1.t:0", 1), "!");
+    expect(paragraphText(getParagraph(r.doc, "0:0/0.g1.t:0")!)).toBe("둘!");
+    expect(paragraphText(getParagraph(r.doc, "0:0/0.g0.t:0")!)).toBe("하나");
+    expect(r.doc.sections[0].paragraphs[0].dirty).toBeUndefined();
+  });
+
   it("위치 비교는 문서 순서를 따른다", () => {
     expect(comparePos({ path: "0:2", offset: 0 }, { path: "0:10", offset: 0 })).toBeLessThan(0);
     expect(comparePos({ path: "0:2/0.1.0:0", offset: 5 }, { path: "0:3", offset: 0 })).toBeLessThan(0);

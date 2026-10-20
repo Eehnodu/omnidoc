@@ -391,6 +391,9 @@ impl Ctx<'_> {
                 reps.push((list, self.paragraphs_xml(&text.paragraphs)?));
             }
         }
+        if let Some(caption) = &shape.caption {
+            self.paragraph_reps(&caption.paragraphs, reps)?;
+        }
         if let ShapeKind::Group { children } = &shape.kind {
             for c in children {
                 self.shape_reps(c, reps)?;
@@ -542,6 +545,7 @@ fn clean_inline(inline: &Inline) -> bool {
 
 fn clean_shape(s: &Shape) -> bool {
     s.text.as_ref().is_none_or(|t| t.paragraphs.iter().all(clean_paragraph))
+        && s.caption.as_ref().is_none_or(|c| c.paragraphs.iter().all(clean_paragraph))
         && match &s.kind {
             ShapeKind::Group { children } => children.iter().all(clean_shape),
             _ => true,
@@ -1013,6 +1017,7 @@ mod tests {
             shadow: None,
             text: None,
             rotation: 0.0,
+            caption: None,
             src: None,
         };
         let p = &mut doc.sections[0].paragraphs[3];

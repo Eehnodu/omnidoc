@@ -1,53 +1,138 @@
 import { CSSProperties, ReactNode, useContext } from "react";
-import { Page, Placement, Shape } from "../../../types/flow";
-import { FlowContext, FlowParagraph, ObjectPathContext } from "./FlowBlocks";
+import { Inline, Page, Placement, Shape } from "../../../types/flow";
+import { Captioned, FlowContext, FlowParagraph, ObjectPathContext } from "./FlowBlocks";
+import { FlowEquation } from "./FlowEquation";
 import { px } from "./style";
+import type { WrapBox, Zone } from "./paginate";
+
+/** 글자처럼 놓이지 않는 개체 (도형 · 그림 · 글상자 · 수식) */
+export type Floating = Extract<Inline, { type: "shape" }> | Extract<Inline, { type: "equation" }>;
 
 /** 쪽(종이 · 본문 영역)을 기준으로 놓이는 개체. 문단 안이 아니라 쪽 위에 따로 그린다. */
-export function isPageAnchored(shape: Shape): boolean {
-  const rel = shape.placement?.vertRel;
+export function isPageAnchored(obj: { placement: Placement | null }): boolean {
+  const rel = obj.placement?.vertRel;
   return rel === "paper" || rel === "page";
 }
 
-/** 문단 안에 놓이는 도형. 쪽 기준 도형은 FlowPageShapes가 그리므로 여기서는 건너뛴다. */
-export function FlowShapeInline({ shape }: { shape: Shape }) {
-  const p = shape.placement;
-  if (!p) {
-    return (
-      <span className="flow-shape-inline">
-        <FlowShapeBox shape={shape} />
-      </span>
-    );
-  }
-  if (isPageAnchored(shape)) return null;
+/** 문단 기준 개체 중 글이 피해 가는 것 (어울림 · 자리 차지): 문단 맨 앞에 띄워서(float) 그린다 */
+export function isWrapFloat(inline: Inline): boolean {
+  if (inline.type !== "shape" && inline.type !== "equation") return false;
+  const p = inline.placement;
+  return !!p && !isPageAnchored(inline) && (p.wrap === "square" || p.wrap === "topAndBottom");
+}
 
-  const w = px(shape.width);
-  const h = px(shape.height);
-  if (p.wrap === "behindText" || p.wrap === "inFrontOfText") {
-    // 글과 겹쳐 놓이는 개체: 문단을 기준으로 띄운다
-    return (
-      <span className="flow-shape-float" style={{ ...relativePosition(p, w, h), zIndex: p.wrap === "behindText" ? -1 : 1 }}>
-        <FlowShapeBox shape={shape} />
+function FloatingBody({ item }: { item: Floating }) {
+  return item.type === "shape" ? <FlowShapeBox shape={item} /> : <FlowEquation eq={{ ...item, placement: null }} />;
+}
+
+/**
+ * 문단 안에 놓이는 개체. 쪽 기준 개체는 FlowPageShapes가, 어울림 · 자리 차지 개체는
+ * FlowWrapFloat가 문단 맨 앞에 그리므로 여기서는 커서 자리만 남긴다.
+ */
+export function FlowFloatingInline({ item }: { item: Floating }) {
+  const p = item.placement;
+  if (!p) {
+    return item.type === "shape" ? (
+      <span className="flow-shape-inline">
+        <FlowShapeBox shape={item} />
       </span>
+    ) : (
+      <FlowEquation eq={item} />
     );
   }
-  // 자리 차지 · 어울림: 문단 기준 자기 위치에 놓고, 그 아래까지 문단 높이를 잡아 둔다(reservedHeight)
+  if (isPageAnchored(item)) return null;
+  if (isWrapFloat(item)) return <span className="flow-anchor" />;
+
+  // 글과 겹쳐 놓이는 개체: 문단을 기준으로 띄운다
+  const w = px(item.width);
+  const h = px(item.height);
   return (
-    <span className="flow-shape-float" style={relativePosition(p, w, h)}>
-      <FlowShapeBox shape={shape} />
+    <span className="flow-shape-float" style={{ ...relativePosition(p, w, h), zIndex: p.wrap === "behindText" ? -1 : 1 }}>
+      <FloatingBody item={item} />
     </span>
   );
 }
 
-/** 문단 기준으로 띄운 자리 차지 · 어울림 개체들이 차지하는 높이 (문단 위쪽부터 가장 아래 개체 끝까지) */
-export function reservedHeight(shapes: Shape[]): number {
-  let bottom = 0;
-  for (const shape of shapes) {
-    const p = shape.placement;
-    if (!p || isPageAnchored(shape) || p.wrap === "behindText" || p.wrap === "inFrontOfText") continue;
-    bottom = Math.max(bottom, Math.max(0, px(p.y)) + px(shape.height));
+/**
+ * 어울림 · 자리 차지 개체: 문단 위쪽에서 세로 거리만큼 내려 띄운다(float).
+ * 어울림은 글이 옆으로 흐르고(넓은 쪽, 문단 폭은 그린 뒤 FlowParagraph가 보고 정한다),
+ * 자리 차지는 문단 폭 전체를 차지해 글이 위아래로만 놓인다.
+ */
+export function FlowWrapFloat({ item }: { item: Floating }) {
+  const p = item.placement!;
+  const w = px(item.width);
+  const h = px(item.height);
+  const y = px(p.y);
+  // 문단 위로 올라간 개체는 자리는 문단 위쪽에, 그림만 올려 그린다
+  const vertical: CSSProperties = y < 0 ? { position: "relative", top: y } : { marginTop: y };
+  if (p.wrap === "topAndBottom") {
+    return (
+      <span className="flow-wrap flow-wrap--block" style={{ ...vertical, height: h }}>
+        <span className="flow-wrap__box" style={{ marginLeft: horizontalOffset(p, w), width: w, height: h }}>
+          <FloatingBody item={item} />
+        </span>
+      </span>
+    );
   }
-  return bottom;
+  const x = px(p.x);
+  const side: CSSProperties =
+    p.horzAlign === "end"
+      ? { float: "right", marginRight: x }
+      : p.horzAlign === "center"
+        ? { float: "left", marginLeft: `calc(50% - ${w / 2}px + ${x}px)` }
+        : { float: "left", marginLeft: x };
+  return (
+    <span
+      className="flow-wrap"
+      data-x={p.horzAlign === "start" ? x : undefined}
+      data-w={w}
+      style={{ ...vertical, ...side, width: w, height: h }}
+    >
+      <FloatingBody item={item} />
+    </span>
+  );
+}
+
+/**
+ * 쪽 기준 개체를 문단 안에서 피할 자리: 문단 위쪽에서 top만큼은 글이 지나가고(shape-outside),
+ * 그 아래 개체 높이만큼은 개체 옆(넓은 쪽)이나 아래로 글이 흐른다.
+ */
+export function FlowWrapBox({ box, width }: { box: WrapBox; width?: number }) {
+  const height = box.top + box.height;
+  const inset = `inset(${box.top}px 0 0 0)`;
+  if (box.full || width == null) {
+    return <span className="flow-wrap" aria-hidden style={{ float: "left", width: "100%", height, shapeOutside: inset }} />;
+  }
+  // 글은 개체 왼쪽 · 오른쪽 중 넓은 쪽으로 흐른다
+  const leftRoom = box.left;
+  const rightRoom = width - box.right;
+  return leftRoom > rightRoom ? (
+    <span className="flow-wrap" aria-hidden style={{ float: "right", width: Math.max(0, width - box.left), height, shapeOutside: inset }} />
+  ) : (
+    <span className="flow-wrap" aria-hidden style={{ float: "left", width: Math.max(0, box.right), height, shapeOutside: inset }} />
+  );
+}
+
+/**
+ * 어울림 개체를 왼쪽 기준 거리로 놓았는데 문단 오른쪽 절반에 있으면, 글이 넓은 왼쪽으로 흐르게 오른쪽에 띄운다.
+ * (문단 폭은 그린 뒤에야 알 수 있다)
+ */
+export function settleWrapFloats(para: HTMLElement) {
+  const width = para.clientWidth;
+  for (const el of Array.from(para.children) as HTMLElement[]) {
+    if (!el.classList.contains("flow-wrap") || el.dataset.x == null) continue;
+    const x = Number(el.dataset.x);
+    const w = Number(el.dataset.w);
+    if (x + w / 2 > width / 2) {
+      el.style.float = "right";
+      el.style.marginLeft = "0px";
+      el.style.marginRight = `${Math.max(0, width - x - w)}px`;
+    } else {
+      el.style.float = "left";
+      el.style.marginRight = "0px";
+      el.style.marginLeft = `${x}px`;
+    }
+  }
 }
 
 function horizontalOffset(p: Placement, w: number): string {
@@ -73,7 +158,8 @@ function relativePosition(p: Placement, w: number, h: number): CSSProperties {
 }
 
 /** 쪽 기준 도형들을 종이 좌표로 그린다. 글 뒤로 놓인 것은 본문 아래에 깔린다. */
-export function FlowPageShapes({ page, shapes }: { page: Page; shapes: Shape[] }) {
+/** z: 쌓는 순서를 정해 줄 때 (바탕쪽은 본문 아래), paths: 개체마다 편집 경로 (글상자 문단을 고칠 수 있게) */
+export function FlowPageShapes({ page, shapes, z, paths }: { page: Page; shapes: Floating[]; z?: number; paths?: (string | null)[] }) {
   if (shapes.length === 0) return null;
   const m = page.margin;
   const paper = { left: 0, top: 0, width: px(page.width), height: px(page.height) };
@@ -102,15 +188,48 @@ export function FlowPageShapes({ page, shapes }: { page: Page; shapes: Shape[] }
             style={{
               left: place(hArea.left, hArea.width, w, p.horzAlign, px(p.x)),
               top: place(vArea.top, vArea.height, h, p.vertAlign, px(p.y)),
-              zIndex: p.wrap === "behindText" ? -1 : 1,
+              zIndex: z ?? (p.wrap === "behindText" ? -1 : 1),
             }}
           >
-            <FlowShapeBox shape={shape} />
+            <ObjectPathContext.Provider value={paths?.[i] ?? null}>
+              <FloatingBody item={shape} />
+            </ObjectPathContext.Provider>
           </div>
         );
       })}
     </>
   );
+}
+
+/**
+ * 쪽 기준 개체 중 글이 피해 가야 하는 것(자리 차지 · 어울림)이 본문에서 차지하는 세로 범위.
+ * 본문 영역과 가로로 겹치지 않는(여백에 놓인) 개체는 빼고, y는 본문 위쪽 기준.
+ */
+export function pageZones(page: Page, items: Floating[]): Zone[] {
+  const m = page.margin;
+  const bodyTop = px(m.top + m.header);
+  const bodyHeight = px(page.height - m.top - m.header - m.bottom - m.footer);
+  const bodyLeft = px(m.left);
+  const bodyWidth = px(page.width - m.left - m.right);
+  const place = (start: number, size: number, shapeSize: number, align: Placement["horzAlign"], offset: number) =>
+    align === "center" ? start + (size - shapeSize) / 2 + offset : align === "end" ? start + size - shapeSize - offset : start + offset;
+  const out: Zone[] = [];
+  for (const item of items) {
+    const p = item.placement;
+    if (!p || !isPageAnchored(item) || (p.wrap !== "square" && p.wrap !== "topAndBottom")) continue;
+    const w = px(item.width);
+    const h = px(item.height);
+    const left = p.horzRel === "paper" ? place(0, px(page.width), w, p.horzAlign, px(p.x)) : place(bodyLeft, bodyWidth, w, p.horzAlign, px(p.x));
+    if (left + w <= bodyLeft + 1 || left >= bodyLeft + bodyWidth - 1) continue;
+    const top = p.vertRel === "paper" ? place(0, px(page.height), h, p.vertAlign, px(p.y)) : place(bodyTop, bodyHeight, h, p.vertAlign, px(p.y));
+    const l = left - bodyLeft;
+    const r = l + w;
+    // 옆에 남는 자리가 글자 몇 자도 안 되면 자리 차지처럼 위아래로만
+    const side = Math.max(l, bodyWidth - r);
+    const zone: Zone = { top: top - bodyTop, bottom: top - bodyTop + h, left: l, right: r, width: bodyWidth, full: p.wrap === "topAndBottom" || side < 48 };
+    if (zone.bottom > 0 && zone.top < bodyHeight) out.push(zone);
+  }
+  return out;
 }
 
 // ───────── 도형 하나 ─────────
@@ -213,8 +332,8 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
     case "group":
       body = kind.children.map((child, i) => (
         <div key={i} className="flow-shape-float" style={{ left: px(child.x), top: px(child.y) }}>
-          {/* 묶음 안 글상자는 아직 편집하지 않는다 */}
-          <ObjectPathContext.Provider value={null}>
+          {/* 묶음 안 도형의 경로: "묶음경로.g번호" (글상자 문단은 그 뒤에 ".t:문단") */}
+          <ObjectPathContext.Provider value={base ? `${base}.g${i}` : null}>
             <FlowShapeBox shape={child} />
           </ObjectPathContext.Provider>
         </div>
@@ -222,7 +341,7 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
       break;
   }
 
-  return (
+  const drawn = (
     <div className="flow-shape" style={box}>
       {body}
       {shape.text && (
@@ -237,4 +356,5 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
       )}
     </div>
   );
+  return shape.caption ? <Captioned caption={shape.caption}>{drawn}</Captioned> : drawn;
 }

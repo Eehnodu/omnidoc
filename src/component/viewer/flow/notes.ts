@@ -89,8 +89,15 @@ function findNotesIn(p: Paragraph, path: string, out: FoundNote[]) {
     else if (inline.type === "table") {
       if (inline.caption) findNotes(inline.caption.paragraphs, `${base}.cap`, out);
       inline.rows.forEach((row, r) => row.forEach((cell, c) => findNotes(cell.paragraphs, `${base}.${r}.${c}`, out)));
-    } else if (inline.type === "shape" && inline.text && inline.kind.type !== "group") findNotes(inline.text.paragraphs, `${base}.t`, out);
+    } else if (inline.type === "shape") findNotesInShape(inline, base, out);
   });
+}
+
+/** 글상자(묶음 안 도형의 글상자 포함) 안 주석 */
+function findNotesInShape(shape: Shape, base: string, out: FoundNote[]) {
+  if (shape.text) findNotes(shape.text.paragraphs, `${base}.t`, out);
+  if (shape.caption) findNotes(shape.caption.paragraphs, `${base}.cap`, out);
+  if (shape.kind.type === "group") shape.kind.children.forEach((child, k) => findNotesInShape(child, `${base}.g${k}`, out));
 }
 
 export interface Prepared {

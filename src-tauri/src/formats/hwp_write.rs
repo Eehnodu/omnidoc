@@ -430,6 +430,9 @@ impl Ctx<'_> {
                 reps.push((list, self.list_bytes(list, &text.paragraphs)?));
             }
         }
+        if let Some(caption) = &shape.caption {
+            self.paragraph_reps(&caption.paragraphs, reps)?;
+        }
         if let ShapeKind::Group { children } = &shape.kind {
             for c in children {
                 self.shape_reps(c, reps)?;
@@ -976,6 +979,7 @@ fn clean_inline(inline: &Inline) -> bool {
 
 fn clean_shape(s: &Shape) -> bool {
     s.text.as_ref().is_none_or(|t| t.paragraphs.iter().all(clean_paragraph))
+        && s.caption.as_ref().is_none_or(|c| c.paragraphs.iter().all(clean_paragraph))
         && match &s.kind {
             ShapeKind::Group { children } => children.iter().all(clean_shape),
             _ => true,
@@ -1439,6 +1443,7 @@ mod tests {
             shadow: None,
             text: None,
             rotation: 0.0,
+            caption: None,
             src: None,
         };
         let mut p = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "그림 ".into(), link: None }, Inline::Shape(pic)]);
@@ -1598,6 +1603,25 @@ mod tests {
                 let units: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
                 println!("text {:?}", &units[..units.len().min(40)]);
             }
+        }
+    }
+
+    /// 진단: 구역 정의(secd) 아래 레코드들 (쪽 테두리 · 바탕쪽) (OMNIDOC_HWP_FILE)
+    #[test]
+    #[ignore]
+    fn print_secd() {
+        let bytes = std::fs::read(std::env::var("OMNIDOC_HWP_FILE").unwrap()).unwrap();
+        let mut cfb = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
+        let fh = read_stream(&mut cfb, "/FileHeader").unwrap();
+        let raw = read_stream(&mut cfb, "/BodyText/Section0").unwrap();
+        let data = if u32_at(&fh, 36) & 1 != 0 { inflate(&raw).unwrap() } else { raw };
+        let recs = rec_list(&data).unwrap();
+        let Some(i) = recs.iter().position(|r| r.tag == TAG_CTRL_HEADER && &data[r.data_start..r.data_start + 4] == b"dces") else { return };
+        let r = recs[i];
+        println!("secd level {} data {:02x?}", r.level, &data[r.data_start..r.end]);
+        for c in recs[i + 1..].iter().take_while(|c| c.level > r.level).take(40) {
+            let cd = &data[c.data_start..c.end];
+            println!("  tag {:#x} level {} len {} {:02x?}", c.tag, c.level, cd.len(), &cd[..cd.len().min(48)]);
         }
     }
 

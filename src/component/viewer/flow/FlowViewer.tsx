@@ -6,12 +6,13 @@ import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
 import { pickSavePath, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
 import { DocumentInfo } from "../../../types/document";
-import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Shape, Table } from "../../../types/flow";
+import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
 import ViewerShell, { Segmented, ViewerError, ViewerLoading } from "../ViewerShell";
 import { FlowContext, FlowParagraph, NoteNumberContext, PageNumberContext } from "./FlowBlocks";
 import { Footnote, separator, withNotes } from "./notes";
-import { FlowPageShapes, isPageAnchored } from "./FlowShape";
+import { Floating, FlowPageShapes, isPageAnchored, pageZones } from "./FlowShape";
+import { MasterLayer, mastersFor, PageBorderLayer } from "./FlowDecor";
 import { BlockMeasure, isContinuation, maxChunkHeight, NoteMeasure, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
 import { charCss, px } from "./style";
 import EditorLayer from "./edit/EditorLayer";
@@ -427,6 +428,8 @@ interface PageInfo {
   columns: PagePlan[];
   /** 쪽에 찍을 번호 (새 번호로 시작하면 다시 센다) */
   number: number;
+  /** 구역의 마지막 쪽 */
+  last: boolean;
   hide: { header: boolean; footer: boolean; pageNumber: boolean };
 }
 
@@ -448,7 +451,7 @@ function pageInfos(doc: FlowDocument, plans: PagePlan[][][]): PageInfo[] {
           hide.pageNumber ||= p.hide.pageNumber;
         }
       }
-      out.push({ section: s, index, columns, number, hide });
+      out.push({ section: s, index, columns, number, hide, last: index === plans[s].length - 1 });
     });
   });
   return out;
@@ -476,9 +479,13 @@ function pickFor(list: HeaderFooter[] | undefined, number: number): HeaderFooter
 
 function FlowPage({ section, footnotes, info, prepared }: { section: Section; footnotes: Footnote[]; info: PageInfo; prepared: Prepared }) {
   const { width, height, margin } = section.page;
-  const header = info.hide.header ? undefined : pickFor(section.headers, info.number);
-  const footer = info.hide.footer ? undefined : pickFor(section.footers, info.number);
-  const pageNumber = info.hide.pageNumber ? null : section.pageNumber;
+  // 구역 첫 쪽 감추기
+  const first = info.index === 0 ? section.decor?.first : undefined;
+  const header = info.hide.header || first?.header ? undefined : pickFor(section.headers, info.number);
+  const footer = info.hide.footer || first?.footer ? undefined : pickFor(section.footers, info.number);
+  const pageNumber = info.hide.pageNumber || first?.pageNumber ? null : section.pageNumber;
+  const masters = mastersFor(section, info);
+  const anchored = pageShapes(prepared, info.section, info.columns.flat());
   const bodyWidth = bodyBox(section).width;
 
   const headerBox: CSSProperties = { left: px(margin.left), top: px(margin.top), width: bodyWidth, height: px(margin.header) };
@@ -507,7 +514,7 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
             {info.columns.map((plan, c) => (
               <div key={c} className="flow-column" style={{ width: bodyBox(section).columnWidth, position: "relative" }}>
                 {plan.map((slice, i) => (
-                  <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
+                  <PlacedParagraph key={i} slice={slice} width={bodyBox(section).columnWidth} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
                 ))}
                 <PageFootnotes section={section} footnotes={footnotes} plan={plan} style={{ left: 0, right: 0, bottom: 0 }} />
               </div>
@@ -516,7 +523,7 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
         ) : (
           <>
             {info.columns[0].map((slice, i) => (
-              <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
+              <PlacedParagraph key={i} slice={slice} width={bodyBox(section).columnWidth} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
             ))}
             <PageFootnotes
               section={section}
@@ -526,7 +533,10 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
             />
           </>
         )}
-        <FlowPageShapes page={section.page} shapes={pageShapes(section, info.columns.flat())} />
+        <FlowPageShapes page={section.page} shapes={anchored.items} paths={anchored.paths} />
+        {/* 쪽 테두리/배경 · 바탕쪽은 본문 뒤에 깔린다 (쪽 첫 문단 규칙(:first-child)을 깨지 않게 본문 다음에 둔다) */}
+        <PageBorderLayer section={section} at={info} />
+        <MasterLayer section={section} masters={masters} />
         {header && (
           <div className={`flow-page__header flow-page__band--${header.vAlign ?? "top"}`} style={headerBox}>
             {header.paragraphs.map((p, i) => (
@@ -545,6 +555,18 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
         {!section.pageNumber && <span className="flow-page__label">{info.number}</span>}
       </section>
     </PageNumberContext.Provider>
+  );
+}
+
+/** 쪽에 놓인 문단 하나. 쪽 기준 개체를 피해 내린 만큼 앞을 비운다. */
+function PlacedParagraph({ slice, paragraph, path, width }: { slice: PageSlice; paragraph: Paragraph; path?: string; width: number }) {
+  const body = <FlowParagraph paragraph={paragraph} path={path} wraps={slice.wraps} bodyWidth={width} />;
+  if (!slice.gap) return body;
+  return (
+    <>
+      <div className="flow-gap" aria-hidden style={{ height: slice.gap }} />
+      {body}
+    </>
   );
 }
 
@@ -624,11 +646,22 @@ function groupColumns(columns: PagePlan[], count: number, section: Section): Pag
 }
 
 /** 이 쪽에 놓인 문단들이 가진 쪽 기준 도형. 표를 잘라 넘긴 조각에서는 다시 그리지 않는다. */
-function pageShapes(section: Section, plan: PagePlan): Shape[] {
-  return plan
-    .filter((slice) => !isContinuation(slice))
-    .flatMap((slice) => section.paragraphs[slice.paragraph].inlines)
-    .filter((i): i is Extract<Inline, { type: "shape" }> => i.type === "shape" && isPageAnchored(i));
+/** 쪽에 놓인 문단들에 단 쪽 기준 개체와 그 편집 경로 */
+function pageShapes(prepared: Prepared, s: number, plan: PagePlan): { items: Floating[]; paths: (string | null)[] } {
+  const section = prepared.doc.sections[s];
+  const items: Floating[] = [];
+  const paths: (string | null)[] = [];
+  for (const slice of plan) {
+    if (isContinuation(slice)) continue;
+    const path = pathOf(prepared, s, slice.paragraph);
+    section.paragraphs[slice.paragraph].inlines.forEach((inline, k) => {
+      if ((inline.type === "shape" || inline.type === "equation") && isPageAnchored(inline)) {
+        items.push(inline);
+        paths.push(path ? `${path}/${k}` : null);
+      }
+    });
+  }
+  return { items, paths };
 }
 
 /**
@@ -851,7 +884,17 @@ function assembleBlocks(section: Section, tables: (Table | null)[], entries: Par
     const gap = next ? Math.max(e.mb, next.mt) : e.mb;
     const height = e.box + gap;
     const here = notesAt.get(i) ?? [];
-    const plain = { pageBreak: p.pageBreak, height, ...(here.length ? { notes: here.map((n) => n.id) } : {}) };
+    // 쪽 기준 개체(자리 차지 · 어울림)가 차지하는 영역: 이 문단이 놓인 쪽의 글이 피해 간다
+    const zones = pageZones(
+      section.page,
+      p.inlines.filter((x): x is Floating => x.type === "shape" || x.type === "equation"),
+    );
+    const plain = {
+      pageBreak: p.pageBreak,
+      height,
+      ...(here.length ? { notes: here.map((n) => n.id) } : {}),
+      ...(zones.length ? { zones } : {}),
+    };
     const model = tables[i];
     if (!model || !e.table) return plain;
     const t = e.table;
@@ -861,6 +904,7 @@ function assembleBlocks(section: Section, tables: (Table | null)[], entries: Par
       pageBreak: p.pageBreak,
       height,
       ...(outside.length ? { notes: outside } : {}),
+      ...(zones.length ? { zones } : {}),
       table: {
         top: t.top,
         rowHeights: t.rowHeights,

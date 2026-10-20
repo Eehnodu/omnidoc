@@ -102,7 +102,8 @@
 }
 
 /* 쪽 배치는 문단 위 간격을 앞 문단과의 사이로 쟀으므로, 쪽 첫 문단 위에는 간격을 두지 않는다 */
-.flow-page > .flow-p:first-child {
+.flow-page > .flow-p:first-child,
+.flow-page > .flow-gap:first-child + .flow-p {
   margin-top: 0 !important;
 }
 
@@ -159,6 +160,28 @@
 .flow-shape-float {
   position: absolute;
   text-indent: 0;
+}
+
+/* 어울림 · 자리 차지 개체 (문단 맨 앞에 띄운다) */
+.flow-wrap {
+  display: block;
+  text-indent: 0;
+}
+
+.flow-wrap--block {
+  float: left;
+  width: 100%;
+}
+
+.flow-wrap__box {
+  display: block;
+}
+
+/* 어울림 · 자리 차지 개체의 제자리 (커서가 놓일 자리만) */
+.flow-anchor {
+  display: inline-block;
+  width: 0;
+  height: 1em;
 }
 
 /* 수식: 상자 크기는 한글이 계산한 값, 안의 MathML은 FlowEquation이 상자에 맞춘다.
@@ -267,8 +290,27 @@
   flex: none;
 }
 
-.flow-column > .flow-p:first-child {
+.flow-column > .flow-p:first-child,
+.flow-column > .flow-gap:first-child + .flow-p {
   margin-top: 0 !important;
+}
+
+/* 캡션을 붙인 개체: 왼쪽 · 오른쪽 캡션은 옆에, 위 · 아래 캡션은 위아래에 */
+.flow-captioned {
+  display: inline-flex;
+  align-items: flex-start;
+  vertical-align: top;
+  text-indent: 0;
+}
+
+.flow-captioned--top,
+.flow-captioned--bottom {
+  flex-direction: column;
+}
+
+.flow-caption--side {
+  display: block;
+  flex: none;
 }
 
 .flow-caption {

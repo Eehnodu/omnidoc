@@ -17,6 +17,30 @@ const table = (
 };
 
 describe("paginate", () => {
+  it("쪽 기준 자리 차지 개체: 그 안에서 시작하는 문단은 아래로 내리고, 걸치는 문단은 안에서 피해 흐른다", () => {
+    const zone = { top: 100, bottom: 300, left: 0, right: 500, width: 500, full: true };
+    const anchor: BlockMeasure = { height: 50, pageBreak: false, zones: [zone] };
+    // 0: 0~50 (영역 위), 1: 50~150 → 100에서 영역에 걸친다 → 문단 안에서 피해 200만큼 늘어난다
+    // 2: 350부터 → 영역 아래라 그대로
+    const pages = paginate([anchor, text(100), text(50)], 1000);
+    expect(pages[0][0]).toEqual({ paragraph: 0 });
+    expect(pages[0][1]).toEqual({ paragraph: 1, wraps: [{ top: 50, height: 200, left: 0, right: 500, full: true }] });
+    expect(pages[0][2]).toEqual({ paragraph: 2 });
+    // 영역 안에서 시작하는 문단(여기서는 개체를 단 문단 자신)은 영역 아래로 내린다
+    const top = { ...zone, top: 0 };
+    const inside = paginate([{ height: 50, pageBreak: false, zones: [top] }, text(40)], 1000);
+    expect(inside[0]).toEqual([{ paragraph: 0, gap: 300 }, { paragraph: 1 }]);
+  });
+
+  it("어울림 개체 옆으로 흐르는 문단은 좁아진 만큼만 늘려 잡는다", () => {
+    // 본문 500 중 왼쪽 0~250을 차지 → 오른쪽 250(절반)에 글이 흐른다
+    const zone = { top: 0, bottom: 400, left: 0, right: 250, width: 500, full: false };
+    const pages = paginate([{ height: 20, pageBreak: false, zones: [zone] }, text(20)], 1000);
+    expect(pages[0][0].wraps?.[0]).toMatchObject({ top: 0, full: false });
+    // 20px 글이 절반 폭이면 40px(+4) 정도 → 문단 하나에 그림 높이(400)를 다 잡지 않는다
+    expect(pages[0][0].wraps?.[0].height).toBeLessThan(60);
+  });
+
   it("각주는 단 문단이 놓인 쪽 아래에 두고 그만큼 본문 자리를 줄인다", () => {
     const withNote = (height: number, notes: number[]): BlockMeasure => ({ height, pageBreak: false, notes });
     const notes = { heights: [100, 50], separator: 20 };
