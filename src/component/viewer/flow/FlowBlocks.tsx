@@ -16,13 +16,20 @@ export const PageNumberContext = createContext(1);
 /** 각주 · 미주 객체 → 번호. 문서 전체에서 차례대로 매긴다. */
 export const NoteNumberContext = createContext<Map<object, number>>(new Map());
 
+/**
+ * 지금 그리는 개체(표 · 도형)의 편집 경로 "문단경로/개체번호". 개체 안 문단(글상자 등)이 자기 경로를 만들 때 쓴다.
+ * 편집할 수 없는 곳(머리말 · 쪽 기준 도형 · 재기용 화면)은 null.
+ */
+export const ObjectPathContext = createContext<string | null>(null);
+
 function useFlow(): FlowDocument {
   const doc = useContext(FlowContext);
   if (!doc) throw new Error("FlowContext가 없습니다.");
   return doc;
 }
 
-export function FlowParagraph({ paragraph }: { paragraph: Paragraph }) {
+/** path: 편집 경로 (편집할 수 없는 문단은 없음). 화면 요소의 data-path로 달아 커서 위치를 찾는다. */
+export function FlowParagraph({ paragraph, path }: { paragraph: Paragraph; path?: string }) {
   const doc = useFlow();
   const para = doc.paraStyles[paragraph.style];
   const baseChar = charCss(doc.charStyles[paragraph.charStyle]);
@@ -36,20 +43,31 @@ export function FlowParagraph({ paragraph }: { paragraph: Paragraph }) {
 
   return (
     // 빈 문단도 글자 크기만큼 높이를 차지하도록 첫 글자 모양을 문단에도 준다
-    <div ref={ref} className="flow-p" style={{ ...baseChar, ...paraStyle(para, doc), minHeight: reserved || undefined }}>
+    <div ref={ref} className="flow-p" data-path={path} style={{ ...baseChar, ...paraStyle(para, doc), minHeight: reserved || undefined }}>
       {(paragraph.marker ?? para?.bullet) && (
         // 내어쓰기 폭만큼 글머리표 · 번호 자리를 잡아 둘째 줄과 본문 시작이 맞게 한다
         <span className="flow-bullet" style={{ minWidth: para && para.indent < 0 ? px(-para.indent) : undefined }}>
           {paragraph.marker ?? para?.bullet}
         </span>
       )}
-      {paragraph.inlines.length === 0 ? "​" : paragraph.inlines.map((inline, i) => <FlowInline key={i} inline={inline} />)}
+      {paragraph.inlines.map((inline, i) => (
+        <FlowInline key={i} inline={inline} index={i} path={path} />
+      ))}
+      {/* 그릴 것이 없는 문단(빈 문단 · 구역 정의만 있는 문단)도 한 줄 높이와 커서 자리를 갖게 한다 */}
+      {paragraph.inlines.every((i) => i.type === "hidden") && "\u200b"}
     </div>
   );
 }
 
-function FlowInline({ inline }: { inline: Inline }) {
+/** 글자 조각 하나. 화면 요소에 data-i(조각 번호)를 달아 커서 위치와 모델 위치를 서로 바꾼다. */
+function FlowInline({ inline, index, path }: { inline: Inline; index: number; path?: string }) {
   const doc = useFlow();
+  // 개체는 크기 · 배치가 제각각이라 상자 없는 껍데기(display: contents)로 감싸 번호만 단다
+  const object = (node: ReactNode) => (
+    <span className="flow-obj" data-i={index}>
+      <ObjectPathContext.Provider value={path ? `${path}/${index}` : null}>{node}</ObjectPathContext.Provider>
+    </span>
+  );
   switch (inline.type) {
     case "text":
       if (inline.link) {
@@ -57,33 +75,40 @@ function FlowInline({ inline }: { inline: Inline }) {
         return (
           <a
             className="flow-link"
+            data-i={index}
             href={url}
+            title={`${url}
+Ctrl+클릭하여 열기`}
             style={charCss(doc.charStyles[inline.style])}
             onClick={(e) => {
-              // 앱 창 안에서 따라가지 않고 기본 브라우저로 연다
+              // 앱 창 안에서 따라가지 않는다. 편집 중이라 그냥 누르면 커서를 놓고, Ctrl+클릭하면 기본 브라우저로 연다
               e.preventDefault();
-              openUrl(url);
+              if (e.ctrlKey || e.metaKey) openUrl(url);
             }}
           >
             {withOldHangul(inline.text)}
           </a>
         );
       }
-      return <span style={charCss(doc.charStyles[inline.style])}>{withOldHangul(inline.text)}</span>;
+      return (
+        <span data-i={index} style={charCss(doc.charStyles[inline.style])}>
+          {withOldHangul(inline.text)}
+        </span>
+      );
     case "tab":
-      return <span className="flow-tab" style={charCss(doc.charStyles[inline.style])} />;
+      return <span className="flow-tab" data-i={index} style={charCss(doc.charStyles[inline.style])} />;
     case "lineBreak":
-      return <br />;
+      return <br data-i={index} />;
     case "table":
-      return <FlowTable table={inline} />;
+      return object(<FlowTable table={inline} />);
     case "shape":
-      return <FlowShapeInline shape={inline} />;
+      return object(<FlowShapeInline shape={inline} />);
     case "autoNumber":
-      return <FlowAutoNumber inline={inline} />;
+      return object(<FlowAutoNumber inline={inline} />);
     case "note":
-      return <FlowNoteRef inline={inline} />;
+      return object(<FlowNoteRef inline={inline} />);
     case "equation":
-      return <FlowEquation eq={inline} />;
+      return object(<FlowEquation eq={inline} />);
     case "hidden":
       return null;
   }
@@ -159,10 +184,10 @@ function FlowTable({ table }: { table: Table }) {
   const bottom = table.caption?.side === "bottom" ? table.caption : null;
   return (
     <span className="flow-table-split" style={{ width: px(table.width) }}>
-      {(head.length > 0 || top) && <TableBox table={{ ...table, rows: head, caption: top }} />}
+      {(head.length > 0 || top) && <TableBox table={{ ...table, rows: head, rowIndex: table.rowIndex?.slice(0, clip.header), caption: top }} />}
       <span className="flow-table-split__clip" style={{ height: clip.to != null ? clip.to - clip.from : undefined }}>
         <span className="flow-table-split__body" style={{ marginTop: -clip.from }}>
-          <TableBox table={{ ...table, rows: table.rows.slice(clip.header), caption: null }} />
+          <TableBox table={{ ...table, rows: table.rows.slice(clip.header), rowIndex: table.rowIndex?.slice(clip.header), caption: null }} />
         </span>
       </span>
       {bottom && <TableBox table={{ ...table, rows: [], caption: bottom }} />}
@@ -172,13 +197,16 @@ function FlowTable({ table }: { table: Table }) {
 
 function TableBox({ table }: { table: Table }) {
   const doc = useFlow();
+  // 칸 안 문단 경로: "표경로.원래행.열:문단". 쪽에서 잘린 표는 rowIndex로 원래 행 번호를 안다.
+  const base = useContext(ObjectPathContext);
+  const cellPath = (r: number, c: number, k: number) => (base ? `${base}.${table.rowIndex?.[r] ?? r}.${c}:${k}` : undefined);
   return (
     <table className="flow-table" style={{ width: px(table.width), ...borderFillCss(doc.borderFills[table.borderFill ?? -1]) }}>
       {table.caption && (
         // 왼쪽 · 오른쪽 캡션은 아직 위쪽에 둔다
         <caption className="flow-caption" style={{ captionSide: table.caption.side === "bottom" ? "bottom" : "top" }}>
           {table.caption.paragraphs.map((p, i) => (
-            <FlowParagraph key={i} paragraph={p} />
+            <FlowParagraph key={i} paragraph={p} path={base ? `${base}.cap:${i}` : undefined} />
           ))}
         </caption>
       )}
@@ -203,7 +231,7 @@ function TableBox({ table }: { table: Table }) {
                 }}
               >
                 {cell.paragraphs.map((p, i) => (
-                  <FlowParagraph key={i} paragraph={p} />
+                  <FlowParagraph key={i} paragraph={p} path={cellPath(r, c, i)} />
                 ))}
               </td>
             ))}

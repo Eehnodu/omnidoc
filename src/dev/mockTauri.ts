@@ -118,6 +118,10 @@ export function installMockTauri() {
         case "read_hwpx_document":
           // test_file/sample.hwpx 를 Rust 파서로 읽은 결과 (cargo test export_preview_fixture -- --ignored)
           return import("./sample-hwpx.json").then((m) => m.default);
+        case "save_hwpx_document":
+          // 브라우저 미리보기에서는 파일을 쓰지 않고, 확인용으로 마지막 저장 요청만 남긴다
+          (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;
+          return null;
         case "read_text_document": {
           const name = String(args?.path).split("\\").pop() ?? "";
           return { text: SAMPLES[name]?.text ?? "", encoding: "UTF-8" };

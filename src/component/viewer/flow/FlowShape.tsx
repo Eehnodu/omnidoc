@@ -1,6 +1,6 @@
 import { CSSProperties, ReactNode, useContext } from "react";
 import { Page, Placement, Shape } from "../../../types/flow";
-import { FlowContext, FlowParagraph } from "./FlowBlocks";
+import { FlowContext, FlowParagraph, ObjectPathContext } from "./FlowBlocks";
 import { px } from "./style";
 
 /** 쪽(종이 · 본문 영역)을 기준으로 놓이는 개체. 문단 안이 아니라 쪽 위에 따로 그린다. */
@@ -122,6 +122,7 @@ function rgba(hex: string, opacity: number): string {
 }
 
 export function FlowShapeBox({ shape }: { shape: Shape }) {
+  const base = useContext(ObjectPathContext);
   const doc = useContext(FlowContext);
   const w = px(shape.width);
   const h = px(shape.height);
@@ -212,7 +213,10 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
     case "group":
       body = kind.children.map((child, i) => (
         <div key={i} className="flow-shape-float" style={{ left: px(child.x), top: px(child.y) }}>
-          <FlowShapeBox shape={child} />
+          {/* 묶음 안 글상자는 아직 편집하지 않는다 */}
+          <ObjectPathContext.Provider value={null}>
+            <FlowShapeBox shape={child} />
+          </ObjectPathContext.Provider>
         </div>
       ));
       break;
@@ -227,7 +231,7 @@ export function FlowShapeBox({ shape }: { shape: Shape }) {
           style={{ padding: shape.text.padding.map((v) => `${px(v)}px`).join(" ") }}
         >
           {shape.text.paragraphs.map((p, i) => (
-            <FlowParagraph key={i} paragraph={p} />
+            <FlowParagraph key={i} paragraph={p} path={base ? `${base}.t:${i}` : undefined} />
           ))}
         </div>
       )}

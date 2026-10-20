@@ -1,0 +1,484 @@
+/**
+ * 편집 모델: 문서 위치 · 선택과 글 넣기 · 지우기 · 문단 나누기/합치기 · 모양 바꾸기.
+ * 모두 새 문서를 돌려주는 순수 함수다 (되돌리기는 이전 문서를 그대로 들고 있으면 된다).
+ *
+ * 문단 경로(Path): 구역 문단은 "구역:문단", 개체 안 문단은 "부모문단경로/개체번호.자리:문단".
+ *   표 칸 "0:12/3.1.2:0"(12번 문단 3번 개체 1행 2열의 0번 문단), 글상자 "0:4/0.t:1", 캡션 "0:7/1.cap:0", 각주 "0:9/2.n:0"
+ * 문단 안 위치(offset): 글자 하나 = 1, 탭 · 줄바꿈 · 개체 = 1, 그리지 않는 조각(hidden) = 0.
+ */
+import { CharStyle, FlowDocument, Inline, Paragraph, ParaStyle, Section, Table } from "../../../../types/flow";
+
+export type Path = string;
+export interface Pos {
+  path: Path;
+  offset: number;
+}
+export interface Selection {
+  anchor: Pos;
+  focus: Pos;
+}
+
+// ───────── 경로 ─────────
+
+/** 문단 경로 → (문단 목록 경로, 번호) */
+export function splitPath(path: Path): { container: string; index: number } {
+  const at = path.lastIndexOf(":");
+  return { container: path.slice(0, at), index: Number(path.slice(at + 1)) };
+}
+
+export const joinPath = (container: string, index: number): Path => `${container}:${index}`;
+
+export function getParagraphs(doc: FlowDocument, container: string): Paragraph[] | null {
+  const slash = container.lastIndexOf("/");
+  if (slash < 0) return doc.sections[Number(container)]?.paragraphs ?? null;
+  const parent = getParagraph(doc, container.slice(0, slash));
+  if (!parent) return null;
+  const [i, ...where] = container.slice(slash + 1).split(".");
+  const inline = parent.inlines[Number(i)];
+  if (!inline) return null;
+  if (inline.type === "table") {
+    if (where[0] === "cap") return inline.caption?.paragraphs ?? null;
+    return inline.rows[Number(where[0])]?.[Number(where[1])]?.paragraphs ?? null;
+  }
+  if (inline.type === "shape" && where[0] === "t") return inline.text?.paragraphs ?? null;
+  if (inline.type === "note" && where[0] === "n") return inline.paragraphs;
+  return null;
+}
+
+export function getParagraph(doc: FlowDocument, path: Path): Paragraph | null {
+  const { container, index } = splitPath(path);
+  return getParagraphs(doc, container)?.[index] ?? null;
+}
+
+/** 문단 목록 하나를 바꾼 새 문서 */
+export function updateParagraphs(doc: FlowDocument, container: string, fn: (ps: Paragraph[]) => Paragraph[]): FlowDocument {
+  const slash = container.lastIndexOf("/");
+  if (slash < 0) {
+    const s = Number(container);
+    const sections = doc.sections.map((sec, k): Section => (k === s ? { ...sec, paragraphs: fn(sec.paragraphs) } : sec));
+    return { ...doc, sections };
+  }
+  const parentPath = container.slice(0, slash);
+  const [i, ...where] = container.slice(slash + 1).split(".");
+  const index = Number(i);
+  // 안쪽 문단만 바뀐 부모 문단은 dirty로 두지 않는다 (저장할 때 그 부분만 바꿔 끼운다)
+  return updateParagraph(
+    doc,
+    parentPath,
+    (p) => ({
+      ...p,
+      inlines: p.inlines.map((inline, k): Inline => {
+        if (k !== index) return inline;
+        if (inline.type === "table") {
+          if (where[0] === "cap" && inline.caption) return { ...inline, caption: { ...inline.caption, paragraphs: fn(inline.caption.paragraphs) } };
+          const r = Number(where[0]);
+          const c = Number(where[1]);
+          const rows = inline.rows.map((row, rr) => (rr !== r ? row : row.map((cell, cc) => (cc !== c ? cell : { ...cell, paragraphs: fn(cell.paragraphs) }))));
+          return { ...inline, rows };
+        }
+        if (inline.type === "shape" && where[0] === "t" && inline.text) return { ...inline, text: { ...inline.text, paragraphs: fn(inline.text.paragraphs) } };
+        if (inline.type === "note" && where[0] === "n") return { ...inline, paragraphs: fn(inline.paragraphs) };
+        return inline;
+      }),
+    }),
+    false,
+  );
+}
+
+/** 문단 하나를 바꾼 새 문서. markDirty면 저장할 때 그 문단을 새로 쓰게 표시한다. */
+export function updateParagraph(doc: FlowDocument, path: Path, fn: (p: Paragraph) => Paragraph, markDirty = true): FlowDocument {
+  const { container, index } = splitPath(path);
+  return updateParagraphs(doc, container, (ps) =>
+    ps.map((p, k) => {
+      if (k !== index) return p;
+      const next = fn(p);
+      return markDirty ? { ...next, dirty: true } : next;
+    }),
+  );
+}
+
+// ───────── 문단 안 위치 ─────────
+
+export function inlineLength(inline: Inline): number {
+  if (inline.type === "text") return inline.text.length;
+  if (inline.type === "hidden") return 0;
+  return 1;
+}
+
+export const paragraphLength = (p: Paragraph) => p.inlines.reduce((n, i) => n + inlineLength(i), 0);
+
+/** 문단 글을 한 줄 글자로 (탭은 \t, 줄바꿈은 \n, 개체는 빈 문자 ￼) */
+export function paragraphText(p: Paragraph): string {
+  return p.inlines
+    .map((i) => (i.type === "text" ? i.text : i.type === "tab" ? "\t" : i.type === "lineBreak" ? "\n" : i.type === "hidden" ? "" : "￼"))
+    .join("");
+}
+
+/** 위치 앞쪽 글자의 글자 모양 (새로 넣는 글자가 이어받는다) */
+export function styleAt(p: Paragraph, offset: number): { style: number; link?: string } {
+  let at = 0;
+  let found: { style: number; link?: string } | null = null;
+  for (const inline of p.inlines) {
+    const len = inlineLength(inline);
+    if (inline.type === "text" || inline.type === "tab") {
+      // 링크는 링크 글자 한가운데에 넣을 때만 이어받는다 (끝에 이어 쓰면 일반 글자)
+      const inside = inline.type === "text" && at < offset && offset < at + len;
+      if (at < offset || (!found && at === offset)) found = { style: inline.style, link: inside ? inline.link : undefined };
+    }
+    at += len;
+    if (at >= offset && found) break;
+  }
+  return found ?? { style: p.charStyle };
+}
+
+/** offset에서 글자 조각을 둘로 나눠, offset이 조각 경계가 되게 한다. 경계의 조각 번호를 돌려준다. */
+function cut(inlines: Inline[], offset: number): { inlines: Inline[]; index: number } {
+  const out: Inline[] = [];
+  let at = 0;
+  let index = -1;
+  for (const inline of inlines) {
+    const len = inlineLength(inline);
+    if (index < 0 && inline.type === "text" && offset > at && offset < at + len) {
+      out.push({ ...inline, text: inline.text.slice(0, offset - at) });
+      index = out.length;
+      out.push({ ...inline, text: inline.text.slice(offset - at) });
+    } else {
+      if (index < 0 && at >= offset && !(len === 0 && at === offset)) index = out.length;
+      out.push(inline);
+    }
+    at += len;
+  }
+  return { inlines: out, index: index < 0 ? out.length : index };
+}
+
+/** 이웃한 같은 모양 글자 조각을 합치고 빈 글자 조각은 뺀다 */
+export function normalize(inlines: Inline[]): Inline[] {
+  const out: Inline[] = [];
+  for (const inline of inlines) {
+    if (inline.type === "text" && inline.text === "") continue;
+    const last = out[out.length - 1];
+    if (inline.type === "text" && last?.type === "text" && last.style === inline.style && last.link === inline.link) {
+      out[out.length - 1] = { ...last, text: last.text + inline.text };
+    } else out.push(inline);
+  }
+  return out;
+}
+
+export function insertInlines(p: Paragraph, offset: number, items: Inline[]): Paragraph {
+  const { inlines, index } = cut(p.inlines, offset);
+  return { ...p, inlines: normalize([...inlines.slice(0, index), ...items, ...inlines.slice(index)]) };
+}
+
+export function insertText(p: Paragraph, offset: number, text: string, style?: number): Paragraph {
+  if (!text) return p;
+  const at = styleAt(p, offset);
+  return insertInlines(p, offset, [{ type: "text", style: style ?? at.style, text, ...(at.link ? { link: at.link } : {}) }]);
+}
+
+/** [a, b) 내용을 지운다. 그리지 않는 조각(구역 정의 · 필드 표시 등)은 남긴다. */
+export function deleteRange(p: Paragraph, a: number, b: number): Paragraph {
+  if (b <= a) return p;
+  const first = cut(p.inlines, a);
+  const second = cut(first.inlines, b);
+  const before = second.inlines.slice(0, first.index);
+  const middle = second.inlines.slice(first.index, second.index).filter((i) => i.type === "hidden");
+  const after = second.inlines.slice(second.index);
+  return { ...p, inlines: normalize([...before, ...middle, ...after]) };
+}
+
+/** offset에서 문단을 둘로 나눈다. 앞 문단이 원본 위치를 이어받고, 뒤 문단은 새 문단이다. */
+export function splitParagraph(p: Paragraph, offset: number): [Paragraph, Paragraph] {
+  const { inlines, index } = cut(p.inlines, offset);
+  // 경계에 걸친 그리지 않는 조각(구역 정의 등)은 앞 문단에 남긴다
+  let k = index;
+  while (k < inlines.length && inlineLength(inlines[k]) === 0) k++;
+  const head = normalize(inlines.slice(0, k));
+  const tail = normalize(inlines.slice(k));
+  const first: Paragraph = { ...p, inlines: head, dirty: true };
+  const second: Paragraph = {
+    style: p.style,
+    charStyle: styleAt(p, offset).style,
+    pageBreak: false,
+    inlines: tail,
+    dirty: true,
+  };
+  return [first, second];
+}
+
+/** 두 문단을 하나로. 앞 문단의 모양 · 원본 위치를 쓴다. */
+export function mergeParagraphs(a: Paragraph, b: Paragraph): Paragraph {
+  return { ...a, inlines: normalize([...a.inlines, ...b.inlines]), dirty: true };
+}
+
+// ───────── 선택 ─────────
+
+export function comparePos(a: Pos, b: Pos): number {
+  if (a.path === b.path) return a.offset - b.offset;
+  const pa = a.path.split(/[/:.]/);
+  const pb = b.path.split(/[/:.]/);
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    if (pa[i] === pb[i]) continue;
+    const na = Number(pa[i]);
+    const nb = Number(pb[i]);
+    if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+    return pa[i] < pb[i] ? -1 : 1;
+  }
+  return pa.length - pb.length;
+}
+
+export const isCollapsed = (s: Selection) => s.anchor.path === s.focus.path && s.anchor.offset === s.focus.offset;
+
+/**
+ * 선택을 앞 · 뒤 순서로. 다른 문단 목록(본문과 표 칸 등)에 걸치면 앞쪽 목록 안으로 줄인다.
+ */
+export function orderedRange(doc: FlowDocument, sel: Selection): { start: Pos; end: Pos } {
+  const [start, end] = comparePos(sel.anchor, sel.focus) <= 0 ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
+  const a = splitPath(start.path);
+  const b = splitPath(end.path);
+  if (a.container === b.container) return { start, end };
+  const ps = getParagraphs(doc, a.container) ?? [];
+  const last = ps.length - 1;
+  return { start, end: { path: joinPath(a.container, last), offset: paragraphLength(ps[last]) } };
+}
+
+/** 선택한 내용을 지운 문서와 커서 위치 */
+export function deleteSelection(doc: FlowDocument, sel: Selection): { doc: FlowDocument; pos: Pos } {
+  const { start, end } = orderedRange(doc, sel);
+  if (start.path === end.path) {
+    if (start.offset === end.offset) return { doc, pos: start };
+    return { doc: updateParagraph(doc, start.path, (p) => deleteRange(p, start.offset, end.offset)), pos: start };
+  }
+  const { container, index: i } = splitPath(start.path);
+  const j = splitPath(end.path).index;
+  const next = updateParagraphs(doc, container, (ps) => {
+    const head = deleteRange(ps[i], start.offset, paragraphLength(ps[i]));
+    const tail = deleteRange(ps[j], 0, end.offset);
+    // 사이 문단들의 그리지 않는 조각(구역 정의 등)은 남은 문단으로 옮긴다
+    const kept = ps.slice(i + 1, j).flatMap((p) => p.inlines.filter((x) => x.type === "hidden"));
+    const merged = mergeParagraphs({ ...head, inlines: [...head.inlines, ...kept] }, tail);
+    return [...ps.slice(0, i), merged, ...ps.slice(j + 1)];
+  });
+  return { doc: next, pos: start };
+}
+
+/** 선택한 글(일반 글자로). 문단 사이는 줄바꿈 */
+export function selectedText(doc: FlowDocument, sel: Selection): string {
+  const { start, end } = orderedRange(doc, sel);
+  const { container, index: i } = splitPath(start.path);
+  const j = splitPath(end.path).index;
+  const ps = getParagraphs(doc, container) ?? [];
+  const lines: string[] = [];
+  for (let k = i; k <= j; k++) {
+    const text = paragraphText(ps[k]);
+    const a = k === i ? start.offset : 0;
+    const b = k === j ? end.offset : text.length;
+    lines.push(text.slice(a, b).replace(/￼/g, ""));
+  }
+  return lines.join("\n");
+}
+
+// ───────── 편집 명령 (문서 + 선택 → 문서 + 커서) ─────────
+
+export interface EditResult {
+  doc: FlowDocument;
+  sel: Selection;
+}
+
+const caret = (pos: Pos): Selection => ({ anchor: pos, focus: pos });
+
+/** 글을 넣는다. 여러 줄이면 문단을 나눈다. */
+export function typeText(doc: FlowDocument, sel: Selection, text: string): EditResult {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let { doc: d, pos } = deleteSelection(doc, sel);
+  lines.forEach((line, k) => {
+    if (k > 0) ({ doc: d, pos } = breakParagraph(d, pos));
+    const parts = line.split("\t");
+    parts.forEach((part, m) => {
+      if (m > 0) {
+        const style = styleAt(getParagraph(d, pos.path)!, pos.offset).style;
+        d = updateParagraph(d, pos.path, (p) => insertInlines(p, pos.offset, [{ type: "tab", style }]));
+        pos = { ...pos, offset: pos.offset + 1 };
+      }
+      if (part) {
+        d = updateParagraph(d, pos.path, (p) => insertText(p, pos.offset, part));
+        pos = { ...pos, offset: pos.offset + part.length };
+      }
+    });
+  });
+  return { doc: d, sel: caret(pos) };
+}
+
+function breakParagraph(doc: FlowDocument, pos: Pos): { doc: FlowDocument; pos: Pos } {
+  const { container, index } = splitPath(pos.path);
+  const next = updateParagraphs(doc, container, (ps) => {
+    const [a, b] = splitParagraph(ps[index], pos.offset);
+    return [...ps.slice(0, index), a, b, ...ps.slice(index + 1)];
+  });
+  return { doc: next, pos: { path: joinPath(container, index + 1), offset: 0 } };
+}
+
+/** Enter: 문단 나누기 */
+export function enter(doc: FlowDocument, sel: Selection): EditResult {
+  const { doc: d, pos } = deleteSelection(doc, sel);
+  const r = breakParagraph(d, pos);
+  return { doc: r.doc, sel: caret(r.pos) };
+}
+
+/** Shift+Enter: 문단은 그대로 두고 줄만 바꾼다 */
+export function lineBreak(doc: FlowDocument, sel: Selection): EditResult {
+  const { doc: d, pos } = deleteSelection(doc, sel);
+  return {
+    doc: updateParagraph(d, pos.path, (p) => insertInlines(p, pos.offset, [{ type: "lineBreak" }])),
+    sel: caret({ ...pos, offset: pos.offset + 1 }),
+  };
+}
+
+/** 글자 하나의 길이 (서로게이트 쌍은 2) */
+function charBefore(text: string, offset: number): number {
+  const code = text.charCodeAt(offset - 1);
+  return code >= 0xdc00 && code <= 0xdfff && offset >= 2 ? 2 : 1;
+}
+
+export function backspace(doc: FlowDocument, sel: Selection): EditResult {
+  if (!isCollapsed(sel)) {
+    const r = deleteSelection(doc, sel);
+    return { doc: r.doc, sel: caret(r.pos) };
+  }
+  const pos = sel.focus;
+  const p = getParagraph(doc, pos.path);
+  if (!p) return { doc, sel };
+  if (pos.offset > 0) {
+    const step = charBefore(paragraphText(p), pos.offset);
+    const start = { ...pos, offset: pos.offset - step };
+    return { doc: updateParagraph(doc, pos.path, (q) => deleteRange(q, start.offset, pos.offset)), sel: caret(start) };
+  }
+  const { container, index } = splitPath(pos.path);
+  if (index === 0) return { doc, sel };
+  const prevPath = joinPath(container, index - 1);
+  const prevLen = paragraphLength(getParagraph(doc, prevPath)!);
+  const next = updateParagraphs(doc, container, (ps) => [...ps.slice(0, index - 1), mergeParagraphs(ps[index - 1], ps[index]), ...ps.slice(index + 1)]);
+  return { doc: next, sel: caret({ path: prevPath, offset: prevLen }) };
+}
+
+export function deleteForward(doc: FlowDocument, sel: Selection): EditResult {
+  if (!isCollapsed(sel)) return backspace(doc, sel);
+  const pos = sel.focus;
+  const p = getParagraph(doc, pos.path);
+  if (!p) return { doc, sel };
+  const len = paragraphLength(p);
+  if (pos.offset < len) {
+    const text = paragraphText(p);
+    const code = text.charCodeAt(pos.offset);
+    const step = code >= 0xd800 && code <= 0xdbff ? 2 : 1;
+    return { doc: updateParagraph(doc, pos.path, (q) => deleteRange(q, pos.offset, pos.offset + step)), sel };
+  }
+  const { container, index } = splitPath(pos.path);
+  const ps = getParagraphs(doc, container) ?? [];
+  if (index >= ps.length - 1) return { doc, sel };
+  const next = updateParagraphs(doc, container, (list) => [...list.slice(0, index), mergeParagraphs(list[index], list[index + 1]), ...list.slice(index + 2)]);
+  return { doc: next, sel };
+}
+
+// ───────── 모양 ─────────
+
+const STYLE_KEYS_IGNORED = new Set(["src", "base"]);
+
+function sameStyle(a: object, b: object): boolean {
+  const ka = Object.keys(a).filter((k) => !STYLE_KEYS_IGNORED.has(k));
+  return ka.every((k) => JSON.stringify((a as Record<string, unknown>)[k]) === JSON.stringify((b as Record<string, unknown>)[k]));
+}
+
+/** id 모양에 patch를 적용한 모양의 번호. 같은 모양이 이미 있으면 그것을, 없으면 새로 만든다. */
+export function deriveStyle<T extends CharStyle | ParaStyle>(
+  styles: Record<number, T>,
+  id: number,
+  patch: Partial<T>,
+): { styles: Record<number, T>; id: number } {
+  const current = styles[id];
+  if (!current) return { styles, id };
+  const wanted = { ...current, ...patch };
+  if (sameStyle(wanted, current)) return { styles, id };
+  const root = current.base ?? id;
+  for (const [key, s] of Object.entries(styles)) {
+    const k = Number(key);
+    if ((k === root || s.base === root) && sameStyle(wanted, s)) return { styles, id: k };
+  }
+  const next = Math.max(-1, ...Object.keys(styles).map(Number)) + 1;
+  const created = { ...wanted, src: undefined, base: root } as T;
+  return { styles: { ...styles, [next]: created }, id: next };
+}
+
+/** 선택한 글자들의 글자 모양을 바꾼다 */
+export function applyCharStyle(doc: FlowDocument, sel: Selection, patch: Partial<CharStyle>): EditResult {
+  if (isCollapsed(sel)) return { doc, sel };
+  const { start, end } = orderedRange(doc, sel);
+  const { container, index: i } = splitPath(start.path);
+  const j = splitPath(end.path).index;
+  let styles = doc.charStyles;
+  const restyle = (style: number) => {
+    const r = deriveStyle(styles, style, patch);
+    styles = r.styles;
+    return r.id;
+  };
+  let d = doc;
+  for (let k = i; k <= j; k++) {
+    const path = joinPath(container, k);
+    d = updateParagraph(d, path, (p) => {
+      const a = k === i ? start.offset : 0;
+      const b = k === j ? end.offset : paragraphLength(p);
+      if (b <= a) return p;
+      const first = cut(p.inlines, a);
+      const second = cut(first.inlines, b);
+      const inlines = second.inlines.map((inline, n) => {
+        if (n < first.index || n >= second.index) return inline;
+        if (inline.type === "text" || inline.type === "tab") return { ...inline, style: restyle(inline.style) };
+        return inline;
+      });
+      // 문단 전체를 고르면 빈 문단 · 글머리표용 글자 모양도 바꾼다
+      const whole = a === 0 && b === paragraphLength(p);
+      return { ...p, inlines: normalize(inlines), charStyle: whole ? restyle(p.charStyle) : p.charStyle };
+    });
+  }
+  return { doc: { ...d, charStyles: styles }, sel };
+}
+
+/** 커서 · 선택이 걸친 문단들의 문단 모양을 바꾼다 */
+export function applyParaStyle(doc: FlowDocument, sel: Selection, patch: Partial<ParaStyle>): EditResult {
+  const { start, end } = orderedRange(doc, sel);
+  const { container, index: i } = splitPath(start.path);
+  const j = splitPath(end.path).index;
+  let styles = doc.paraStyles;
+  let d = doc;
+  for (let k = i; k <= j; k++) {
+    d = updateParagraph(d, joinPath(container, k), (p) => {
+      const r = deriveStyle(styles, p.style, patch);
+      styles = r.styles;
+      return { ...p, style: r.id };
+    });
+  }
+  return { doc: { ...d, paraStyles: styles }, sel };
+}
+
+/** 선택 범위(없으면 커서 앞 글자)의 글자 모양 — 리본 버튼 상태 표시용 */
+export function currentCharStyle(doc: FlowDocument, sel: Selection): CharStyle | undefined {
+  const { start } = orderedRange(doc, sel);
+  const p = getParagraph(doc, start.path);
+  if (!p) return undefined;
+  const offset = isCollapsed(sel) ? start.offset : start.offset + 1;
+  return doc.charStyles[styleAt(p, offset).style];
+}
+
+export function currentParaStyle(doc: FlowDocument, sel: Selection): ParaStyle | undefined {
+  const p = getParagraph(doc, sel.focus.path);
+  return p ? doc.paraStyles[p.style] : undefined;
+}
+
+/** 표 안 문단 경로인가 (표 · 칸 정보 확인용) */
+export function tableOf(doc: FlowDocument, path: Path): Table | null {
+  const { container } = splitPath(path);
+  const slash = container.lastIndexOf("/");
+  if (slash < 0) return null;
+  const parent = getParagraph(doc, container.slice(0, slash));
+  const inline = parent?.inlines[Number(container.slice(slash + 1).split(".")[0])];
+  return inline?.type === "table" ? inline : null;
+}

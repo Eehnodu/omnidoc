@@ -194,6 +194,8 @@ export interface Table {
   src?: Src;
   /** (화면 전용) 쪽 경계에서 행 안을 자른 조각: 머리글 header행 뒤의 행들을 from~to px만 보인다 */
   clip?: { from: number; to?: number; header: number };
+  /** (화면 전용) 쪽에서 잘린 표 조각의 행마다 원래 행 번호 (편집 경로용) */
+  rowIndex?: number[];
 }
 
 export interface Cell {

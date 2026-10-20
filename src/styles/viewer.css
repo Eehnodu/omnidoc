@@ -435,3 +435,117 @@
   color: var(--text-secondary);
   font-size: 13px;
 }
+
+/* ───────── 편집 리본 ───────── */
+
+.viewer__bar-spacer {
+  flex: 1;
+}
+
+.ribbon {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ribbon__tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.ribbon__tool:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.ribbon__tool.is-on {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* 저장하지 않은 고침이 있으면 저장 버튼에 점 */
+.ribbon__tool.is-active {
+  position: relative;
+}
+
+.ribbon__tool.is-active::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.ribbon__tool:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.ribbon__sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: var(--border);
+}
+
+.ribbon__select {
+  flex: none;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.ribbon__size {
+  width: 56px;
+}
+
+.ribbon__color {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.ribbon__color:hover {
+  background: var(--bg-hover);
+}
+
+.ribbon__color span {
+  border-bottom: 3px solid;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.ribbon__color input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}

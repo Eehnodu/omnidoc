@@ -275,6 +275,11 @@
   padding: 4px 0;
 }
 
+/* 개체(표 · 도형 · 수식 …)를 감싼 편집용 껍데기: 상자를 만들지 않고 번호(data-i)만 단다 */
+.flow-obj {
+  display: contents;
+}
+
 /* 쪽 경계에서 행 안을 자른 표 조각 */
 .flow-table-split {
   display: inline-block;
@@ -319,4 +324,72 @@
 .viewer__bar-icon {
   color: var(--text-tertiary);
   margin-right: 2px;
+}
+
+/* ───────── 편집 층: 커서 · 선택 영역 · 숨긴 입력창 ───────── */
+
+.flow-pages {
+  position: relative;
+}
+
+.flow-pages.is-editable {
+  cursor: text;
+}
+
+/* 문서 글자를 브라우저가 직접 고르지 않게 한다 (선택은 편집 층이 그린다) */
+.flow-pages.is-editable .flow-page {
+  user-select: none;
+}
+
+.flow-editor {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.flow-editor__sel {
+  position: absolute;
+  background: rgba(76, 110, 245, 0.28);
+}
+
+.flow-editor__caret {
+  position: absolute;
+  width: 1.5px;
+  margin-left: -0.75px;
+  background: #111;
+  animation: flow-caret-blink 1.06s steps(1) infinite;
+}
+
+.flow-editor__anchor {
+  position: absolute;
+  width: 0;
+}
+
+@keyframes flow-caret-blink {
+  0%,
+  55% {
+    opacity: 1;
+  }
+  56%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 한글 조합 창이 커서 근처에 뜨도록 커서 자리에 두되 보이지 않게 */
+.flow-editor__input {
+  position: absolute;
+  width: 1px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  opacity: 0;
+  background: transparent;
+  color: transparent;
+  caret-color: transparent;
+  font-size: 12px;
+  white-space: pre;
 }

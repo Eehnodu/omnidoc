@@ -1,8 +1,9 @@
-import { CSSProperties, ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
+import { saveHwpxDocument } from "../../../api/document";
 import { DocumentInfo } from "../../../types/document";
 import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Shape, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -12,6 +13,9 @@ import { Footnote, separator, withNotes } from "./notes";
 import { FlowPageShapes, isPageAnchored } from "./FlowShape";
 import { BlockMeasure, isContinuation, maxChunkHeight, NoteMeasure, PagePlan, PageSlice, paginate, rowReach } from "./paginate";
 import { charCss, px } from "./style";
+import EditorLayer from "./edit/EditorLayer";
+import EditRibbon from "./edit/EditRibbon";
+import { useEditor } from "./edit/useEditor";
 
 type Zoom = "75" | "100" | "125" | "150";
 
@@ -21,58 +25,110 @@ interface Props {
   onStatus: (details: string[]) => void;
 }
 
-/** 워드프로세서 문서(HWPX · HWP)를 쪽 단위로 그린다. */
+/** 워드프로세서 문서(HWPX · HWP)를 쪽 단위로 그리고 고친다. */
 export default function FlowViewer({ doc, load, onStatus }: Props) {
   const state = useLoaded(load, doc.path);
-  const [zoom, setZoom] = useState<Zoom>("100");
-  // 섹션마다 쪽 배치. 숨겨 둔 영역에 한 번 그려서 높이를 잰 뒤 정한다.
-  // plans[구역][쪽][단] — 단이 하나면 쪽마다 배치 하나
-  const [plans, setPlans] = useState<PagePlan[][][] | null>(null);
-
-  useEffect(() => setPlans(null), [state]);
-
-  // 미주를 문서 끝 문단으로 이어 붙이고 각주는 구역마다 모은 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
-  const prepared = useMemo(() => (state.status === "ready" ? withNotes(withImageUrls(state.value), splitTable) : null), [state]);
-  const pages = useMemo(() => (prepared && plans ? pageInfos(prepared.doc, plans) : []), [prepared, plans]);
-
-  useEffect(() => {
-    if (plans) onStatus([`${formatNumber(pages.length)}쪽`, `${zoom}%`]);
-  }, [plans, pages, zoom, onStatus]);
-
   if (state.status === "loading") return <ViewerLoading />;
   if (state.status === "error") return <ViewerError message={state.message} />;
-  if (!prepared) return null;
+  return <FlowEditorView info={doc} initial={state.value} onStatus={onStatus} />;
+}
+
+type Prepared = ReturnType<typeof withNotes>;
+
+function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initial: FlowDocument; onStatus: Props["onStatus"] }) {
+  const editor = useEditor(initial);
+  const [zoom, setZoom] = useState<Zoom>("100");
+  const [notice, setNotice] = useState<string | null>(null);
+  const pagesRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  // 배포용 문서는 한글처럼 보기만 한다
+  const editable = !initial.copyProtected;
+
+  // 미주를 문서 끝 문단으로 이어 붙이고 각주는 구역마다 모은 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
+  const prepared = useMemo(() => withNotes(withImageUrls(editor.view.doc), splitTable), [editor.view.doc]);
+
+  // 쪽 배치: plans[구역][쪽][단]. 숨겨 둔 영역에 그려서 높이를 잰 뒤 정한다.
+  // 고친 뒤에는 잴 때까지 이전 배치를 (넣고 지운 문단 수만큼 밀어서) 그대로 쓰고, 입력이 멈추면 다시 잰다.
+  const [layout, setLayout] = useState<{ plans: PagePlan[][][]; forDoc: FlowDocument } | null>(null);
+  const [measuring, setMeasuring] = useState<Prepared | null>(prepared);
+  useEffect(() => {
+    if (!layout || layout.forDoc === prepared.doc) return;
+    const t = window.setTimeout(() => setMeasuring(prepared), 350);
+    return () => window.clearTimeout(t);
+  }, [prepared, layout]);
+  const onMeasured = useCallback((plans: PagePlan[][][], forDoc: FlowDocument) => {
+    setLayout({ plans, forDoc });
+    setMeasuring((m) => (m?.doc === forDoc ? null : m));
+  }, []);
+
+  const plans = useMemo(() => (layout ? shiftPlans(layout.plans, layout.forDoc, prepared.doc) : null), [layout, prepared]);
+  const pages = useMemo(() => (plans ? pageInfos(prepared.doc, plans) : []), [prepared, plans]);
+
+  useEffect(() => {
+    if (plans) onStatus([`${formatNumber(pages.length)}쪽`, `${zoom}%`, ...(editor.modified ? ["고침"] : [])]);
+  }, [plans, pages, zoom, onStatus, editor.modified]);
+
+  // 처음 열면 문서 맨 앞에 커서
+  const { setSelection } = editor;
+  const ready = plans != null;
+  useEffect(() => {
+    if (!ready || !editable) return;
+    setSelection({ anchor: { path: "0:0", offset: 0 }, focus: { path: "0:0", offset: 0 } });
+    inputRef.current?.focus({ preventScroll: true });
+  }, [ready, editable, setSelection]);
+
+  useEffect(() => {
+    if (!notice || notice.endsWith("…")) return;
+    const t = window.setTimeout(() => setNotice(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+
+  const save = useCallback(async () => {
+    if (info.format !== "hwpx" || editor.doc.source == null) {
+      setNotice("HWP 문서 저장은 준비 중이에요. HWPX 문서는 저장할 수 있어요.");
+      return;
+    }
+    setNotice("저장하는 중…");
+    try {
+      await saveHwpxDocument(editor.doc, info.path);
+      editor.markSaved();
+      setNotice("저장했어요");
+    } catch (e) {
+      setNotice(`저장하지 못했어요: ${String(e)}`);
+    }
+  }, [info, editor]);
 
   const flow = prepared.doc;
+  const scale = Number(zoom) / 100;
   return (
     <FlowContext.Provider value={flow}>
       <NoteNumberContext.Provider value={prepared.numbers}>
-        {!plans && (
-          <>
-            <ViewerLoading />
-            <FlowMeasure doc={flow} footnotes={prepared.footnotes} onMeasured={setPlans} />
-          </>
-        )}
+        {measuring && <FlowMeasure prepared={measuring} onMeasured={onMeasured} />}
+        {!plans && <ViewerLoading />}
         {plans && (
           <ViewerShell
             bar={
               <>
+                {editable && <EditRibbon editor={editor} onSave={save} refocus={() => inputRef.current?.focus({ preventScroll: true })} />}
+                {notice && <span className="viewer__bar-note">{notice}</span>}
+                {flow.copyProtected && <span className="viewer__bar-note">배포용 문서 · 보기 전용 · 복사 제한</span>}
+                <span className="viewer__bar-spacer" />
                 <ZoomIn size={16} className="viewer__bar-icon" />
                 <Segmented<Zoom>
                   value={zoom}
                   onChange={setZoom}
                   options={(["75", "100", "125", "150"] as Zoom[]).map((z) => ({ value: z, label: `${z}%` }))}
                 />
-                {flow.copyProtected && <span className="viewer__bar-note">배포용 문서 · 복사 제한</span>}
               </>
             }
           >
             {/* CSS zoom은 배율에 따라 줄바꿈이 달라져 잰 쪽 배치가 어긋난다. 그래서 다 그린 뒤
                 transform으로 키우고 줄이며, 바깥 상자 크기를 배율에 맞춰 스크롤 범위를 맞춘다. */}
-            <div className="flow-zoom" style={zoomBox(flow, plans, Number(zoom) / 100)}>
+            <div className="flow-zoom" style={zoomBox(flow, plans, scale)}>
               <div
-                className={`flow-pages${flow.copyProtected ? " is-protected" : ""}`}
-                style={{ transform: `scale(${Number(zoom) / 100})` }}
+                ref={pagesRef}
+                className={`flow-pages${flow.copyProtected ? " is-protected" : ""}${editable ? " is-editable" : ""}`}
+                style={{ transform: `scale(${scale})` }}
                 onCopy={flow.copyProtected ? (e) => e.preventDefault() : undefined}
               >
                 {pages.map((info) => {
@@ -83,6 +139,9 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
                     </LazyPage>
                   );
                 })}
+                {editable && (
+                  <EditorLayer editor={editor} pagesRef={pagesRef} scale={scale} inputRef={inputRef} onSave={save} copyProtected={flow.copyProtected} />
+                )}
               </div>
             </div>
           </ViewerShell>
@@ -90,6 +149,44 @@ export default function FlowViewer({ doc, load, onStatus }: Props) {
       </NoteNumberContext.Provider>
     </FlowContext.Provider>
   );
+}
+
+/**
+ * 고친 문서에 이전 쪽 배치를 맞춘다: 문단을 넣거나 지운 구역은 그 자리 뒤 문단 번호를 밀고,
+ * 새 문단은 바로 앞 문단 다음에 둔다. (정확한 배치는 곧 다시 재서 바꾼다)
+ */
+function shiftPlans(plans: PagePlan[][][], oldDoc: FlowDocument, newDoc: FlowDocument): PagePlan[][][] {
+  if (oldDoc === newDoc) return plans;
+  return plans.map((pagesOf, s) => {
+    const before = oldDoc.sections[s]?.paragraphs ?? [];
+    const after = newDoc.sections[s]?.paragraphs ?? [];
+    const delta = after.length - before.length;
+    if (delta === 0) return pagesOf;
+    let k = 0;
+    while (k < before.length && k < after.length && before[k] === after[k]) k++;
+    // k번 문단이 바뀌었고, 그 뒤로 delta개가 생기거나(+) 없어졌다(-)
+    const out = pagesOf.map((cols) =>
+      cols.map((plan) =>
+        plan
+          .filter((slice) => delta > 0 || slice.paragraph <= k || slice.paragraph > k - delta)
+          .map((slice) => (slice.paragraph > k ? { ...slice, paragraph: slice.paragraph + delta } : slice)),
+      ),
+    );
+    if (delta > 0) {
+      // k번 문단의 마지막 조각 뒤에 새 문단들을 끼운다
+      for (let pg = out.length - 1; pg >= 0; pg--) {
+        for (let c = out[pg].length - 1; c >= 0; c--) {
+          const plan = out[pg][c];
+          const at = plan.map((x) => x.paragraph).lastIndexOf(Math.min(k, after.length - 1));
+          if (at < 0) continue;
+          const added = Array.from({ length: delta }, (_, n) => ({ paragraph: k + 1 + n }));
+          out[pg][c] = [...plan.slice(0, at + 1), ...added, ...plan.slice(at + 1)];
+          return out;
+        }
+      }
+    }
+    return out;
+  });
 }
 
 const PAGE_GAP = 24;
@@ -222,7 +319,7 @@ function FlowPage({ section, footnotes, info }: { section: Section; footnotes: F
             {info.columns.map((plan, c) => (
               <div key={c} className="flow-column" style={{ width: bodyBox(section).columnWidth, position: "relative" }}>
                 {plan.map((slice, i) => (
-                  <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
+                  <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={`${info.section}:${slice.paragraph}`} />
                 ))}
                 <PageFootnotes section={section} footnotes={footnotes} plan={plan} style={{ left: 0, right: 0, bottom: 0 }} />
               </div>
@@ -231,7 +328,7 @@ function FlowPage({ section, footnotes, info }: { section: Section; footnotes: F
         ) : (
           <>
             {info.columns[0].map((slice, i) => (
-              <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} />
+              <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={`${info.section}:${slice.paragraph}`} />
             ))}
             <PageFootnotes
               section={section}
@@ -378,7 +475,8 @@ function sliceParagraph(p: Paragraph, slice: PageSlice): Paragraph {
       const side = inline.caption?.side === "bottom" ? "bottom" : "top";
       const caption = (side === "top" && first) || (side === "bottom" && last) ? inline.caption : null;
       const clip = rows.clip ? { ...rows.clip, header: header.length } : undefined;
-      return [{ ...inline, caption, clip, rows: [...header, ...inline.rows.slice(rows.start, rows.end)] }];
+      const rowIndex = [...header.map((_, r) => r), ...inline.rows.slice(rows.start, rows.end).map((_, r) => rows.start + r)];
+      return [{ ...inline, caption, clip, rowIndex, rows: [...header, ...inline.rows.slice(rows.start, rows.end)] }];
     }),
   };
 }
@@ -386,15 +484,10 @@ function sliceParagraph(p: Paragraph, slice: PageSlice): Paragraph {
 // ───────── 높이 재기 ─────────
 
 /** 화면 밖에 문서를 한 번 그려서 문단 · 표 행 높이를 재고, 쪽 배치를 계산한다. */
-function FlowMeasure({
-  doc,
-  footnotes,
-  onMeasured,
-}: {
-  doc: FlowDocument;
-  footnotes: Footnote[][];
-  onMeasured: (plans: PagePlan[][][]) => void;
-}) {
+function FlowMeasure({ prepared, onMeasured }: { prepared: Prepared; onMeasured: (plans: PagePlan[][][], forDoc: FlowDocument) => void }) {
+  const { doc, footnotes } = prepared;
+  const done = useRef(onMeasured);
+  done.current = onMeasured;
   const ref = useRef<HTMLDivElement>(null);
   const notesRef = useRef<HTMLDivElement>(null);
   const tables = useMemo(() => doc.sections.map((s) => s.paragraphs.map(splitTable)), [doc]);
@@ -420,12 +513,12 @@ function FlowMeasure({
         Object.assign(window, { __omnidocLayout: measured, __omnidocMeasureMs: Math.round(performance.now() - started) });
       }
       const plans = measured.map((m) => m.pages);
-      onMeasured(plans);
+      done.current(plans, doc);
     });
     return () => {
       cancelled = true;
     };
-  }, [doc, tables, footnotes, onMeasured]);
+  }, [doc, tables, footnotes]);
 
   return (
     <>
@@ -473,7 +566,7 @@ function measureBlocks(
     const node = children[i];
     const height = (i + 1 < children.length ? tops[i + 1] : end) - tops[i];
     const model = tables[i];
-    const tableEl = model ? (node.querySelectorAll<HTMLTableElement>(":scope > table")[tableIndex(p, model)] ?? null) : null;
+    const tableEl = model ? (node.querySelectorAll<HTMLTableElement>(":scope > .flow-obj > table")[tableIndex(p, model)] ?? null) : null;
     const here = notesAt.get(i) ?? [];
     const plain = { pageBreak: p.pageBreak, height, ...(here.length ? { notes: here.map((n) => n.id) } : {}) };
     if (!model || !tableEl) return plain;

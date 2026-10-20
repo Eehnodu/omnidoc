@@ -19,6 +19,11 @@ export function readHwpDocument(path: string): Promise<FlowDocument> {
   return invoke<FlowDocument>("read_hwp_document", { path });
 }
 
+/** 고친 HWPX 문서를 저장한다. 원본에서 고치지 않은 부분은 그대로 옮긴다. */
+export function saveHwpxDocument(doc: FlowDocument, path: string): Promise<void> {
+  return invoke<void>("save_hwpx_document", { doc, path });
+}
+
 /** 파일 선택 창을 띄운다. 취소하면 null. */
 export async function pickDocumentPath(): Promise<string | null> {
   const selected = await open({
