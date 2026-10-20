@@ -1,5 +1,6 @@
 import { CSSProperties, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Search, ZoomIn } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Printer, Search, ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
@@ -71,6 +72,15 @@ function FlowEditorView({
   // 배포용 문서는 한글처럼 보기만 한다 (커서 · 찾기는 된다)
   const editable = !initial.copyProtected;
   const [find, setFind] = useState<{ replace: boolean } | null>(null);
+  const [printing, setPrinting] = useState(false);
+  const startPrint = useCallback(() => {
+    setNotice("인쇄할 쪽을 준비하는 중…");
+    setPrinting(true);
+  }, []);
+  const endPrint = useCallback(() => {
+    setPrinting(false);
+    setNotice(null);
+  }, []);
 
   // 미주를 문서 끝 문단으로 이어 붙이고 각주는 구역마다 모은 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
   const prepared = useMemo(() => withNotes(withImageUrls(editor.view.doc), splitTable), [editor.view.doc]);
@@ -107,7 +117,7 @@ function FlowEditorView({
     inputRef.current?.focus({ preventScroll: true });
   }, [ready, setSelection]);
 
-  // Ctrl+F 찾기 · Ctrl+H 찾아 바꾸기
+  // Ctrl+F 찾기 · Ctrl+H 찾아 바꾸기 · Ctrl+P 인쇄
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -115,11 +125,14 @@ function FlowEditorView({
       if (k === "f" || k === "h") {
         e.preventDefault();
         setFind({ replace: k === "h" && editable });
+      } else if (e.code === "KeyP" && !e.shiftKey) {
+        e.preventDefault();
+        if (ready) startPrint();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editable]);
+  }, [editable, ready, startPrint]);
 
   // 문단이 놓인 쪽을 화면으로 가져온다 (멀리 있어 아직 그리지 않은 쪽도 그리게)
   const pagesInfo = useRef(pages);
@@ -185,6 +198,9 @@ function FlowEditorView({
                 <button className="ribbon__tool" title="찾기 (Ctrl+F)" aria-label="찾기" onClick={() => setFind({ replace: false })}>
                   <Search size={16} />
                 </button>
+                <button className="ribbon__tool" title="인쇄 (Ctrl+P)" aria-label="인쇄" disabled={printing} onClick={startPrint}>
+                  <Printer size={16} />
+                </button>
                 {notice && <span className="viewer__bar-note">{notice}</span>}
                 {flow.copyProtected && <span className="viewer__bar-note">배포용 문서 · 보기 전용 · 복사 제한</span>}
                 <span className="viewer__bar-spacer" />
@@ -242,6 +258,7 @@ function FlowEditorView({
             </div>
           </ViewerShell>
         )}
+        {plans && printing && <PrintPages prepared={prepared} pages={pages} onDone={endPrint} />}
       </NoteNumberContext.Provider>
     </FlowContext.Provider>
   );
@@ -300,6 +317,67 @@ function shiftPlans(plans: PagePlan[][][], oldDoc: FlowDocument, newDoc: FlowDoc
 }
 
 const PAGE_GAP = 24;
+
+/** HWPUNIT(1/7200인치) → mm */
+const mm = (hwpunit: number) => ((hwpunit / 7200) * 25.4).toFixed(2);
+
+/**
+ * 인쇄: 모든 쪽을 body 바로 아래 인쇄 전용 영역에 그린 뒤(화면에는 보이지 않는다) 인쇄 창을 연다.
+ * 화면의 배율 · 편집 표시와 상관없이 쪽마다 문서 용지 크기 그대로 한 장씩 찍는다.
+ */
+function PrintPages({ prepared, pages, onDone }: { prepared: Prepared; pages: PageInfo[]; onDone: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const done = useRef(onDone);
+  done.current = onDone;
+  const flow = prepared.doc;
+
+  // 용지 크기마다 이름 붙은 쪽 규칙 (구역마다 용지가 다를 수 있다)
+  const sizes = useMemo(() => [...new Set(flow.sections.map((s) => `${s.page.width}x${s.page.height}`))], [flow]);
+  const pageCss = sizes
+    .map((key, i) => {
+      const [w, h] = key.split("x").map(Number);
+      return `@page omnidoc${i} { size: ${mm(w)}mm ${mm(h)}mm; margin: 0; }`;
+    })
+    .join("\n");
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      // 그림 · 글꼴이 다 읽힌 뒤에 찍는다
+      const images = Array.from(ref.current?.querySelectorAll("img") ?? []);
+      await Promise.all(images.map((img) => img.decode().catch(() => undefined)));
+      await document.fonts?.ready;
+      if (cancelled) return;
+      const finish = () => {
+        window.removeEventListener("afterprint", finish);
+        done.current();
+      };
+      window.addEventListener("afterprint", finish);
+      window.print();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return createPortal(
+    <div ref={ref} className="print-root" aria-hidden>
+      <style>{`@page { margin: 0; }\n${pageCss}`}</style>
+      {pages.map((info) => {
+        const section = flow.sections[info.section];
+        const { width, height } = section.page;
+        const name = `omnidoc${sizes.indexOf(`${width}x${height}`)}`;
+        return (
+          // 반올림으로 다음 장에 빈 쪽이 생기지 않게 한 줄(1px)만큼 덜어 낸다 (아래 여백 부분)
+          <div key={`${info.section}-${info.index}`} className="print-page" style={{ page: name, height: px(height) - 1 } as CSSProperties}>
+            <FlowPage section={section} footnotes={prepared.footnotes[info.section]} info={info} prepared={prepared} />
+          </div>
+        );
+      })}
+    </div>,
+    document.body,
+  );
+}
 
 /**
  * 화면 근처에 온 쪽만 그리고, 멀리 있는 쪽은 같은 크기의 빈 종이로 둔다.

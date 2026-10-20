@@ -145,6 +145,14 @@ export function installMockTauri() {
         }
         case "plugin:dialog|ask":
           return window.confirm(String(args?.message ?? ""));
+        case "plugin:dialog|message": {
+          // ask()는 message 명령으로 묻고, 누른 단추 이름(직접 붙인 이름이면 그 글자)을 돌려받는다
+          const buttons = args?.buttons as { ok?: string; cancel?: string } | string | undefined;
+          const ok = window.confirm(String(args?.message ?? ""));
+          if (typeof buttons === "object" && buttons) return ok ? (buttons.ok ?? "Ok") : (buttons.cancel ?? "Cancel");
+          if (buttons === "YesNo") return ok ? "Yes" : "No";
+          return ok ? "Ok" : "Cancel";
+        }
         case "plugin:dialog|save":
           return null;
         case "plugin:dialog|open":

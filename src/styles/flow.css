@@ -393,3 +393,48 @@
   font-size: 12px;
   white-space: pre;
 }
+
+/* ───────── 인쇄 ───────── */
+
+/* 인쇄 전용 영역: 화면에는 보이지 않고, 인쇄할 때는 이것만 찍는다 */
+.print-root {
+  display: none;
+}
+
+@media print {
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body > *:not(.print-root) {
+    display: none !important;
+  }
+
+  .print-root {
+    display: block;
+  }
+
+  .print-page {
+    overflow: hidden;
+    break-after: page;
+    break-inside: avoid;
+  }
+
+  .print-page:last-child {
+    break-after: auto;
+  }
+
+  .print-root .flow-page {
+    box-shadow: none;
+  }
+
+  /* 칸 배경 · 글자 음영 같은 색도 그대로 찍는다 */
+  .print-root * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
