@@ -1175,14 +1175,9 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
     para
 }
 
-/// 한컴 옛한글 사용자 정의 영역(한양 PUA) 글자 → 첫가끝 자모.
-/// 전체 표는 아직 넣지 않았고, 한컴 문서 제목에 자주 나오는 글자만 옮긴다.
+/// 한컴 옛한글 사용자 정의 영역(한양 PUA) 글자 → 첫가끝 자모 (KTUG 변환표)
 fn hanyang_pua(code: u16) -> Option<&'static [u16]> {
-    Some(match code {
-        // ᄒᆞᆫ (ᄒᆞᆫ글)
-        0xF53A => &[0x1112, 0x119E, 0x11AB],
-        _ => return None,
-    })
+    super::hanyang::to_jamo(code)
 }
 
 fn push_text(out: &mut Vec<Inline>, style: u32, s: &str, link: Option<&str>, mark: Option<&str>) {

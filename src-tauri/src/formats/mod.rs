@@ -6,6 +6,7 @@
 //! 한글 두 포맷(HWPX · HWP)은 같은 공통 모델(crate::model)로 변환한다.
 
 pub(crate) mod common;
+pub(crate) mod hanyang;
 pub mod hwp;
 pub mod hwp_write;
 pub mod hwpx;

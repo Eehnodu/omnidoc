@@ -916,6 +916,9 @@ fn push_text(out: &mut Vec<Inline>, style: u32, s: &str, link: Option<&str>, mar
     if s.is_empty() {
         return;
     }
+    // 한컴 옛한글(한양 PUA) 글자는 첫가끝 자모로 바꿔 어느 글꼴로도 조합되게 한다
+    let converted = super::hanyang::convert(s);
+    let s = converted.as_ref();
     if let Some(Inline::Text { style: last, text, link: last_link, mark: last_mark }) = out.last_mut() {
         if *last == style && last_link.as_deref() == link && last_mark.as_deref() == mark {
             text.push_str(s);
