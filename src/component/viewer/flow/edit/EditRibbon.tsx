@@ -11,7 +11,10 @@ import {
   ImagePlus,
   MessageSquareQuote,
   Italic,
+  IndentDecrease,
+  IndentIncrease,
   List,
+  ListOrdered,
   Minus,
   Pilcrow,
   Plus,
@@ -29,6 +32,7 @@ import { applyCharStyle, applyMark, applyParaStyle, currentCharStyle, currentPar
 import { Editor } from "./useEditor";
 import TableMenu from "./TableMenu";
 import { insertPicture } from "./objects";
+import { changeListLevel, listKind, toggleList } from "./lists";
 import { loadImage, pickImagePath } from "../../../../api/document";
 
 interface Props {
@@ -44,7 +48,6 @@ const LINE_SPACINGS = [100, 130, 160, 180, 200, 250, 300];
 /** Word 배수 줄 간격 (%: 100 = 1줄) */
 const LINE_MULTIPLES = [100, 115, 150, 200, 250, 300];
 /** 글머리표를 켤 때 내어쓰기 폭 (HWPUNIT) */
-const BULLET_INDENT = 1500;
 
 /** 한컴독스 리본의 [편집] 탭에 해당하는 도구: 저장 · 되돌리기 · 글자 모양 · 문단 모양 */
 export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props) {
@@ -97,10 +100,14 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
   const spacingLabel = (v: number) => (multiple ? `${(v / 100).toFixed(v % 100 === 0 ? 1 : 2)}줄` : `${v}%`);
   const face = char?.fonts[char.fonts.length - 1] ?? "";
 
-  const toggleBullet = () => {
-    if (!para) return;
-    if (para.bullet) setPara({ bullet: null, ...(para.indent === -BULLET_INDENT ? { indent: 0, left: Math.max(0, para.left - BULLET_INDENT) } : {}) });
-    else setPara({ bullet: "●", ...(para.indent >= 0 ? { indent: -BULLET_INDENT, left: para.left + BULLET_INDENT } : {}) });
+  const kind = listKind(editor.doc, para);
+  const list = (k: "bullet" | "number") => {
+    editor.apply((d, s) => toggleList(d, s, k));
+    refocus();
+  };
+  const level = (delta: 1 | -1) => {
+    editor.apply((d, s) => changeListLevel(d, s, delta) ?? { doc: d, sel: s });
+    refocus();
   };
 
   return (
@@ -241,8 +248,17 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
             </option>
           ))}
         </select>
-        <Tool label="글머리표" pressed={!!para?.bullet} onClick={toggleBullet} disabled={!sel}>
+        <Tool label="글머리표" pressed={kind === "bullet"} onClick={() => list("bullet")} disabled={!sel}>
           <List size={16} />
+        </Tool>
+        <Tool label="문단 번호" pressed={kind === "number"} onClick={() => list("number")} disabled={!sel}>
+          <ListOrdered size={16} />
+        </Tool>
+        <Tool label="한 수준 감소 (Shift+Tab)" onClick={() => level(-1)} disabled={!para?.list}>
+          <IndentDecrease size={16} />
+        </Tool>
+        <Tool label="한 수준 증가 (Tab)" onClick={() => level(1)} disabled={!para?.list}>
+          <IndentIncrease size={16} />
         </Tool>
         <Tool label="문단 모양 (Alt+T)" onClick={() => setDialog("para")} disabled={!para}>
           <Pilcrow size={16} />

@@ -91,6 +91,9 @@ function blankCell(like: Cell | undefined): Cell {
     vAlign: like?.vAlign ?? "middle",
     padding: like?.padding ?? [141, 510, 141, 510],
     paragraphs: [{ style: style?.style ?? 0, charStyle: style?.charStyle ?? 0, pageBreak: false, inlines: [], dirty: true }],
+    // Word 칸 · 행 속성(음영 · 테두리 · 행 높이 규칙 등)도 이웃 칸을 따른다
+    ...(like?.props ? { props: like.props } : {}),
+    ...(like?.rowProps ? { rowProps: like.rowProps } : {}),
   };
 }
 

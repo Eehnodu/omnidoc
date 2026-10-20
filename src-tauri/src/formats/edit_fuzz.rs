@@ -151,6 +151,50 @@ fn mutate_with(doc: &mut FlowDocument, seed: u64, count: usize, word: bool) {
             }
         }
     }
+    toggle_lists(doc, &mut rng, count / 4 + 1, word);
+}
+
+/// 편집기처럼 문단 번호 · 글머리표를 켜고 끄고 수준을 바꾼다 (바탕 모양에서 새 문단 모양을 만든다)
+fn toggle_lists(doc: &mut FlowDocument, rng: &mut Rng, times: usize, word: bool) {
+    let level = |text: &str, format| ListLevel { text: text.into(), format: Some(format), start: 1, restart: None, legal: false, suffix: String::new() };
+    let texts = ["%1.", "%2.", "%3)", "%4)", "(%5)", "(%6)", "%7"];
+    let shapes = [NumberFormat::Digit, NumberFormat::Hangul, NumberFormat::Digit, NumberFormat::Hangul, NumberFormat::Digit, NumberFormat::Hangul, NumberFormat::CircledDigit];
+    doc.lists.entry("omnidoc:number".into()).or_insert_with(|| ListDef { levels: texts.iter().zip(shapes).map(|(t, f)| level(t, f)).collect() });
+    for _ in 0..times {
+        let n = doc.sections[0].paragraphs.len();
+        let i = rng.below(n);
+        let p = &doc.sections[0].paragraphs[i];
+        if word && p.inlines.iter().any(|x| matches!(x, Inline::Table(_))) {
+            continue;
+        }
+        let Some(current) = doc.para_styles.get(&p.style) else { continue };
+        let root = if current.src.is_some() { p.style } else { match current.base { Some(b) => b, None => continue } };
+        if doc.para_styles.get(&root).is_none_or(|r| r.src.is_none()) {
+            continue;
+        }
+        let mut s: ParaStyle = serde_json::from_value(serde_json::to_value(current).unwrap()).unwrap();
+        s.src = None;
+        s.base = Some(root);
+        match rng.below(3) {
+            0 => {
+                s.list = Some(ListRef { id: "omnidoc:number".into(), level: rng.below(3) as u32 });
+                s.bullet = None;
+            }
+            1 => {
+                s.list = None;
+                s.bullet = Some("●".into());
+            }
+            _ => {
+                s.list = None;
+                s.bullet = None;
+            }
+        }
+        let id = doc.para_styles.keys().max().map_or(0, |m| m + 1);
+        doc.para_styles.insert(id, s);
+        let p = &mut doc.sections[0].paragraphs[i];
+        p.style = id;
+        p.dirty = true;
+    }
 }
 
 /// 읽은 문서의 개체(표 · 도형 · 각주 · 수식 · 자동 번호)는 모두 원본 위치가 있어야 한다
@@ -197,6 +241,7 @@ fn check_hwpx(name: &str, bytes: &[u8], seeds: u64, count: usize) {
         assert_eq!(table_texts(&back), table_texts(&doc), "{name} 씨앗 {seed} 표 칸");
         for (a, b) in back.sections[0].paragraphs.iter().zip(&doc.sections[0].paragraphs) {
             assert_eq!(a.style, b.style, "{name} 씨앗 {seed} 문단 모양");
+            assert_eq!(list_value(&back, a.style), list_value(&doc, b.style), "{name} 씨앗 {seed} 문단 번호");
         }
     }
 }
@@ -215,16 +260,49 @@ fn check_hwp(name: &str, bytes: &[u8], seeds: u64, count: usize) {
         assert_eq!(table_texts(&back), table_texts(&doc), "{name} 씨앗 {seed} 표 칸");
         for (a, b) in back.sections[0].paragraphs.iter().zip(&doc.sections[0].paragraphs) {
             assert_eq!(a.style, b.style, "{name} 씨앗 {seed} 문단 모양");
+            assert_eq!(list_value(&back, a.style), list_value(&doc, b.style), "{name} 씨앗 {seed} 문단 번호");
         }
     }
 }
 
+/// 문단 모양의 글머리표 · 문단 번호 값
+fn list_value(doc: &FlowDocument, id: u32) -> String {
+    let v: serde_json::Value = serde_json::from_str(&para_style_value(doc, id)).unwrap();
+    format!("{} {}", v["bulletChar"], v["listShape"])
+}
+
 /// 문단 모양 값 (번호는 다시 읽으면 달라질 수 있어 값으로 비교한다)
 fn para_style_value(doc: &FlowDocument, id: u32) -> String {
-    let mut v = serde_json::to_value(&doc.para_styles[&id]).unwrap();
+    let style = &doc.para_styles[&id];
+    let mut v = serde_json::to_value(style).unwrap();
     if let Some(o) = v.as_object_mut() {
         o.remove("src");
         o.remove("base");
+        // 목록은 id가 형식마다 달라진다: 글머리표 글자, 또는 수준 · 번호 틀 · 모양으로 견준다
+        o.remove("bullet");
+        o.remove("list");
+        let def = style.list.as_ref().filter(|r| r.id != "outline").and_then(|r| doc.lists.get(&r.id).map(|d| (r.level, d)));
+        let bullet = style.bullet.clone().or_else(|| def.and_then(|(l, d)| d.levels.get(l as usize).filter(|x| x.format.is_none() && !x.text.is_empty()).map(|x| x.text.clone())));
+        let list = match (&bullet, &style.list, def) {
+            (Some(_), ..) => serde_json::Value::Null,
+            (None, Some(r), _) if r.id == "outline" => serde_json::json!(["outline", r.level]),
+            (None, Some(r), Some((_, d))) => {
+                let levels: Vec<_> = d.levels.iter().take(7).map(|x| (x.text.clone(), format!("{:?}", x.format))).collect();
+                serde_json::json!([r.level, levels])
+            }
+            (None, Some(r), None) => serde_json::json!(["?", r.id, r.level]),
+            (None, None, _) => serde_json::Value::Null,
+        };
+        // 테두리/배경 번호도 읽는 차례에 따라 달라진다: 내용으로
+        if let Some(f) = style.border_fill.and_then(|f| doc.border_fills.get(&f)) {
+            let mut fv = serde_json::to_value(f).unwrap();
+            if let Some(fo) = fv.as_object_mut() {
+                fo.remove("src");
+            }
+            o.insert("borderFill".into(), fv);
+        }
+        o.insert("bulletChar".into(), serde_json::json!(bullet));
+        o.insert("listShape".into(), list);
         // 같은 스타일 문단 사이 간격 없애기(Word)는 이웃에 따라 달라진다
         o.remove("before");
         o.remove("after");

@@ -7,6 +7,7 @@
 import { CSSProperties, RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FlowDocument } from "../../../../types/flow";
 import { caretRect, paragraphOrder, posFromPoint, regionOf, selectionRects, setHint } from "./dom";
+import { endListOnEmpty, tabInList } from "./lists";
 import {
   applyCharStyle,
   backspace,
@@ -332,10 +333,14 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
         return stop(e, () => run(deleteForward, "other"));
       case "Enter":
         if (e.shiftKey) return stop(e, () => run(lineBreak));
-        return stop(e, () => run(enter));
+        // 빈 목록 문단에서 Enter면 목록을 끝낸다
+        return stop(e, () => run((d, s) => endListOnEmpty(d, s) ?? enter(d, s)));
       case "Tab":
         // 표 안에서는 다음 · 앞 칸으로 (마지막 칸에서 Tab이면 줄 추가), 밖에서는 탭 글자
         return stop(e, () => {
+          // 번호 문단 맨 앞이면 수준을 바꾼다
+          const leveled = tabInList(docRef.current, sel, e.shiftKey);
+          if (leveled) return run(() => leveled);
           const moved = moveCell(docRef.current, sel, e.shiftKey ? -1 : 1);
           if (moved && moved.doc === docRef.current) setSel(moved.sel);
           else if (moved) run(() => moved);

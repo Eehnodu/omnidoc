@@ -8,6 +8,8 @@
 //!   고쳤으면(dirty) 글자 묶음을 모델에서 새로 쓴다. 그리지 않는 조각(Hidden)과 개체는 원본을 옮긴다.
 //! - 편집으로 새로 만든 글자 · 문단 모양은 바탕 모양의 정의를 고쳐 header.xml에 더한다.
 
+use super::common::hwp_format;
+use std::collections::HashMap;
 use super::hwpx::read_package;
 use crate::model::*;
 use std::io::{Cursor, Read, Write};
@@ -261,6 +263,7 @@ impl Ctx<'_> {
         if let Inline::AutoNumber { src: None, kind, number, prefix, suffix, .. } = inline {
             let kind = match kind {
                 AutoNumberKind::Page => "PAGE",
+                AutoNumberKind::TotalPages => "TOTAL_PAGE",
                 AutoNumberKind::Footnote => "FOOTNOTE",
                 AutoNumberKind::Endnote => "ENDNOTE",
                 AutoNumberKind::Picture => "PICTURE",
@@ -666,6 +669,8 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
     }
     let mut paras = String::new();
     let mut para_count = 0;
+    // 편집으로 새로 켠 목록 → 새 번호 정의 번호
+    let mut new_lists: HashMap<String, u32> = HashMap::new();
     for (&id, style) in &doc.para_styles {
         if style.src.is_some() {
             continue;
@@ -673,14 +678,38 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
         let Some(base_style) = style.base.and_then(|b| doc.para_styles.get(&b)) else { continue };
         let Some(base) = base_style.src else { continue };
         let mut xml = para_pr_xml(ctx.slice(base)?, id, style);
-        // 글머리표를 켜거나 끄거나 바꿨으면 머리(heading)를 고친다 (번호 · 개요 문단은 끌 때만 건드린다)
-        if style.bullet != base_style.bullet {
-            xml = match &style.bullet {
-                Some(ch) => {
+        // 글머리표 · 문단 번호를 켜거나 끄거나 바꿨으면 머리(heading)를 고친다
+        if style.bullet != base_style.bullet || style.list != base_style.list {
+            xml = match (&style.list, &style.bullet) {
+                (Some(r), _) => {
+                    let level = r.level.min(6);
+                    let heading = if r.id == "outline" {
+                        Some(format!(r#"<hh:heading type="OUTLINE" idRef="0" level="{level}"/>"#))
+                    } else if let Some(n) = r.id.strip_prefix('n').and_then(|n| n.parse::<u32>().ok()) {
+                        Some(format!(r#"<hh:heading type="NUMBER" idRef="{n}" level="{level}"/>"#))
+                    } else if let Some(def) = doc.lists.get(&r.id) {
+                        let n = match new_lists.get(&r.id) {
+                            Some(&n) => n,
+                            None => {
+                                let n = ensure_numbering(&mut header, def)?;
+                                new_lists.insert(r.id.clone(), n);
+                                n
+                            }
+                        };
+                        Some(format!(r#"<hh:heading type="NUMBER" idRef="{n}" level="{level}"/>"#))
+                    } else {
+                        None
+                    };
+                    match heading {
+                        Some(h) => set_heading(&xml, &h),
+                        None => xml,
+                    }
+                }
+                (None, Some(ch)) => {
                     let bullet_id = ensure_bullet(&mut header, ch)?;
                     set_heading(&xml, &format!(r#"<hh:heading type="BULLET" idRef="{bullet_id}" level="0"/>"#))
                 }
-                None => set_heading(&xml, r#"<hh:heading type="NONE" idRef="0" level="0"/>"#),
+                (None, None) => set_heading(&xml, r#"<hh:heading type="NONE" idRef="0" level="0"/>"#),
             };
         }
         paras.push_str(&xml);
@@ -860,6 +889,60 @@ fn ensure_bullet(header: &mut String, ch: &str) -> Result<u32, String> {
         header.insert_str(at, &format!(r#"<hh:bullets itemCnt="1">{item}</hh:bullets>"#));
     }
     Ok(id)
+}
+
+/// 목록 정의를 새 문단 번호 정의(hh:numbering)로 더하고 그 번호를 돌려준다
+fn ensure_numbering(header: &mut String, def: &ListDef) -> Result<u32, String> {
+    let mut max = 0;
+    let mut rest = header.as_str();
+    while let Some(at) = rest.find("<hh:numbering ") {
+        let tag_end = rest[at..].find('>').map_or(rest.len(), |e| at + e);
+        let id: u32 = attr_in_tag(&rest[at..tag_end], "id").and_then(|v| v.parse().ok()).unwrap_or(0);
+        max = max.max(id);
+        rest = &rest[tag_end..];
+    }
+    let id = max + 1;
+    let mut heads = String::new();
+    for i in 0..7 {
+        let Some(l) = def.levels.get(i).or(def.levels.last()) else { break };
+        heads.push_str(&format!(
+            r#"<hh:paraHead start="{}" level="{}" align="LEFT" useInstWidth="0" autoIndent="1" widthAdjust="0" textOffsetType="PERCENT" textOffset="50" numFormat="{}" charPrIDRef="4294967295" checkable="0">{}</hh:paraHead>"#,
+            l.start.max(1),
+            i + 1,
+            hwpx_number_name(l.format.unwrap_or(NumberFormat::Digit)),
+            escape_attr(&hwp_format(&l.text))
+        ));
+    }
+    let item = format!(r#"<hh:numbering id="{id}" start="0">{heads}</hh:numbering>"#);
+    if header.contains("<hh:numberings") {
+        *header = append_items(header, "hh:numberings", &item, 1)?;
+    } else {
+        // 번호 목록이 없는 문서: 글머리표 · 문단 모양 목록 앞에 새로 만든다
+        let at = header.find("<hh:bullets").or_else(|| header.find("<hh:paraProperties")).ok_or("header.xml에 문단 모양 목록이 없습니다.")?;
+        header.insert_str(at, &format!(r#"<hh:numberings itemCnt="1">{item}</hh:numberings>"#));
+    }
+    Ok(id)
+}
+
+/// 번호 모양 → HWPX 번호 모양 이름
+fn hwpx_number_name(f: NumberFormat) -> &'static str {
+    match f {
+        NumberFormat::CircledDigit => "CIRCLED_DIGIT",
+        NumberFormat::RomanUpper => "ROMAN_CAPITAL",
+        NumberFormat::RomanLower => "ROMAN_SMALL",
+        NumberFormat::LatinUpper => "LATIN_CAPITAL",
+        NumberFormat::LatinLower => "LATIN_SMALL",
+        NumberFormat::CircledLatinUpper => "CIRCLED_LATIN_CAPITAL",
+        NumberFormat::CircledLatinLower => "CIRCLED_LATIN_SMALL",
+        NumberFormat::Hangul => "HANGUL_SYLLABLE",
+        NumberFormat::CircledHangul => "CIRCLED_HANGUL_SYLLABLE",
+        NumberFormat::HangulJamo => "HANGUL_JAMO",
+        NumberFormat::CircledHangulJamo => "CIRCLED_HANGUL_JAMO",
+        NumberFormat::HangulNumber => "HANGUL_PHONETIC",
+        NumberFormat::HanjaNumber => "IDEOGRAPH",
+        NumberFormat::CircledHanjaNumber => "CIRCLED_IDEOGRAPH",
+        NumberFormat::Digit | NumberFormat::DigitZero => "DIGIT",
+    }
 }
 
 /// 문단 모양의 머리(hh:heading)를 바꾼다. 없으면 정렬 뒤에 넣는다.
@@ -1182,6 +1265,11 @@ mod tests {
             engrave: false,
             caps: false,
             small_caps: false,
+            underline_style: None,
+            underline_color: None,
+            emphasis: None,
+            revision: None,
+            comment: false,
             fonts: base.fonts.clone(),
             serif: base.serif,
             src: None,
@@ -1316,6 +1404,8 @@ mod tests {
             paragraphs: vec![Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: text.into(), link: None, mark: None }])],
             list: None,
             dirty: false,
+            props: None,
+            row_props: None,
         };
         let table = Table {
             width: 20000,
@@ -1398,6 +1488,16 @@ mod tests {
         assert_eq!(back.sections[0].paragraphs[2].style, pnext);
     }
 
+    #[test]
+    fn list_numbering_round_trip() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        super::super::common::add_list_paragraphs(&mut doc);
+        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
+        let markers: Vec<_> = back.sections[0].paragraphs[1..5].iter().map(|p| p.marker.clone().unwrap_or_default()).collect();
+        assert_eq!(markers, ["1.", "가.", "2.", "A)"]);
+    }
+
     fn clone_char(s: &CharStyle) -> CharStyle {
         serde_json::from_value(serde_json::to_value(s).unwrap()).unwrap()
     }
@@ -1419,6 +1519,7 @@ mod tests {
             line_spacing: LineSpacing::Percent(200),
             page_break_before: false,
             bullet: None,
+            list: None,
             border_fill: None,
             border_offset: [0; 4],
             border_connect: false,

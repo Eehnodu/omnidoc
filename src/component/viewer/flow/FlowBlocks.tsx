@@ -1,9 +1,9 @@
 import { createContext, CSSProperties, ReactNode, useContext, useLayoutEffect, useRef } from "react";
-import { FlowContext, NoteNumberContext, ObjectPathContext, PageNumberContext } from "./context";
+import { FlowContext, NoteNumberContext, ObjectPathContext, PageNumberContext, TotalPagesContext } from "./context";
 
 export { FlowContext, NoteNumberContext, ObjectPathContext, PageNumberContext };
 import { Caption, CharStyle, FlowDocument, Inline, Paragraph, Shown, Table } from "../../../types/flow";
-import { borderFillCss, charCss, charCss as charStyleCss, paraCss, px } from "./style";
+import { borderFillCss, charCss, charCss as charStyleCss, DELETION_COLOR, paraCss, px } from "./style";
 import { Floating, FlowFloatingInline, FlowWrapBox, FlowWrapFloat, isWrapFloat, settleWrapFloats } from "./FlowShape";
 import type { WrapBox } from "./paginate";
 import { layoutTabs } from "./tabs";
@@ -187,7 +187,27 @@ function composeShape(circle: string): { path: string | null; filled: boolean } 
 /** 글자 겹치기 · 덧말 (편집하지 않고 그리기만 한다) */
 function FlowShown({ shown }: { shown: Shown }) {
   const doc = useFlow();
+  if (shown.type === "comment") {
+    // 메모: 작은 표시를 두고, 마우스를 올리면 쓴 사람 · 내용
+    return (
+      <span className="flow-comment" contentEditable={false}>
+        <span className="flow-comment__badge" aria-label={`메모: ${shown.author}`} />
+        <span className="flow-comment__pop" role="tooltip">
+          <b>{shown.author || "메모"}</b>
+          {shown.date && <small>{shown.date.slice(0, 10)}</small>}
+          <span>{shown.text}</span>
+        </span>
+      </span>
+    );
+  }
   const css = charCss(doc.charStyles[shown.style]);
+  if (shown.type === "deleted") {
+    return (
+      <del className="flow-deleted" style={{ ...css, color: DELETION_COLOR, textDecoration: "line-through" }} title={`${shown.author} 지움`}>
+        {shown.text}
+      </del>
+    );
+  }
   if (shown.type === "dutmal") {
     return (
       <ruby className="flow-dutmal" style={{ ...css, rubyPosition: shown.below ? "under" : "over" } as CSSProperties}>
@@ -270,7 +290,8 @@ function withOldHangul(text: string): ReactNode {
 function FlowAutoNumber({ inline }: { inline: Extract<Inline, { type: "autoNumber" }> }) {
   const doc = useFlow();
   const page = useContext(PageNumberContext);
-  const n = inline.kind === "page" ? page : inline.number;
+  const total = useContext(TotalPagesContext);
+  const n = inline.kind === "page" ? page : inline.kind === "totalPages" ? total : inline.number;
   return (
     <span style={charCss(doc.charStyles[inline.style])}>
       {inline.prefix ?? ""}

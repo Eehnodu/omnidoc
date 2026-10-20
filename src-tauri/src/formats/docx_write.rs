@@ -7,7 +7,7 @@
 //! - 문단 목록은 원본 사이사이의 다른 요소(책갈피 · 내용 컨트롤 테두리 …)를 지키며 다시 엮는다.
 //! - 구역 설정(w:sectPr)은 구역 마지막 문단에 다시 붙이고 용지 · 여백을 모델 값으로 고친다.
 
-use super::docx::{part_names, read_entry, read_rels, rels_path, R, REL, W};
+use super::docx::{part_names, read_entry, read_rels, rels_path, word_format_name, R, REL, W};
 use super::hwpx_write::ImageSource;
 use crate::model::*;
 use roxmltree::Document;
@@ -38,7 +38,11 @@ pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result
     }
     let footnotes_part = names.iter().position(|n| n.ends_with("footnotes.xml"));
     let endnotes_part = names.iter().position(|n| n.ends_with("endnotes.xml"));
+    let numbering_name = read_rels(&mut zip, &main).into_values().find(|r| r.kind.ends_with("/numbering")).map(|r| r.target);
+    let numbering_xml = numbering_name.as_ref().and_then(|n| read_entry(&mut zip, n).ok());
     let mut ctx = Ctx {
+        numbering: NumberingOut::read(numbering_xml.as_deref()),
+        next_revision: 900_000,
         parts: &parts,
         names: &names,
         doc,
@@ -102,6 +106,15 @@ pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result
     if !ctx.new_notes.is_empty() {
         add_new_notes(&mut ctx, &mut replaced, footnotes_part, endnotes_part, &main)?;
     }
+    // 새 번호 정의
+    if !ctx.numbering.added.is_empty() {
+        let (name, xml) = ctx.numbering.write(numbering_name.as_deref(), numbering_xml.as_deref(), &main)?;
+        if numbering_name.is_none() {
+            let rels = ctx.rels.entry(1).or_insert_with(|| Rels { original: None, existing: vec![], added: vec![] });
+            rels.id_for("numbering", "numbering.xml", &name, false);
+        }
+        replaced.push((name, xml));
+    }
     // 관계 · 그림 · 내용 형식
     for (part, r) in &ctx.rels {
         if r.added.is_empty() {
@@ -124,6 +137,8 @@ pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result
         if name.starts_with("word/") && name.ends_with(".xml") && !name.contains("/_rels/") && !content_types.contains(&format!("/{name}\"")) && !ctx.existing_media.iter().any(|n| n == name) {
             let kind = if name.ends_with("footnotes.xml") {
                 "footnotes"
+            } else if name.ends_with("numbering.xml") {
+                "numbering"
             } else {
                 "endnotes"
             };
@@ -277,6 +292,110 @@ struct Ctx<'a> {
     existing_media: Vec<String>,
     /// 지금 쓰는 부분 (관계 · 그림 경로 기준)
     part: usize,
+    /// 번호 정의 (편집으로 새로 켠 목록 · 글머리표)
+    numbering: NumberingOut,
+    /// 새로 쓰는 변경 표시(w:ins) 번호
+    next_revision: u64,
+}
+
+/// numbering.xml에 더할 번호 정의
+struct NumberingOut {
+    /// 원본에 있는 numId들
+    existing: Vec<String>,
+    next_num: u32,
+    next_abstract: u32,
+    /// (열쇠, numId, w:abstractNum XML, w:num XML)
+    added: Vec<(String, String, String, String)>,
+}
+
+impl NumberingOut {
+    fn read(xml: Option<&str>) -> NumberingOut {
+        let mut out = NumberingOut { existing: vec![], next_num: 1, next_abstract: 0, added: vec![] };
+        let Some(doc) = xml.and_then(|x| Document::parse(x).ok()) else { return out };
+        for n in doc.root_element().children().filter(|n| n.is_element()) {
+            let attr = |name: &str| n.attribute((W, name)).and_then(|v| v.parse::<u32>().ok());
+            if n.has_tag_name((W, "num")) {
+                if let Some(id) = n.attribute((W, "numId")) {
+                    out.existing.push(id.to_string());
+                }
+                out.next_num = out.next_num.max(attr("numId").unwrap_or(0) + 1);
+            } else if n.has_tag_name((W, "abstractNum")) {
+                out.next_abstract = out.next_abstract.max(attr("abstractNumId").unwrap_or(0) + 1);
+            }
+        }
+        out
+    }
+
+    /// 목록 정의의 numId (원본에 있으면 그것, 없으면 정의를 새로 만든다)
+    fn for_list(&mut self, id: &str, def: Option<&ListDef>) -> Option<String> {
+        if self.existing.iter().any(|e| e == id) {
+            return Some(id.to_string());
+        }
+        let key = format!("list:{id}");
+        if let Some((_, num, _, _)) = self.added.iter().find(|(k, ..)| *k == key) {
+            return Some(num.clone());
+        }
+        Some(self.add(key, def?, id.starts_with("omnidoc:")))
+    }
+
+    /// 글머리표 글자의 numId (같은 글자는 한 정의를 같이 쓴다)
+    fn for_bullet(&mut self, ch: &str) -> String {
+        let key = format!("bullet:{ch}");
+        if let Some((_, num, _, _)) = self.added.iter().find(|(k, ..)| *k == key) {
+            return num.clone();
+        }
+        let level = |_i: usize| ListLevel { text: ch.to_string(), format: None, start: 1, restart: None, legal: false, suffix: "\u{2003}".into() };
+        let def = ListDef { levels: (0..9).map(level).collect() };
+        self.add(key, &def, true)
+    }
+
+    /// tab_default: 편집으로 만든 목록은 번호 뒤를 탭으로 (한글처럼 내어쓰기 자리까지 띄운다)
+    fn add(&mut self, key: String, def: &ListDef, tab_default: bool) -> String {
+        let (num, abs) = (self.next_num, self.next_abstract);
+        self.next_num += 1;
+        self.next_abstract += 1;
+        let mut levels = String::new();
+        for (i, l) in def.levels.iter().enumerate().take(9) {
+            let suff = match l.suffix.as_str() {
+                " " => r#"<w:suff w:val="space"/>"#,
+                "" if !tab_default => r#"<w:suff w:val="nothing"/>"#,
+                _ => "",
+            };
+            let restart = l.restart.map(|r| format!(r#"<w:lvlRestart w:val="{r}"/>"#)).unwrap_or_default();
+            let legal = if l.legal { "<w:isLgl/>" } else { "" };
+            let fmt = if l.format.is_none() && !l.text.contains('%') && !l.text.is_empty() { "bullet" } else if l.format.is_none() { "none" } else { word_format_name(l.format) };
+            levels.push_str(&format!(
+                r#"<w:lvl w:ilvl="{i}"><w:start w:val="{}"/><w:numFmt w:val="{fmt}"/>{restart}{legal}{suff}<w:lvlText w:val="{}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="{}" w:hanging="300"/></w:pPr></w:lvl>"#,
+                l.start,
+                escape_attr(&l.text),
+                300 * (i + 1)
+            ));
+        }
+        let abs_xml = format!(r#"<w:abstractNum w:abstractNumId="{abs}"><w:multiLevelType w:val="hybridMultilevel"/>{levels}</w:abstractNum>"#);
+        let num_xml = format!(r#"<w:num w:numId="{num}"><w:abstractNumId w:val="{abs}"/></w:num>"#);
+        self.added.push((key, num.to_string(), abs_xml, num_xml));
+        num.to_string()
+    }
+
+    /// 고친 numbering.xml (원본이 없으면 새로) → (부분 이름, XML)
+    fn write(&self, name: Option<&str>, original: Option<&str>, main: &str) -> Result<(String, String), String> {
+        let abstracts: String = self.added.iter().map(|(_, _, a, _)| a.as_str()).collect();
+        let nums: String = self.added.iter().map(|(_, _, _, n)| n.as_str()).collect();
+        match (name, original) {
+            (Some(name), Some(x)) => {
+                // 스키마 순서: abstractNum들 다음에 num들
+                let close = x.rfind("</w:numbering>").ok_or("numbering.xml이 이상합니다.")?;
+                let first_num = x.find("<w:num ").or_else(|| x.find("<w:num>")).filter(|&at| at < close).unwrap_or(close);
+                let xml = format!("{}{abstracts}{}{nums}{}", &x[..first_num], &x[first_num..close], &x[close..]);
+                Ok((name.to_string(), xml))
+            }
+            _ => {
+                let dir = main.rsplit_once('/').map(|(d, _)| d).unwrap_or("word");
+                let xml = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="{W}">{abstracts}{nums}</w:numbering>"#);
+                Ok((format!("{dir}/numbering.xml"), xml))
+            }
+        }
+    }
 }
 
 /// 문단 안에 넣으면 w:r로 감싸야 하는 글자 묶음 안쪽 요소들
@@ -492,14 +611,21 @@ impl Ctx<'_> {
         }
         let mut rows_xml = String::new();
         for r in 0..nrows {
-            let mut trpr = String::new();
+            let h = t.rows[r].iter().filter(|c| c.row_span <= 1).map(|c| c.height).max().unwrap_or(0);
+            // 원본 행 속성(높이 규칙 · 나누지 않기 등)은 이어받고, 머리 행 반복만 모델 값으로
+            let original = match t.rows[r].iter().find_map(|c| c.row_props) {
+                Some(src) => split_element(self.slice(src)?, "w:trPr").map(|(_, inner, _)| inner.to_string()),
+                None => None,
+            };
+            let mut trpr = match original {
+                Some(inner) => strip_children_xml(&format!("<w:trPr>{inner}</w:trPr>"), &["w:tblHeader"]).trim_start_matches("<w:trPr>").trim_end_matches("</w:trPr>").to_string(),
+                None if h > 0 => format!(r#"<w:trHeight w:val="{}"/>"#, tw_back(h)),
+                None => String::new(),
+            };
             if r < t.repeat_rows {
                 trpr.push_str("<w:tblHeader/>");
             }
-            let h = t.rows[r].iter().filter(|c| c.row_span <= 1).map(|c| c.height).max().unwrap_or(0);
-            if h > 0 {
-                trpr.push_str(&format!(r#"<w:trHeight w:val="{}"/>"#, tw_back(h)));
-            }
+            let trpr = if trpr.is_empty() { trpr } else { reorder(&format!("<w:trPr>{trpr}</w:trPr>"), "w:trPr", TRPR_ORDER).trim_start_matches("<w:trPr>").trim_end_matches("</w:trPr>").to_string() };
             let mut cells = String::new();
             let mut c = 0;
             while c < ncols {
@@ -532,6 +658,39 @@ impl Ctx<'_> {
     }
 
     fn cell_xml(&mut self, cell: &Cell, span: usize, vmerge: Option<&str>) -> Result<String, String> {
+        let pr = match cell.props {
+            // 원본 칸 속성(음영 · 테두리 · 글자 방향 …)은 그대로, 너비 · 병합만 새로
+            Some(src) => {
+                let mut xml = strip_children_xml(self.slice(src)?, &["w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge"]);
+                if !xml.contains("</w:tcPr>") {
+                    xml = "<w:tcPr></w:tcPr>".into();
+                }
+                let mut add = format!(r#"<w:tcW w:w="{}" w:type="dxa"/>"#, tw_back(cell.width));
+                if span > 1 {
+                    add.push_str(&format!(r#"<w:gridSpan w:val="{span}"/>"#));
+                }
+                if let Some(v) = vmerge {
+                    add.push_str(&format!(r#"<w:vMerge w:val="{v}"/>"#));
+                }
+                let xml = insert_in(&xml, "w:tcPr", &add);
+                let xml = reorder(&xml, "w:tcPr", TCPR_ORDER);
+                xml.trim_start_matches("<w:tcPr>").trim_end_matches("</w:tcPr>").to_string()
+            }
+            None => self.new_cell_props(cell, span, vmerge),
+        };
+        let mut body = String::new();
+        for p in &cell.paragraphs {
+            body.push_str(&strip_sect(&self.block_xml(p)?));
+        }
+        // 칸은 문단으로 끝나야 한다
+        if !body.trim_end().ends_with("</w:p>") && !body.trim_end().ends_with("<w:p/>") {
+            body.push_str("<w:p/>");
+        }
+        Ok(format!("<w:tc><w:tcPr>{pr}</w:tcPr>{body}</w:tc>"))
+    }
+
+    /// 원본 속성이 없는 칸(새 표)의 w:tcPr 안쪽
+    fn new_cell_props(&self, cell: &Cell, span: usize, vmerge: Option<&str>) -> String {
         let mut pr = format!(r#"<w:tcW w:w="{}" w:type="dxa"/>"#, tw_back(cell.width));
         if span > 1 {
             pr.push_str(&format!(r#"<w:gridSpan w:val="{span}"/>"#));
@@ -570,15 +729,7 @@ impl Ctx<'_> {
             VAlign::Top => "top",
         };
         pr.push_str(&format!(r#"<w:vAlign w:val="{va}"/>"#));
-        let mut body = String::new();
-        for p in &cell.paragraphs {
-            body.push_str(&strip_sect(&self.block_xml(p)?));
-        }
-        // 칸은 문단으로 끝나야 한다
-        if !body.trim_end().ends_with("</w:p>") && !body.trim_end().ends_with("<w:p/>") {
-            body.push_str("<w:p/>");
-        }
-        Ok(format!("<w:tc><w:tcPr>{pr}</w:tcPr>{body}</w:tc>"))
+        pr
     }
 
     // ───── 문단 새로 쓰기 ─────
@@ -631,7 +782,7 @@ impl Ctx<'_> {
                 Inline::Text { style, text, link, mark } => {
                     field_style = Some(*style);
                     let rpr = self.rpr_xml(*style, mark.as_deref())?;
-                    let run = format!(r#"<w:r>{rpr}<w:t xml:space="preserve">{}</w:t></w:r>"#, escape(text));
+                    let run = self.tracked(*style, format!(r#"<w:r>{rpr}<w:t xml:space="preserve">{}</w:t></w:r>"#, escape(text)));
                     match link {
                         Some(url) => {
                             let part = self.part;
@@ -644,7 +795,8 @@ impl Ctx<'_> {
                 }
                 Inline::Tab { style } => {
                     let rpr = self.rpr_xml(*style, None)?;
-                    body.push_str(&format!("<w:r>{rpr}<w:tab/></w:r>"));
+                    let run = self.tracked(*style, format!("<w:r>{rpr}<w:tab/></w:r>"));
+                    body.push_str(&run);
                 }
                 Inline::LineBreak => body.push_str("<w:r><w:br/></w:r>"),
                 Inline::Hidden { src, .. } => {
@@ -714,8 +866,16 @@ impl Ctx<'_> {
         Ok(format!("<w:p>{ppr}{body}</w:p>"))
     }
 
+    /// 변경 내용 추적으로 넣은 글이면 w:ins로 감싼다 (고친 문단을 새로 써도 넣은 표시가 남게)
+    fn tracked(&mut self, style: u32, run: String) -> String {
+        let Some(r) = self.doc.char_styles.get(&style).and_then(|s| s.revision.as_ref()) else { return run };
+        self.next_revision += 1;
+        let date = r.date.as_deref().map(|d| format!(r#" w:date="{}""#, escape_attr(d))).unwrap_or_default();
+        format!(r#"<w:ins w:id="{}" w:author="{}"{date}>{run}</w:ins>"#, self.next_revision, escape_attr(&r.author))
+    }
+
     /// 문단 모양 → w:pPr (원본 서식을 옮기거나, 새 모양이면 바탕 서식에 바뀐 값만)
-    fn ppr_xml(&self, id: u32) -> Result<String, String> {
+    fn ppr_xml(&mut self, id: u32) -> Result<String, String> {
         let Some(style) = self.doc.para_styles.get(&id) else { return Ok(String::new()) };
         if let Some(src) = style.src {
             return Ok(strip_children_xml(self.slice(src)?, &["w:sectPr", "w:rPr"]));
@@ -726,7 +886,25 @@ impl Ctx<'_> {
             Some(src) => strip_children_xml(self.slice(src)?, &["w:sectPr", "w:rPr"]),
             None => "<w:pPr></w:pPr>".to_string(),
         };
-        Ok(patch_ppr(&base_xml, base, style))
+        let mut xml = patch_ppr(&base_xml, base, style);
+        // 번호 · 글머리표를 켜거나 끄거나 바꿨으면 w:numPr를 고친다
+        if base.is_none_or(|b| b.list != style.list || b.bullet != style.bullet) {
+            let num = match (&style.list, &style.bullet) {
+                (Some(r), _) => self.numbering.for_list(&r.id, self.doc.lists.get(&r.id)).map(|n| (n, r.level)),
+                (None, Some(ch)) => Some((self.numbering.for_bullet(ch), 0)),
+                // numId 0: 스타일에 번호가 있어도 이 문단은 번호 없음
+                (None, None) => Some(("0".to_string(), 0)),
+            };
+            if let Some((num, level)) = num {
+                xml = remove_element(&xml, "w:numPr");
+                xml = insert_in(&xml, "w:pPr", &format!(r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr>"#));
+                // 들여쓰기는 번호 정의를 따르지 않고 화면 값 그대로
+                xml = remove_element(&xml, "w:ind");
+                xml = insert_in(&xml, "w:pPr", &ind_xml(style));
+                xml = order_ppr(&xml);
+            }
+        }
+        Ok(xml)
     }
 
     /// 글자 모양 → w:rPr. mark: 형광펜 색
@@ -909,8 +1087,7 @@ fn patch_ppr(base_xml: &str, base: Option<&ParaStyle>, s: &ParaStyle) -> String 
         set("w:jc", Some(format!(r#"<w:jc w:val="{v}"/>"#)));
     }
     if differs(&|p| format!("{}|{}|{}", p.left, p.right, p.indent)) {
-        let first = if s.indent >= 0 { format!(r#" w:firstLine="{}""#, tw_back(s.indent)) } else { format!(r#" w:hanging="{}""#, tw_back(-s.indent)) };
-        set("w:ind", Some(format!(r#"<w:ind w:left="{}" w:right="{}"{first}/>"#, tw_back(s.left), tw_back(s.right))));
+        set("w:ind", Some(ind_xml(s)));
     }
     if differs(&|p| format!("{}|{}|{:?}", p.before, p.after, p.line_spacing)) {
         let (line, rule) = match s.line_spacing {
@@ -931,6 +1108,11 @@ fn patch_ppr(base_xml: &str, base: Option<&ParaStyle>, s: &ParaStyle) -> String 
     order_ppr(&xml)
 }
 
+fn ind_xml(s: &ParaStyle) -> String {
+    let first = if s.indent >= 0 { format!(r#" w:firstLine="{}""#, tw_back(s.indent)) } else { format!(r#" w:hanging="{}""#, tw_back(-s.indent)) };
+    format!(r#"<w:ind w:left="{}" w:right="{}"{first}/>"#, tw_back(s.left), tw_back(s.right))
+}
+
 /// w:rPr 자식 순서 (스키마 순서를 지켜야 Word가 연다)
 const RPR_ORDER: &[&str] = &[
     "w:rStyle", "w:rFonts", "w:b", "w:bCs", "w:i", "w:iCs", "w:caps", "w:smallCaps", "w:strike", "w:dstrike", "w:outline", "w:shadow", "w:emboss",
@@ -944,6 +1126,16 @@ const PPR_ORDER: &[&str] = &[
     "w:shd", "w:tabs", "w:suppressAutoHyphens", "w:kinsoku", "w:wordWrap", "w:overflowPunct", "w:topLinePunct", "w:autoSpaceDE", "w:autoSpaceDN",
     "w:bidi", "w:adjustRightInd", "w:snapToGrid", "w:spacing", "w:ind", "w:contextualSpacing", "w:mirrorIndents", "w:suppressOverlap", "w:jc",
     "w:textDirection", "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange",
+];
+
+const TCPR_ORDER: &[&str] = &[
+    "w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders", "w:shd", "w:noWrap", "w:tcMar", "w:textDirection", "w:tcFitText",
+    "w:vAlign", "w:hideMark", "w:headers", "w:cellIns", "w:cellDel", "w:cellMerge", "w:tcPrChange",
+];
+
+const TRPR_ORDER: &[&str] = &[
+    "w:cnfStyle", "w:divId", "w:gridBefore", "w:gridAfter", "w:wBefore", "w:wAfter", "w:cantSplit", "w:trHeight", "w:tblHeader", "w:tblCellSpacing",
+    "w:jc", "w:hidden", "w:ins", "w:del", "w:trPrChange",
 ];
 
 fn order_rpr(xml: &str) -> String {
@@ -1333,6 +1525,159 @@ mod tests {
         assert_eq!(first_mark.as_deref(), Some("#FFFF00"));
         let link = back.sections[0].paragraphs[1].inlines.iter().find_map(|i| if let Inline::Text { link, .. } = i { link.clone() } else { None });
         assert_eq!(link.as_deref(), Some("https://example.com"));
+    }
+
+    /// 편집으로 켠 문단 번호 · 글머리표 · 끈 번호가 numbering.xml · w:numPr로 저장되는지
+    #[test]
+    fn list_toggles_round_trip() {
+        let bytes = sample();
+        let mut doc = docx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let derive = |doc: &mut FlowDocument, base: u32, f: &dyn Fn(&mut ParaStyle)| {
+            let mut s: ParaStyle = serde_json::from_value(serde_json::to_value(&doc.para_styles[&base]).unwrap()).unwrap();
+            s.src = None;
+            s.base = Some(base);
+            f(&mut s);
+            let id = doc.para_styles.keys().max().unwrap() + 1;
+            doc.para_styles.insert(id, s);
+            id
+        };
+        let level = |text: &str, format| ListLevel { text: text.into(), format, start: 1, restart: None, legal: false, suffix: String::new() };
+        doc.lists.insert("omnidoc:number".into(), ListDef { levels: vec![level("%1.", Some(NumberFormat::Digit)), level("%2.", Some(NumberFormat::Hangul))] });
+        let base = doc.sections[0].paragraphs[0].style;
+        let numbered = derive(&mut doc, base, &|s| {
+            s.list = Some(ListRef { id: "omnidoc:number".into(), level: 0 });
+            s.bullet = None;
+        });
+        let sub = derive(&mut doc, base, &|s| {
+            s.list = Some(ListRef { id: "omnidoc:number".into(), level: 1 });
+            s.bullet = None;
+        });
+        let bulleted = derive(&mut doc, base, &|s| {
+            s.bullet = Some("●".into());
+            s.list = None;
+        });
+        let ps = &mut doc.sections[0].paragraphs;
+        for (i, st) in [numbered, numbered, sub, bulleted].into_iter().enumerate() {
+            ps[i].style = st;
+            ps[i].dirty = true;
+        }
+        let saved = write(&bytes, &doc, &no_images).unwrap();
+        let back = docx::read_from(Cursor::new(saved)).unwrap();
+        let ps = &back.sections[0].paragraphs;
+        let markers: Vec<_> = ps.iter().take(4).map(|p| p.marker.clone().unwrap_or_default().trim_end_matches('\u{2003}').to_string()).collect();
+        assert_eq!(markers, ["1.", "2.", "가.", "●"]);
+        let r = back.para_styles[&ps[0].style].list.clone().expect("번호");
+        assert_eq!(back.lists[&r.id].levels[0].text, "%1.");
+        assert_eq!(texts(&back), texts(&doc));
+    }
+
+    /// 줄을 더해 표를 새로 써도 원본 칸 속성(음영 · 테두리)과 행 속성이 남는지
+    #[test]
+    fn table_rows_keep_cell_properties() {
+        let bytes = sample();
+        let mut doc = docx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let fills = |doc: &FlowDocument, t: &Table| -> Vec<Vec<Option<String>>> {
+            t.rows.iter().map(|r| r.iter().map(|c| c.border_fill.and_then(|f| doc.border_fills.get(&f)).and_then(|f| f.background.clone())).collect()).collect()
+        };
+        let find = |doc: &FlowDocument| -> Option<(usize, usize)> {
+            doc.sections[0].paragraphs.iter().enumerate().find_map(|(i, p)| p.inlines.iter().position(|x| matches!(x, Inline::Table(t) if t.rows.len() >= 2)).map(|k| (i, k)))
+        };
+        let Some((pi, k)) = find(&doc) else { return };
+        let Inline::Table(t) = &doc.sections[0].paragraphs[pi].inlines[k] else { unreachable!() };
+        let before = fills(&doc, t);
+        let Inline::Table(t) = &mut doc.sections[0].paragraphs[pi].inlines[k] else { unreachable!() };
+        // 마지막 줄 아래에 같은 모양 줄 (편집기 blankCell처럼 이웃 칸 속성을 복사)
+        let last: Vec<Cell> = t.rows.last().unwrap().iter().map(|c| {
+            let mut n = clone_cell(c);
+            n.paragraphs = vec![Paragraph::new(c.paragraphs[0].style, c.paragraphs[0].char_style, false, vec![])];
+            n.list = None;
+            n
+        }).collect();
+        t.rows.push(last);
+        t.dirty = true;
+        doc.sections[0].paragraphs[pi].dirty = true;
+        let saved = write(&bytes, &doc, &no_images).unwrap();
+        let back = docx::read_from(Cursor::new(saved)).unwrap();
+        let (bi, bk) = find(&back).unwrap();
+        let Inline::Table(bt) = &back.sections[0].paragraphs[bi].inlines[bk] else { unreachable!() };
+        let after = fills(&back, bt);
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(after[..before.len()], before[..]);
+        assert_eq!(after[before.len()], before[before.len() - 1]);
+    }
+
+    /// 변경 추적 · 메모 · 덧말 · 밑줄 모양이 든 작은 DOCX
+    fn review_docx() -> Vec<u8> {
+        let run = |t: &str, rpr: &str| format!(r#"<w:r>{rpr}<w:t xml:space="preserve">{t}</w:t></w:r>"#);
+        let body = [
+            format!(
+                r#"<w:p>{}<w:ins w:id="1" w:author="김검토" w:date="2026-10-01T09:00:00Z">{}</w:ins>{}<w:del w:id="2" w:author="김검토"><w:r><w:delText>지운 글</w:delText></w:r></w:del>{}</w:p>"#,
+                run("변경 추적: 원래 글 ", ""),
+                run("넣은 글", ""),
+                run(" 그리고 ", ""),
+                run(" 끝.", "")
+            ),
+            format!(
+                r#"<w:p>{}<w:commentRangeStart w:id="0"/>{}<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>{}</w:p>"#,
+                run("메모 앞 ", ""),
+                run("메모가 달린 글", ""),
+                run(" 메모 뒤.", "")
+            ),
+            format!(
+                r#"<w:p>{}<w:r><w:ruby><w:rubyPr><w:hps w:val="10"/></w:rubyPr><w:rt><w:r><w:t>한자</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>漢字</w:t></w:r></w:rubyBase></w:ruby></w:r>{}</w:p>"#,
+                run("덧말: ", ""),
+                run(" 뒤 글.", "")
+            ),
+            format!("<w:p>{}{}</w:p>", run("이중 밑줄", r#"<w:rPr><w:u w:val="double" w:color="FF0000"/></w:rPr>"#), run("강조점", r#"<w:rPr><w:em w:val="dot"/></w:rPr>"#)),
+        ]
+        .concat();
+        let document = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#);
+        let comments = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="{W}"><w:comment w:id="0" w:author="이메모" w:date="2026-10-02T10:00:00Z"><w:p><w:r><w:t>이 부분을 확인해 주세요.</w:t></w:r></w:p></w:comment></w:comments>"#);
+        let files = [
+            ("[Content_Types].xml", r#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_string()),
+            ("_rels/.rels", r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_string()),
+            ("word/_rels/document.xml.rels", r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#.to_string()),
+            ("word/document.xml", document),
+            ("word/comments.xml", comments),
+        ];
+        let mut z = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, text) in files {
+            z.start_file(name, SimpleFileOptions::default()).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn review_marks_read_and_survive_edits() {
+        let bytes = review_docx();
+        let check = |doc: &FlowDocument| {
+            let ps = &doc.sections[0].paragraphs;
+            let style_of = |p: &Paragraph, text: &str| {
+                p.inlines.iter().find_map(|i| match i {
+                    Inline::Text { style, text: t, .. } if t.contains(text) => Some(&doc.char_styles[style]),
+                    _ => None,
+                })
+            };
+            assert_eq!(style_of(&ps[0], "넣은").and_then(|s| s.revision.clone()).map(|r| r.author).as_deref(), Some("김검토"));
+            assert!(style_of(&ps[0], "원래").is_some_and(|s| s.revision.is_none()));
+            assert!(ps[0].inlines.iter().any(|i| matches!(i, Inline::Hidden { show: Some(Shown::Deleted { text, .. }), .. } if text == "지운 글")));
+            assert!(style_of(&ps[1], "메모가").is_some_and(|s| s.comment));
+            assert!(style_of(&ps[1], "메모 뒤").is_some_and(|s| !s.comment));
+            assert!(ps[1].inlines.iter().any(|i| matches!(i, Inline::Hidden { show: Some(Shown::Comment { author, text, .. }), .. } if author == "이메모" && text.contains("확인"))));
+            assert!(ps[2].inlines.iter().any(|i| matches!(i, Inline::Hidden { show: Some(Shown::Dutmal { main, sub, .. }), .. } if main == "漢字" && sub == "한자")));
+            let u = style_of(&ps[3], "이중").unwrap();
+            assert_eq!((u.underline_style.as_deref(), u.underline_color.as_deref()), (Some("double"), Some("#FF0000")));
+            assert_eq!(style_of(&ps[3], "강조점").and_then(|s| s.emphasis.clone()).as_deref(), Some("dot"));
+        };
+        let mut doc = docx::read_from(Cursor::new(bytes.clone())).unwrap();
+        check(&doc);
+        // 모든 문단을 고친 것으로 표시해 다시 써도 표시가 남는다
+        for p in &mut doc.sections[0].paragraphs {
+            p.dirty = true;
+        }
+        let back = docx::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
+        check(&back);
     }
 
     #[test]

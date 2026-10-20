@@ -4,18 +4,19 @@ import { Printer, Search, ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
+import { withListMarkers } from "./lists";
 import { pickSavePath, saveDocxDocument, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
 import { DocumentInfo } from "../../../types/document";
-import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Table } from "../../../types/flow";
+import { Columns, FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
 import ViewerShell, { Segmented, ViewerError, ViewerLoading } from "../ViewerShell";
 import { FlowParagraph } from "./FlowBlocks";
-import { FlowContext, NoteNumberContext, PageNumberContext } from "./context";
+import { FlowContext, NoteNumberContext, PageNumberContext, TotalPagesContext } from "./context";
 import { Footnote, separator, splitColumnRegions, withNotes } from "./notes";
 import { Floating, FlowPageShapes, isPageAnchored, pageZones } from "./FlowShape";
 import { MasterLayer, mastersFor, PageBorderLayer } from "./FlowDecor";
 import { balanceColumns, BlockMeasure, isContinuation, maxChunkHeight, NoteMeasure, PagePlan, PageSlice, paginateFrom, rowReach } from "./paginate";
-import { charCss, px } from "./style";
+import { borderCss, charCss, px } from "./style";
 import EditorLayer from "./edit/EditorLayer";
 import EditRibbon from "./edit/EditRibbon";
 import FindBar from "./edit/FindBar";
@@ -99,7 +100,7 @@ function FlowEditorView({
   }, []);
 
   // 미주를 문서 끝 문단으로 이어 붙이고 각주는 구역마다 모은 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
-  const prepared = useMemo(() => splitColumnRegions(withNotes(withImageUrls(editor.view.doc), splitTable)), [editor.view.doc]);
+  const prepared = useMemo(() => splitColumnRegions(withNotes(withListMarkers(withImageUrls(editor.view.doc)), splitTable)), [editor.view.doc]);
 
   // 쪽 배치: plans[구역][쪽][단]. 숨겨 둔 영역에 그려서 높이를 잰 뒤 정한다.
   // 고친 뒤에는 잴 때까지 이전 배치를 (넣고 지운 문단 수만큼 밀어서) 그대로 쓰고, 입력이 멈추면 다시 잰다.
@@ -207,6 +208,7 @@ function FlowEditorView({
   return (
     <FlowContext.Provider value={flow}>
       <NoteNumberContext.Provider value={prepared.numbers}>
+      <TotalPagesContext.Provider value={Math.max(1, pages.length)}>
         {measuring && <FlowMeasure prepared={measuring} cache={measureCache.current} onMeasured={onMeasured} />}
         {!plans && <ViewerLoading />}
         {plans && (
@@ -280,6 +282,7 @@ function FlowEditorView({
           </ViewerShell>
         )}
         {plans && printing && <PrintPages prepared={prepared} pages={pages} onDone={endPrint} />}
+      </TotalPagesContext.Provider>
       </NoteNumberContext.Provider>
     </FlowContext.Provider>
   );
@@ -544,6 +547,7 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
         {section.columns ? (
           // 다단: 단마다 따로 잰 배치를 나란히 놓는다
           <div className="flow-columns" style={{ columnGap: px(section.columns.gap), height: bodyBox(section).height }}>
+            <ColumnRules columns={section.columns} columnWidth={bodyBox(section).columnWidth} />
             {info.columns.map((plan, c) => (
               <div key={c} className="flow-column" style={{ width: bodyBox(section).columnWidth, position: "relative" }}>
                 {plan.map((slice, i) => (
@@ -594,6 +598,19 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
   );
 }
 
+/** 단 구분선: 단 사이 간격 가운데에 세로선 */
+function ColumnRules({ columns, columnWidth }: { columns: Columns; columnWidth: number }) {
+  if (!columns.line) return null;
+  const border = borderCss(columns.line);
+  return (
+    <>
+      {Array.from({ length: columns.count - 1 }, (_, i) => (
+        <div key={i} className="flow-column-rule" style={{ left: (i + 1) * columnWidth + (i + 0.5) * px(columns.gap), borderLeft: border }} />
+      ))}
+    </>
+  );
+}
+
 /** 앞 구역에 이어 같은 쪽 아래쪽에 놓인 구역 (다단이면 단을 나란히) */
 function ContinuedRegion({ prepared, region, page }: { prepared: Prepared; region: { section: number; columns: PagePlan[]; top: number }; page: Section["page"] }) {
   const section = prepared.doc.sections[region.section];
@@ -606,6 +623,7 @@ function ContinuedRegion({ prepared, region, page }: { prepared: Prepared; regio
       <div className="flow-region" style={style}>
         {section.columns ? (
           <div className="flow-columns" style={{ columnGap: px(section.columns.gap) }}>
+            <ColumnRules columns={section.columns} columnWidth={box.columnWidth} />
             {region.columns.map((plan, c) => (
               <div key={c} className="flow-column" style={{ width: box.columnWidth, position: "relative" }}>
                 {plan.map((slice, i) => (

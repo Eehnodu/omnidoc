@@ -7,7 +7,7 @@
 //!
 //! 쪽 나눔은 명시적인 것만 읽고, 나머지는 프런트엔드가 실제 높이를 재서 정한다.
 
-use super::common::{apply_numbering, carry_page_decorations, HeadInfo, NumberLevel, Numbering};
+use super::common::{apply_numbering, carry_page_decorations, export_lists, HeadInfo, NumberLevel, Numbering};
 use super::resolve_col_widths;
 use crate::model::*;
 use base64::Engine;
@@ -74,6 +74,7 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
     PART.with(|p| p.set(HEADER_PART));
     carry_page_decorations(&mut doc.sections);
     apply_numbering(&mut doc.sections, &numbering, &outline_ids);
+    export_lists(&mut doc, &numbering, &outline_ids);
 
     for (id, (href, mime)) in &package.images {
         if let Some(url) = read_image(&mut zip, href, mime) {
@@ -337,15 +338,31 @@ fn parse_char_pr(cp: Node, fonts: &HashMap<String, Vec<Font>>) -> CharStyle {
         }
     }
 
-    let underline = child(cp, NS_HH, "underline")
-        .and_then(|u| u.attribute("type"))
-        .is_some_and(|t| t != "NONE");
+    let underline_el = child(cp, NS_HH, "underline");
+    let underline = underline_el.and_then(|u| u.attribute("type")).is_some_and(|t| t != "NONE");
+    let underline_style = match underline_el.and_then(|u| u.attribute("shape")).unwrap_or("SOLID") {
+        "DASH" | "LONG_DASH" | "DASH_DOT" | "DASH_DOT_DOT" => Some("dashed"),
+        "DOT" | "CIRCLE" => Some("dotted"),
+        "DOUBLE_SLIM" | "SLIM_THICK" | "THICK_SLIM" | "SLIM_THICK_SLIM" => Some("double"),
+        "WAVE" | "DOUBLE_WAVE" => Some("wavy"),
+        "THICK_3D" | "THICK_3D_REVERS_LIGHTING" => Some("thick"),
+        _ => None,
+    }
+    .map(String::from);
+    let underline_color = underline_el.and_then(|u| color(u.attribute("color")));
+    let emphasis = match cp.attribute("symMark") {
+        Some("DOT_ABOVE") => Some("dot"),
+        Some("RING_ABOVE") => Some("circle"),
+        Some("DOT_BELOW") => Some("under-dot"),
+        _ => None,
+    }
+    .map(String::from);
     // 한글은 취소선이 없는 글자에도 shape="3D"를 넣어 둔다 (HWP의 선 모양 15 = 없음과 같은 값)
     let strike = child(cp, NS_HH, "strikeout")
         .and_then(|s| s.attribute("shape"))
         .is_some_and(|s| s != "NONE" && s != "3D");
 
-    CharStyle { src: None, base: None, caps: false, small_caps: false,
+    CharStyle { src: None, base: None, caps: false, small_caps: false, underline_style, underline_color, emphasis, revision: None, comment: false,
         size: attr_i32(cp, "height").unwrap_or(1000) as f32 / 100.0,
         color: color(cp.attribute("textColor")).unwrap_or_else(|| "#000000".into()),
         shade: color(cp.attribute("shadeColor")),
@@ -422,6 +439,7 @@ fn parse_para_pr(pp: Node, bullets: &HashMap<u32, String>) -> ParaStyle {
             .and_then(|b| b.attribute("pageBreakBefore"))
             == Some("1"),
         bullet,
+        list: None,
         border_fill: border.and_then(|b| attr_u32(b, "borderFillIDRef")),
         border_offset: border
             .map(|b| {
@@ -433,6 +451,20 @@ fn parse_para_pr(pp: Node, bullets: &HashMap<u32, String>) -> ParaStyle {
         tabs: Vec::new(),
         auto_tab_right: false,
     }
+}
+
+/// 단 구분선 (hp:colLine)
+fn col_line(col_pr: Node) -> Option<Border> {
+    let b = child(col_pr, NS_HP, "colLine")?;
+    let style = match b.attribute("type")? {
+        "NONE" => return None,
+        "DOT" | "CIRCLE" => BorderStyle::Dotted,
+        t if t.contains("DASH") => BorderStyle::Dashed,
+        t if t.contains("SLIM") || t.starts_with("DOUBLE") => BorderStyle::Double,
+        _ => BorderStyle::Solid,
+    };
+    let width = b.attribute("width").and_then(|w| w.trim_end_matches("mm").trim().parse::<f32>().ok()).unwrap_or(0.12);
+    Some(Border { style, width, color: color(b.attribute("color")).unwrap_or_else(|| "#000000".into()) })
 }
 
 fn parse_border_fill(bf: Node) -> BorderFill {
@@ -537,7 +569,7 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
             "colPr" if columns.is_none() => {
                 let count = attr_u32(n, "colCount").unwrap_or(1);
                 if count > 1 {
-                    columns = Some(Columns { count, gap: attr_i32(n, "sameGap").unwrap_or(1134) });
+                    columns = Some(Columns { count, gap: attr_i32(n, "sameGap").unwrap_or(1134), line: col_line(n) });
                 }
             }
             _ => {}
@@ -569,12 +601,12 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
                 continue;
             }
             let count = attr_u32(c, "colCount").unwrap_or(1);
-            let columns = (count > 1).then(|| Columns { count, gap: attr_i32(c, "sameGap").unwrap_or(1134) });
+            let columns = (count > 1).then(|| Columns { count, gap: attr_i32(c, "sameGap").unwrap_or(1134), line: col_line(c) });
             column_changes.push(ColumnChange { paragraph: i, columns });
         }
     }
 
-    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None, continuous: false }, outline_id, masters)
+    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None, continuous: false, outline: None }, outline_id, masters)
 }
 
 /// 구역 설정의 쪽 테두리/배경 · 첫 쪽 감추기
@@ -850,6 +882,7 @@ fn parse_ctrl(c: Node, style: u32, para_styles: &BTreeMap<u32, ParaStyle>, st: &
                     Some("PICTURE") => AutoNumberKind::Picture,
                     Some("TABLE") => AutoNumberKind::Table,
                     Some("EQUATION") => AutoNumberKind::Equation,
+                    Some("TOTAL_PAGE") => AutoNumberKind::TotalPages,
                     _ => AutoNumberKind::Page,
                 },
                 format: number_format(format.and_then(|f| f.attribute("type"))),
@@ -1259,7 +1292,7 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
                 })
                 .unwrap_or_default();
 
-            cells.push(Cell { list: sub.and_then(list_src), dirty: false,
+            cells.push(Cell { list: sub.and_then(list_src), dirty: false, props: None, row_props: None,
                 col_span,
                 row_span,
                 width: cell_width,

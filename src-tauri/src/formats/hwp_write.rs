@@ -8,6 +8,8 @@
 //! - 새 글자 · 문단 모양 · 글꼴 · 글머리표 · 테두리는 DocInfo 끝에 더하고 개수(ID_MAPPINGS)를 늘린다
 //! - 편집 용지는 구역 정의의 PAGE_DEF를 고친다
 
+use super::common::hwp_format;
+use std::collections::HashMap;
 use super::hwp::{records, INLINE_CTRL, RANGE_MARKPEN, TAG_PARA_RANGE_TAG};
 use crate::model::*;
 use flate2::read::DeflateDecoder;
@@ -19,6 +21,7 @@ const TAG_ID_MAPPINGS: u16 = 0x11;
 const TAG_FACE_NAME: u16 = 0x13;
 const TAG_BORDER_FILL: u16 = 0x14;
 const TAG_CHAR_SHAPE: u16 = 0x15;
+const TAG_NUMBERING: u16 = 0x17;
 const TAG_BULLET: u16 = 0x18;
 const TAG_PARA_SHAPE: u16 = 0x19;
 const TAG_PARA_HEADER: u16 = 0x42;
@@ -372,7 +375,8 @@ impl Ctx<'_> {
                 let mut d = vec![0u8; 16];
                 put_u32(&mut d, 0, CTRL_AUTO_NUMBER);
                 let kind = match kind {
-                    AutoNumberKind::Page => 0,
+                    // 전체 쪽 수는 HWP 자동 번호에 없어 쪽 번호로 둔다
+                    AutoNumberKind::Page | AutoNumberKind::TotalPages => 0,
                     AutoNumberKind::Footnote => 1,
                     AutoNumberKind::Endnote => 2,
                     AutoNumberKind::Picture => 3,
@@ -950,7 +954,7 @@ fn inline_src(inline: &Inline) -> Option<Src> {
 /// 번호 모양 → HWP 번호 모양 번호 (NumberFormat::from_hwp의 반대)
 fn number_format_code(f: NumberFormat) -> u32 {
     match f {
-        NumberFormat::Digit => 0,
+        NumberFormat::Digit | NumberFormat::DigitZero => 0,
         NumberFormat::CircledDigit => 1,
         NumberFormat::RomanUpper => 2,
         NumberFormat::RomanLower => 3,
@@ -1069,6 +1073,32 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
         (lang_faces[lang].len() + new_fonts[lang].len() - 1) as u16
     };
 
+    // 문단 번호 정의: 편집으로 켠 목록은 같은 모양의 원본 정의를 다시 쓰고, 없으면 새로 더한다
+    let numbering_datas: Vec<&[u8]> = recs.iter().filter(|r| r.tag == TAG_NUMBERING).map(|r| rec_data(r)).collect();
+    let numbering_count = numbering_datas.len();
+    let mut new_numberings: Vec<Vec<u8>> = Vec::new();
+    let mut list_numbering: HashMap<String, u16> = HashMap::new();
+    for style in doc.para_styles.values().filter(|s| s.src.is_none()) {
+        let Some(r) = &style.list else { continue };
+        if r.id == "outline" || list_numbering.contains_key(&r.id) {
+            continue;
+        }
+        if let Some(n) = r.id.strip_prefix('n').and_then(|n| n.parse::<u16>().ok()) {
+            list_numbering.insert(r.id.clone(), n);
+            continue;
+        }
+        let Some(def) = doc.lists.get(&r.id) else { continue };
+        let wanted = numbering_levels(def);
+        let id = match numbering_datas.iter().position(|d| parse_numbering_levels(d).as_deref() == Some(&wanted[..])) {
+            Some(i) => i + 1,
+            None => {
+                new_numberings.push(numbering_bytes(&wanted, numbering_datas.first().copied()));
+                numbering_count + new_numberings.len()
+            }
+        };
+        list_numbering.insert(r.id.clone(), id as u16);
+    }
+
     let bullet_recs: Vec<&Rec> = recs.iter().filter(|r| r.tag == TAG_BULLET).collect();
     let mut bullet_chars: Vec<u16> = bullet_recs.iter().map(|r| u16_at(rec_data(r), 12)).collect();
     let bullets_before = bullet_chars.len();
@@ -1106,10 +1136,20 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
         let base = ctx.slice(base_style.src.ok_or("바탕 문단 모양의 원본이 없습니다.")?)?;
         let mut d = base[record_head_len(base)..].to_vec();
         patch_para_shape(&mut d, style);
-        if style.bullet != base_style.bullet {
+        if style.bullet != base_style.bullet || style.list != base_style.list {
             let attr = u32_at(&d, 0);
-            match &style.bullet {
-                Some(ch) => {
+            match (&style.list, &style.bullet) {
+                (Some(r), _) => {
+                    // 머리 종류(23~24비트): 1 개요 · 2 번호, 수준(25~27비트), 번호 정의 번호(30바이트)
+                    let level = r.level.min(6);
+                    if r.id == "outline" {
+                        put_u32(&mut d, 0, set_bits(set_bits(attr, 23, 24, 1), 25, 27, level));
+                    } else if let Some(&n) = list_numbering.get(&r.id) {
+                        put_u32(&mut d, 0, set_bits(set_bits(attr, 23, 24, 2), 25, 27, level));
+                        put_u16(&mut d, 30, n);
+                    }
+                }
+                (None, Some(ch)) => {
                     let unit = ch.encode_utf16().next().unwrap_or(0x25CF);
                     let index = match bullet_chars.iter().position(|&c| c == unit) {
                         Some(i) => i,
@@ -1118,10 +1158,10 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
                             bullet_chars.len() - 1
                         }
                     };
-                    put_u32(&mut d, 0, set_bits(attr, 23, 24, 3));
+                    put_u32(&mut d, 0, set_bits(set_bits(attr, 23, 24, 3), 25, 27, 0));
                     put_u16(&mut d, 30, index as u16 + 1);
                 }
-                None => put_u32(&mut d, 0, set_bits(attr, 23, 24, 0)),
+                (None, None) => put_u32(&mut d, 0, set_bits(attr, 23, 24, 0)),
             }
         }
         new_paras.push(d);
@@ -1143,6 +1183,8 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
     let last_para = last_of(TAG_PARA_SHAPE);
     let last_fill = last_of(TAG_BORDER_FILL);
     let last_bullet = last_of(TAG_BULLET);
+    let last_numbering = last_of(TAG_NUMBERING);
+    let first_bullet = recs.iter().position(|r| r.tag == TAG_BULLET);
     let first_para = recs.iter().position(|r| r.tag == TAG_PARA_SHAPE);
     // 언어별 글꼴 목록의 마지막 레코드 (그 뒤에 새 글꼴)
     let mut face_ends: Vec<Option<usize>> = vec![None; LANGS];
@@ -1180,6 +1222,12 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
 
     let mut out = Vec::with_capacity(data.len() + 1024);
     for (i, r) in recs.iter().enumerate() {
+        // 번호 정의가 없던 문서는 글머리표(없으면 문단 모양) 목록 앞에 새 번호 정의를 둔다
+        if last_numbering.is_none() && Some(i) == first_bullet.or(first_para) {
+            for n in &new_numberings {
+                out.extend(record(TAG_NUMBERING, r.level, n));
+            }
+        }
         // 글머리표가 하나도 없던 문서는 문단 모양 목록 앞에 새 글머리표를 둔다
         if last_bullet.is_none() && Some(i) == first_para {
             for &ch in &bullet_chars[bullets_before..] {
@@ -1194,6 +1242,7 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
             put_u32(&mut d, 0, (bin_count + new_bin_recs.len()) as u32);
             put_u32(&mut d, 32, (fill_count + new_fills.len()) as u32);
             put_u32(&mut d, 36, (char_count + new_chars.len()) as u32);
+            put_u32(&mut d, 44, (numbering_count + new_numberings.len()) as u32);
             put_u32(&mut d, 48, bullet_chars.len() as u32);
             put_u32(&mut d, 52, (para_count + new_paras.len()) as u32);
             out.extend(record(r.tag, r.level, &d));
@@ -1220,6 +1269,11 @@ fn write_doc_info(ctx: &Ctx) -> Result<Vec<u8>, String> {
         if Some(i) == last_char {
             for c in &new_chars {
                 out.extend(record(TAG_CHAR_SHAPE, r.level, c));
+            }
+        }
+        if Some(i) == last_numbering {
+            for n in &new_numberings {
+                out.extend(record(TAG_NUMBERING, r.level, n));
             }
         }
         if Some(i) == last_bullet {
@@ -1251,6 +1305,78 @@ fn face_bytes(face: &str) -> Vec<u8> {
     d.extend_from_slice(&(units.len() as u16).to_le_bytes());
     for u in units {
         d.extend_from_slice(&u.to_le_bytes());
+    }
+    d
+}
+
+/// 목록 정의 → 한글 번호 정의 수준 7개 (형식 문자열 "^1.", 번호 모양 번호, 시작 번호)
+fn numbering_levels(def: &ListDef) -> Vec<(String, u32, u32)> {
+    (0..7)
+        .filter_map(|i| def.levels.get(i).or(def.levels.last()))
+        .map(|l| (hwp_format(&l.text), number_format_code(l.format.unwrap_or(NumberFormat::Digit)), l.start.max(1)))
+        .collect()
+}
+
+/// 번호 정의 레코드의 수준 7개 (모양이 같은지 견줄 때)
+fn parse_numbering_levels(d: &[u8]) -> Option<Vec<(String, u32, u32)>> {
+    let mut p = 0;
+    let mut out = Vec::new();
+    for _ in 0..7 {
+        let len = d.get(p + 12..p + 14).map(|b| u16::from_le_bytes([b[0], b[1]]))? as usize;
+        let units: Vec<u16> = d.get(p + 14..p + 14 + len * 2)?.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        out.push((String::from_utf16_lossy(&units), (u32_at(d, p) >> 5) & 0xF, 1));
+        p += 14 + len * 2;
+    }
+    let first = u16_at(d, p) as u32;
+    if p + 2 + 28 <= d.len() {
+        for (i, level) in out.iter_mut().enumerate() {
+            level.2 = u32_at(d, p + 2 + i * 4).max(1);
+        }
+    } else {
+        out[0].2 = first.max(1);
+    }
+    Some(out)
+}
+
+/// 새 번호 정의 레코드. 원본 정의가 있으면 그 수준 머리 · 뒤쪽 확장 자료를 본떠 문서 버전에 맞춘다.
+fn numbering_bytes(levels: &[(String, u32, u32)], model: Option<&[u8]>) -> Vec<u8> {
+    let mut d = Vec::new();
+    let mut p = 0;
+    for (format, code, _) in levels {
+        // 수준 머리: 속성(5~8비트 번호 모양, 3비트 자동 내어쓰기) · 너비 보정 · 본문과의 거리(%) · 글자 모양(문단 따름)
+        let mut head = match model.and_then(|m| m.get(p..p + 12)) {
+            Some(h) => h.to_vec(),
+            None => {
+                let mut h = vec![0u8; 12];
+                put_u32(&mut h, 0, 1 << 3);
+                put_u16(&mut h, 6, 50);
+                put_u32(&mut h, 8, 0xFFFF_FFFF);
+                h
+            }
+        };
+        let attr = u32_at(&head, 0);
+        put_u32(&mut head, 0, (attr & !(0xF << 5)) | (code & 0xF) << 5);
+        d.extend_from_slice(&head);
+        let units: Vec<u16> = format.encode_utf16().collect();
+        d.extend_from_slice(&(units.len() as u16).to_le_bytes());
+        for u in units {
+            d.extend_from_slice(&u.to_le_bytes());
+        }
+        if let Some(m) = model {
+            let len = if p + 14 <= m.len() { u16_at(m, p + 12) as usize } else { 0 };
+            p += 14 + len * 2;
+        }
+    }
+    d.extend_from_slice(&(levels.first().map_or(1, |l| l.2) as u16).to_le_bytes());
+    for (_, _, start) in levels {
+        d.extend_from_slice(&start.to_le_bytes());
+    }
+    // 원본 정의 뒤쪽(8~10수준 등 확장 자료)은 그대로 붙인다
+    if let Some(m) = model {
+        let tail = p + 2 + 28;
+        if tail < m.len() {
+            d.extend_from_slice(&m[tail..]);
+        }
     }
     d
 }
@@ -1450,6 +1576,19 @@ mod tests {
     }
 
     #[test]
+    fn list_numbering_round_trip() {
+        for name in ["hello_world.hwp", "outline.hwp"] {
+            let bytes = sample(name);
+            let mut doc = hwp::read_from(Cursor::new(bytes.clone())).unwrap();
+            super::super::common::add_list_paragraphs(&mut doc);
+            let back = hwp::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
+            let markers: Vec<_> = back.sections[0].paragraphs[1..5].iter().map(|p| p.marker.clone().unwrap_or_default()).collect();
+            assert_eq!(markers, ["1.", "가.", "2.", "A)"], "{name}");
+            assert_eq!(texts(&back)[1], "목록 0");
+        }
+    }
+
+    #[test]
     fn markpen_round_trip() {
         let bytes = sample("hello_world.hwp");
         let mut doc = hwp::read_from(Cursor::new(bytes.clone())).unwrap();
@@ -1528,6 +1667,8 @@ mod tests {
             paragraphs: vec![text_para(text)],
             list: None,
             dirty: false,
+            props: None,
+            row_props: None,
         };
         let mut merged = cell("가");
         merged.col_span = 2;

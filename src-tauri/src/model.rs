@@ -43,6 +43,45 @@ pub struct FlowDocument {
     /// 본문 각주 번호 뒤 글자 (없으면 한글처럼 ")", Word는 빈 글자)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_suffix: Option<String>,
+    /// 문단 번호 · 글머리표 목록 정의 (목록 id → 수준들). 문단 모양의 list가 가리킨다.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub lists: BTreeMap<String, ListDef>,
+}
+
+/// 문단 번호 목록 한 벌 (수준 0부터)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListDef {
+    pub levels: Vec<ListLevel>,
+}
+
+/// 목록 한 수준
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListLevel {
+    /// 번호 글자 틀: "%1." 처럼 %n 자리에 n수준 번호가 들어간다 (글머리표면 그 글자)
+    pub text: String,
+    /// 이 수준 번호 모양 (None이면 번호를 쓰지 않는다: 글머리표 · 번호 없음)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<NumberFormat>,
+    pub start: u32,
+    /// 다시 세기 시작하는 윗수준 (1부터, 0이면 다시 세지 않는다). None이면 윗수준이 셀 때마다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<u32>,
+    /// 윗수준 번호를 아라비아 숫자로 (Word "법률 스타일 번호")
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub legal: bool,
+    /// 번호 뒤 글자 (Word: 탭 · 빈칸)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub suffix: String,
+}
+
+/// 문단이 속한 목록과 수준. id "outline"은 구역의 개요 번호 목록(Section.outline)을 가리킨다.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListRef {
+    pub id: String,
+    pub level: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -71,6 +110,9 @@ pub struct Section {
     /// 앞 구역 마지막 쪽에 이어서 시작한다 (Word "구역 나누기(이어서)")
     #[serde(default, skip_serializing_if = "is_false")]
     pub continuous: bool,
+    /// 이 구역의 개요 번호 목록 id (한글: 구역마다 개요 번호 모양이 다를 수 있다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +218,9 @@ pub struct Columns {
     pub count: u32,
     /// 단 사이 간격 (HWPUNIT)
     pub gap: i32,
+    /// 단 구분선 (없으면 None)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<Border>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +291,8 @@ pub enum NumberFormat {
     HangulNumber,
     HanjaNumber,
     CircledHanjaNumber,
+    /// 01, 02 … (Word decimalZero)
+    DigitZero,
 }
 
 impl NumberFormat {
@@ -439,6 +486,8 @@ pub struct Equation {
 #[serde(rename_all = "camelCase")]
 pub enum AutoNumberKind {
     Page,
+    /// 전체 쪽 수 (Word NUMPAGES)
+    TotalPages,
     Footnote,
     Endnote,
     Picture,
@@ -671,6 +720,12 @@ pub struct Cell {
     /// 문단을 넣거나 지워 목록이 바뀐 칸 (저장할 때 목록 전체를 새로 쓴다)
     #[serde(default, skip_serializing_if = "is_false")]
     pub dirty: bool,
+    /// Word 칸 속성(w:tcPr) · 행 속성(w:trPr) 원본 위치. 줄 · 칸을 넣거나 합쳐 표를 새로 쓸 때 이어받는다
+    /// (새 줄 · 칸은 복사해 온 이웃 칸의 속성을 따른다).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub props: Option<Src>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_props: Option<Src>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -715,6 +770,21 @@ pub struct CharStyle {
     pub caps: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub small_caps: bool,
+    /// 밑줄 모양 (없으면 실선): double · dotted · dashed · wavy · thick
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_style: Option<String>,
+    /// 밑줄 색 (없으면 글자 색)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline_color: Option<String>,
+    /// 강조점: dot · circle · sesame · under-dot …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emphasis: Option<String>,
+    /// 변경 내용 추적으로 넣은 글 (보기 전용 표시, 저장할 때 w:ins로 다시 감싼다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
+    /// 메모가 달린 글 (보기 전용 바탕색)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub comment: bool,
     /// 앞쪽이 우선. 영문 글꼴, 한글 글꼴 순.
     pub fonts: Vec<String>,
     pub serif: bool,
@@ -740,6 +810,9 @@ pub struct ParaStyle {
     pub page_break_before: bool,
     /// 글머리표 문자
     pub bullet: Option<String>,
+    /// 문단 번호 목록 (글머리표와 함께 쓰지 않는다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<ListRef>,
     /// 문단 테두리/배경 (테두리/배경 id, 1부터)
     pub border_fill: Option<u32>,
     /// 문단 테두리 안쪽 간격: 위 · 오른쪽 · 아래 · 왼쪽
@@ -839,6 +912,18 @@ pub enum BorderStyle {
 }
 
 /// 그리기만 하는 조각의 내용
+/// 변경 내용 추적: 누가 언제 넣었나
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revision {
+    pub author: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// 원본 w:id (없으면 저장할 때 새로)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Shown {
@@ -846,6 +931,10 @@ pub enum Shown {
     Compose { style: u32, text: String, circle: String, spread: bool, size: i32 },
     /// 덧말: 본말 위(아래)에 작은 글자
     Dutmal { style: u32, main: String, sub: String, below: bool },
+    /// 변경 내용 추적으로 지운 글 (취소선으로 보인다)
+    Deleted { style: u32, text: String, author: String },
+    /// 메모 (본문 자리에 표시, 내용은 마우스를 올리면)
+    Comment { author: String, text: String, #[serde(default, skip_serializing_if = "Option::is_none")] date: Option<String> },
 }
 
 fn hundred() -> i32 {

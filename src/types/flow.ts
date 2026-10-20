@@ -15,6 +15,40 @@ export interface FlowDocument {
   defaultTab?: number;
   /** 본문 각주 번호 뒤 글자 (없으면 한글처럼 ")") */
   noteSuffix?: string;
+  /** 문단 번호 · 글머리표 목록 정의 (목록 id → 수준들) */
+  lists?: Record<string, ListDef>;
+}
+
+/** 문단 번호 목록 한 벌 (수준 0부터) */
+export interface ListDef {
+  levels: ListLevel[];
+}
+
+export interface ListLevel {
+  /** 번호 글자 틀: "%1." 처럼 %n 자리에 n수준 번호 (글머리표면 그 글자) */
+  text: string;
+  /** 번호 모양 (없으면 번호를 쓰지 않는다: 글머리표 · 번호 없음) */
+  format?: NumberFormat;
+  start: number;
+  /** 다시 세기 시작하는 윗수준 (1부터, 0이면 다시 세지 않는다). 없으면 윗수준이 셀 때마다. */
+  restart?: number;
+  /** 윗수준 번호를 아라비아 숫자로 (Word "법률 스타일") */
+  legal?: boolean;
+  /** 번호 뒤 글자 */
+  suffix?: string;
+}
+
+/** 문단이 속한 목록과 수준. id "outline"은 구역의 개요 번호 목록 */
+export interface ListRef {
+  id: string;
+  level: number;
+}
+
+/** 다단: 단 수 · 단 사이 간격(HWPUNIT) · 단 구분선 */
+export interface Columns {
+  count: number;
+  gap: number;
+  line?: Border | null;
 }
 
 /** 원본 파일 안 XML 조각 위치. part 0 = header.xml, 1.. = 구역 */
@@ -31,15 +65,17 @@ export interface Section {
   footers: HeaderFooter[];
   pageNumber: PageNumber | null;
   /** 다단 (한 단이면 null) */
-  columns: { count: number; gap: number } | null;
+  columns: Columns | null;
   /** 본문 문단 목록의 원본 위치 */
   list?: Src;
   /** 바탕쪽 · 쪽 테두리/배경 · 첫 쪽 감추기 (보기 전용) */
   decor?: PageDecor;
   /** 앞 구역 마지막 쪽에 이어서 시작한다 (Word "구역 나누기(이어서)") */
   continuous?: boolean;
+  /** 이 구역의 개요 번호 목록 id */
+  outline?: string;
   /** 구역 중간에서 단 설정이 바뀌는 문단과 그 뒤 다단 (null이면 한 단) */
-  columnChanges?: { paragraph: number; columns: { count: number; gap: number } | null }[];
+  columnChanges?: { paragraph: number; columns: Columns | null }[];
 }
 
 export interface PageDecor {
@@ -105,7 +141,8 @@ export type NumberFormat =
   | "circledHangulJamo"
   | "hangulNumber"
   | "hanjaNumber"
-  | "circledHanjaNumber";
+  | "circledHanjaNumber"
+  | "digitZero";
 
 export interface PageNumber {
   position:
@@ -156,7 +193,7 @@ export type Inline =
   | {
       type: "autoNumber";
       style: number;
-      kind: "page" | "footnote" | "endnote" | "picture" | "table" | "equation";
+      kind: "page" | "totalPages" | "footnote" | "endnote" | "picture" | "table" | "equation";
       format: NumberFormat;
       number: number;
       /** 번호 앞뒤 문자 (예: 각주 "1)"의 ")") */
@@ -172,7 +209,11 @@ export type Inline =
 /** 글자 겹치기 · 덧말 */
 export type Shown =
   | { type: "compose"; style: number; text: string; circle: string; spread: boolean; size: number }
-  | { type: "dutmal"; style: number; main: string; sub: string; below: boolean };
+  | { type: "dutmal"; style: number; main: string; sub: string; below: boolean }
+  /** 변경 내용 추적으로 지운 글 */
+  | { type: "deleted"; style: number; text: string; author: string }
+  /** 메모 */
+  | { type: "comment"; author: string; text: string; date?: string };
 
 /** 수식. script는 한컴 수식 스크립트 (src/lib/hwpEquation.ts가 MathML로 바꾼다). */
 export interface Equation {
@@ -296,6 +337,9 @@ export interface Cell {
   paragraphs: Paragraph[];
   /** 문단 목록의 원본 위치 */
   list?: Src;
+  /** Word 칸 속성(w:tcPr) · 행 속성(w:trPr) 원본 위치 (표를 새로 쓸 때 이어받는다) */
+  props?: Src;
+  rowProps?: Src;
 }
 
 export interface CharStyle {
@@ -319,6 +363,16 @@ export interface CharStyle {
   /** 대문자 · 작은 대문자로 보이기 */
   caps?: boolean;
   smallCaps?: boolean;
+  /** 밑줄 모양 (없으면 실선) */
+  underlineStyle?: "double" | "dotted" | "dashed" | "wavy" | "thick";
+  /** 밑줄 색 (없으면 글자 색) */
+  underlineColor?: string;
+  /** 강조점 */
+  emphasis?: "dot" | "circle" | "sesame" | "under-dot";
+  /** 변경 내용 추적으로 넣은 글 */
+  revision?: { author: string; date?: string; id?: string };
+  /** 메모가 달린 글 */
+  comment?: boolean;
   fonts: string[];
   serif: boolean;
   /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
@@ -343,6 +397,8 @@ export interface ParaStyle {
     | { kind: "multiple"; value: number };
   pageBreakBefore: boolean;
   bullet: string | null;
+  /** 문단 번호 목록 (글머리표와 함께 쓰지 않는다) */
+  list?: ListRef | null;
   /** 문단 테두리/배경 id */
   borderFill: number | null;
   /** 문단 테두리 안쪽 간격: 위 · 오른쪽 · 아래 · 왼쪽 */

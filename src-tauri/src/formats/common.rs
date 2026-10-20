@@ -75,6 +75,87 @@ pub(crate) fn apply_numbering(sections: &mut [Section], info: &Numbering, outlin
     }
 }
 
+/// 번호 정의 · 문단 머리 정보를 공통 목록 모델로 옮긴다 (doc.lists, 문단 모양 list, 구역 outline).
+/// 화면은 이것으로 편집 중에도 번호를 다시 센다.
+pub(crate) fn export_lists(doc: &mut FlowDocument, info: &Numbering, outline_ids: &[u32]) {
+    for (id, levels) in &info.definitions {
+        let levels = levels
+            .iter()
+            .map(|l| ListLevel { text: hwp_template(&l.format), format: Some(l.shape), start: l.start, restart: None, legal: false, suffix: String::new() })
+            .collect();
+        doc.lists.insert(format!("n{id}"), ListDef { levels });
+    }
+    for (style, head) in &info.heads {
+        let id = match head.kind {
+            1 => "outline".to_string(),
+            2 => format!("n{}", head.numbering),
+            _ => continue,
+        };
+        if let Some(ps) = doc.para_styles.get_mut(style) {
+            ps.list = Some(ListRef { id, level: head.level as u32 });
+        }
+    }
+    for (section, &id) in doc.sections.iter_mut().zip(outline_ids) {
+        section.outline = Some(format!("n{id}"));
+    }
+}
+
+/// 시험용: 편집기가 하듯 문단 번호 목록을 켠 새 문단 4개를 앞에 넣는다 (기본 번호 2수준 + 다른 모양 목록)
+#[cfg(test)]
+pub(crate) fn add_list_paragraphs(doc: &mut FlowDocument) {
+    let level = |text: &str, format| ListLevel { text: text.into(), format: Some(format), start: 1, restart: None, legal: false, suffix: String::new() };
+    let hwp_like = ["%1.", "%2.", "%3)", "%4)", "(%5)", "(%6)", "%7"];
+    let shapes = [NumberFormat::Digit, NumberFormat::Hangul, NumberFormat::Digit, NumberFormat::Hangul, NumberFormat::Digit, NumberFormat::Hangul, NumberFormat::CircledDigit];
+    doc.lists.insert("omnidoc:number".into(), ListDef { levels: hwp_like.iter().zip(shapes).map(|(t, f)| level(t, f)).collect() });
+    doc.lists.insert("omnidoc:latin".into(), ListDef { levels: (0..7).map(|_| level("%1)", NumberFormat::LatinUpper)).collect() });
+    let base = doc.sections[0].paragraphs[0].style;
+    let mut ids = Vec::new();
+    for (id, lvl) in [("omnidoc:number", 0), ("omnidoc:number", 1), ("omnidoc:latin", 0)] {
+        let mut s: ParaStyle = serde_json::from_value(serde_json::to_value(&doc.para_styles[&base]).unwrap()).unwrap();
+        s.src = None;
+        s.base = Some(base);
+        s.bullet = None;
+        s.list = Some(ListRef { id: id.into(), level: lvl });
+        let next = doc.para_styles.keys().max().unwrap() + 1;
+        doc.para_styles.insert(next, s);
+        ids.push(next);
+    }
+    let char_style = doc.sections[0].paragraphs[0].char_style;
+    for (k, st) in [ids[0], ids[1], ids[0], ids[2]].into_iter().enumerate() {
+        let mut p = Paragraph::new(st, char_style, false, vec![Inline::Text { style: char_style, text: format!("목록 {k}"), link: None, mark: None }]);
+        p.dirty = true;
+        doc.sections[0].paragraphs.insert(1 + k, p);
+    }
+}
+
+/// 한글 번호 형식 "^1.^2)" → 목록 틀 "%1.%2)"
+pub(crate) fn hwp_template(format: &str) -> String {
+    let mut out = String::new();
+    let mut chars = format.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '^' && chars.peek().is_some_and(|c| ('1'..='9').contains(c)) {
+            out.push('%');
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 목록 틀 "%1.%2)" → 한글 번호 형식 "^1.^2)"
+pub(crate) fn hwp_format(template: &str) -> String {
+    let mut out = String::new();
+    let mut chars = template.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '%' && chars.peek().is_some_and(|c| ('1'..='9').contains(c)) {
+            out.push('^');
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// "^1.^2)" 같은 형식 문자열의 ^n 자리에 n수준 번호를 그 수준의 번호 모양으로 넣는다.
 /// 아직 세지 않은 윗수준은 시작 번호로 쓴다.
 pub(crate) fn format_number_text(format: &str, levels: &[NumberLevel], counters: &[Option<u32>; 7]) -> String {
@@ -132,6 +213,7 @@ pub(crate) fn format_number(n: u32, shape: NumberFormat) -> String {
         NumberFormat::HangulJamo => Some(JAMO[((n - 1) as usize) % JAMO.len()].to_string()),
         NumberFormat::CircledHangulJamo => circled(0x3260, 14),
         NumberFormat::CircledHanjaNumber => circled(0x3280, 10),
+        NumberFormat::DigitZero => Some(format!("{n:02}")),
         _ => None,
     };
     text.unwrap_or_else(|| n.to_string())

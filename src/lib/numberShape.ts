@@ -72,6 +72,8 @@ export function formatNumberShape(n: number, format: NumberFormat): string {
       return sinoKorean(n, DIGIT_HANJA, "十", "百");
     case "circledHanjaNumber":
       return circled(0x3280, 10);
+    case "digitZero":
+      return String(n).padStart(2, "0");
     default:
       return String(n);
   }

@@ -16,7 +16,7 @@ use crate::model::*;
 use base64::Engine;
 use roxmltree::{Document, Node};
 use std::cell::Cell as StdCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Seek};
 use zip::ZipArchive;
 
@@ -251,6 +251,9 @@ struct RunProps {
     shadow: Option<bool>,
     emboss: Option<bool>,
     imprint: Option<bool>,
+    u_style: Option<Option<String>>,
+    u_color: Option<Option<String>>,
+    em: Option<Option<String>>,
     style: Option<String>,
 }
 
@@ -262,7 +265,30 @@ impl RunProps {
                 "sz" => p.size = wint(c, "val"),
                 "b" => p.bold = Some(on_off(c)),
                 "i" => p.italic = Some(on_off(c)),
-                "u" => p.underline = Some(wval(c) != Some("none")),
+                "u" => {
+                    let v = wval(c).unwrap_or("single");
+                    p.underline = Some(v != "none");
+                    p.u_style = Some(match v {
+                        "double" => Some("double"),
+                        "thick" => Some("thick"),
+                        "dotted" | "dottedHeavy" => Some("dotted"),
+                        "dash" | "dashedHeavy" | "dashLong" | "dashLongHeavy" | "dotDash" | "dashDotHeavy" | "dotDotDash" | "dashDotDotHeavy" => Some("dashed"),
+                        "wave" | "wavyHeavy" | "wavyDouble" => Some("wavy"),
+                        _ => None,
+                    }
+                    .map(String::from));
+                    p.u_color = Some(hex_color(wattr(c, "color")));
+                }
+                "em" => {
+                    p.em = Some(match wval(c) {
+                        Some("dot") => Some("dot"),
+                        Some("comma") => Some("sesame"),
+                        Some("circle") => Some("circle"),
+                        Some("underDot") => Some("under-dot"),
+                        _ => None,
+                    }
+                    .map(String::from))
+                }
                 "strike" | "dstrike" => p.strike = Some(on_off(c)),
                 "color" => p.color = Some(hex_color(wval(c)).unwrap_or_else(|| "#000000".into())),
                 "shd" => p.shade = Some(hex_color(wattr(c, "fill")).filter(|f| f != "#FFFFFF" || wval(c) != Some("clear"))),
@@ -303,7 +329,7 @@ impl RunProps {
         macro_rules! take {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f.clone(); } )* };
         }
-        take!(size, bold, italic, underline, strike, color, shade, highlight, vert, spacing, scale, caps, small_caps, vanish, outline, shadow, emboss, imprint);
+        take!(size, bold, italic, underline, strike, color, shade, highlight, vert, spacing, scale, caps, small_caps, vanish, outline, shadow, emboss, imprint, u_style, u_color, em);
         if o.latin.is_some() {
             self.latin = o.latin.clone();
             self.latin_theme = None;
@@ -774,6 +800,38 @@ impl Numbering {
         n
     }
 
+    /// 번호마다(numId) 공통 목록 정의로 (화면에서 편집 중에도 번호를 다시 센다)
+    fn export(&self) -> BTreeMap<String, ListDef> {
+        let mut out = BTreeMap::new();
+        for (num_id, (abs, overrides)) in &self.nums {
+            let Some(levels) = self.abstracts.get(abs) else { continue };
+            let levels = levels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let mut text = l.text.clone();
+                    if l.format == "bullet" {
+                        text = bullet_char(&text, l.rpr.latin.as_deref());
+                    }
+                    ListLevel {
+                        text,
+                        format: word_format(&l.format),
+                        start: overrides.get(&(i as u32)).copied().unwrap_or(l.start),
+                        restart: l.restart,
+                        legal: l.legal,
+                        suffix: match l.suffix.as_str() {
+                            "space" => " ".into(),
+                            "nothing" => String::new(),
+                            _ => "\u{2003}".into(),
+                        },
+                    }
+                })
+                .collect();
+            out.insert(num_id.clone(), ListDef { levels });
+        }
+        out
+    }
+
     fn level(&self, num_id: &str, ilvl: u32) -> Option<&Level> {
         let (abs, _) = self.nums.get(num_id)?;
         self.abstracts.get(abs)?.get(ilvl as usize)
@@ -826,10 +884,37 @@ impl Numbering {
     }
 }
 
+/// w:ins · w:del 의 쓴 사람 · 날짜 · 번호
+fn revision_of(n: Node) -> Revision {
+    Revision { author: wattr(n, "author").unwrap_or("").to_string(), date: wattr(n, "date").map(String::from), id: wattr(n, "id").map(String::from) }
+}
+
+/// comments.xml → 메모 id → (쓴 사람, 날짜, 내용: 문단은 줄바꿈으로)
+fn parse_comments(xml: &str) -> HashMap<String, (String, Option<String>, String)> {
+    let mut out = HashMap::new();
+    let Ok(doc) = Document::parse(xml) else { return out };
+    for c in doc.root_element().children().filter(|n| n.has_tag_name((W, "comment"))) {
+        let Some(id) = wattr(c, "id") else { continue };
+        let text: Vec<String> = c
+            .descendants()
+            .filter(|n| n.has_tag_name((W, "p")))
+            .map(|p| p.descendants().filter(|t| t.has_tag_name((W, "t"))).filter_map(|t| t.text()).collect::<String>())
+            .collect();
+        out.insert(id.to_string(), (wattr(c, "author").unwrap_or("").to_string(), wattr(c, "date").map(String::from), text.join("\n").trim().to_string()));
+    }
+    out
+}
+
 /// Word 번호 모양 → 글자
 fn format_level(n: u32, fmt: &str) -> String {
-    let shape = match fmt {
-        "decimal" | "decimalZero" if fmt == "decimalZero" && n < 10 => return format!("0{n}"),
+    format_number(n, word_format(fmt).unwrap_or(NumberFormat::Digit))
+}
+
+/// Word 번호 모양 이름 → 번호 모양 (글머리표 · 번호 없음은 None)
+fn word_format(fmt: &str) -> Option<NumberFormat> {
+    Some(match fmt {
+        "bullet" | "none" => return None,
+        "decimalZero" => NumberFormat::DigitZero,
         "upperRoman" => NumberFormat::RomanUpper,
         "lowerRoman" => NumberFormat::RomanLower,
         "upperLetter" => NumberFormat::LatinUpper,
@@ -840,8 +925,25 @@ fn format_level(n: u32, fmt: &str) -> String {
         "koreanDigital" | "koreanCounting" | "koreanLegal" | "koreanDigital2" => NumberFormat::HangulNumber,
         "ideographDigital" | "chineseCounting" | "chineseCountingThousand" | "japaneseCounting" => NumberFormat::HanjaNumber,
         _ => NumberFormat::Digit,
-    };
-    format_number(n, shape)
+    })
+}
+
+/// Word 번호 모양 ← 번호 모양
+pub(crate) fn word_format_name(f: Option<NumberFormat>) -> &'static str {
+    match f {
+        None => "bullet",
+        Some(NumberFormat::DigitZero) => "decimalZero",
+        Some(NumberFormat::RomanUpper) => "upperRoman",
+        Some(NumberFormat::RomanLower) => "lowerRoman",
+        Some(NumberFormat::LatinUpper) => "upperLetter",
+        Some(NumberFormat::LatinLower) => "lowerLetter",
+        Some(NumberFormat::CircledDigit) => "decimalEnclosedCircle",
+        Some(NumberFormat::Hangul | NumberFormat::CircledHangul) => "ganada",
+        Some(NumberFormat::HangulJamo | NumberFormat::CircledHangulJamo) => "chosung",
+        Some(NumberFormat::HangulNumber) => "koreanDigital",
+        Some(NumberFormat::HanjaNumber | NumberFormat::CircledHanjaNumber) => "ideographDigital",
+        _ => "decimal",
+    }
 }
 
 /// 기호 글꼴(Symbol · Wingdings)의 글머리표 글자를 유니코드 기호로
@@ -1061,6 +1163,10 @@ struct Reader {
     depth: u32,
     /// 방금 읽은 문단의 (스타일, 같은 스타일 사이 간격 없애기)
     last_para: Option<(String, bool)>,
+    /// 메모 (id → 쓴 사람, 날짜, 내용)
+    comments: HashMap<String, (String, Option<String>, String)>,
+    /// 지금 열려 있는 메모 범위들 (그 안 글에 바탕색)
+    open_comments: Vec<String>,
 }
 
 /// 이보다 깊이 겹친 표는 그리지 않는다 (스택이 넘치지 않게)
@@ -1134,6 +1240,8 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         break_here: false,
         depth: 0,
         last_para: None,
+        comments: by_kind("/comments").and_then(|p| read_entry(&mut zip, &p).ok()).map(|x| parse_comments(&x)).unwrap_or_default(),
+        open_comments: Vec::new(),
     };
 
     // 각주 · 미주를 먼저 읽어 둔다 (본문에서 번호로 찾는다)
@@ -1190,6 +1298,7 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         groups.push((current, None));
     }
 
+    let mut page_formats: Vec<Option<NumberFormat>> = Vec::new();
     let mut headers_by_part: HashMap<String, (Vec<Paragraph>, Option<Src>)> = HashMap::new();
     for (blocks, sect) in groups {
         if blocks.is_empty() && !r.doc.sections.is_empty() {
@@ -1208,9 +1317,11 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
             sect: sect.map(src_of),
             // 첫 구역이 아니고 구역 종류가 "이어서"면 앞 구역 쪽에 잇는다
             continuous: sect.and_then(|s| wchild(s, "type")).and_then(wval) == Some("continuous"),
+            outline: None,
         };
         let mut title_page = false;
         let mut start_number = None;
+        let mut page_format = None;
         let mut refs: Vec<(bool, String, String)> = Vec::new();
         r.grid = None;
         if let Some(s) = sect {
@@ -1218,11 +1329,14 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
             if let Some(c) = wchild(s, "cols") {
                 let count = wint(c, "num").unwrap_or(1).max(1) as u32;
                 if count > 1 {
-                    section.columns = Some(Columns { count, gap: tw(wint(c, "space").unwrap_or(720)) });
+                    // 단 사이 선(w:sep)은 가는 검은 실선
+                    let line = wattr(c, "sep").is_some_and(|v| v == "1" || v == "true" || v == "on").then(|| Border { style: BorderStyle::Solid, width: 0.18, color: "#000000".into() });
+                    section.columns = Some(Columns { count, gap: tw(wint(c, "space").unwrap_or(720)), line });
                 }
             }
             title_page = wchild(s, "titlePg").is_some_and(on_off);
             start_number = wchild(s, "pgNumType").and_then(|n| wint(n, "start")).map(|v| v.max(0) as u32);
+            page_format = wchild(s, "pgNumType").and_then(|n| wattr(n, "fmt")).and_then(word_format);
             if let Some(g) = wchild(s, "docGrid") {
                 if matches!(wattr(g, "type"), Some("lines" | "linesAndChars" | "snapToChars")) {
                     r.grid = wint(g, "linePitch");
@@ -1299,11 +1413,20 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
             section.decor.first.footer = true;
         }
         r.doc.sections.push(section);
+        page_formats.push(page_format);
     }
     if r.doc.sections.is_empty() {
         return Err("본문이 없는 문서입니다.".into());
     }
     super::common::carry_page_decorations(&mut r.doc.sections);
+    for (section, format) in r.doc.sections.iter_mut().zip(page_formats) {
+        let Some(format) = format else { continue };
+        set_page_format(&mut section.paragraphs, format);
+        for hf in section.headers.iter_mut().chain(section.footers.iter_mut()) {
+            set_page_format(&mut hf.paragraphs, format);
+        }
+    }
+    r.doc.lists = r.numbering.export();
 
     // 그림: 쓰인 것만 data URL로
     let used: Vec<String> = r.doc.images.keys().cloned().collect();
@@ -1496,6 +1619,7 @@ impl Reader {
                 line_spacing: LineSpacing::Percent(100),
                 page_break_before: false,
                 bullet: None,
+                list: None,
                 border_fill: None,
                 border_offset: [0; 4],
                 border_connect: false,
@@ -1551,7 +1675,7 @@ impl Reader {
         // 앞 문단 글 뒤에 나온 쪽 나누기 (이 문단의 글 뒤에 또 나오면 다음 문단으로 넘긴다)
         let pending = std::mem::take(&mut self.pending_break);
         let mut inlines = Vec::new();
-        let run_ctx = RunCtx { base: base_run, key: format!("{}|{}", ctx.key, pstyle.as_deref().unwrap_or("")), link: None };
+        let run_ctx = RunCtx { base: base_run, key: format!("{}|{}", ctx.key, pstyle.as_deref().unwrap_or("")), link: None, revision: None };
         self.inline_children(p, &run_ctx, &mut inlines);
 
         let page_break = props.page_break_before.unwrap_or(false) || pending || std::mem::take(&mut self.break_here);
@@ -1591,15 +1715,48 @@ impl Reader {
                     let instr = wattr(c, "instr").unwrap_or("").trim().to_ascii_uppercase();
                     if instr.starts_with("PAGE") || instr.starts_with("NUMPAGES") {
                         out.push(Inline::Hidden { src: src_of(c), show: None });
-                        if instr.starts_with("PAGE") {
-                            let style = self.run_style(rc, None);
-                            out.push(page_number(style));
-                        }
+                        let style = self.run_style(rc, None);
+                        out.push(if instr.starts_with("PAGE") { page_number(style) } else { total_pages(style) });
                     } else {
                         self.inline_children(c, rc, out);
                     }
                 }
-                (Some(W), "ins" | "smartTag" | "customXml" | "bdo" | "dir" | "moveTo") => self.inline_children(c, rc, out),
+                (Some(W), "ins" | "moveTo") => {
+                    let inner = RunCtx { revision: Some(revision_of(c)), ..rc.clone() };
+                    self.inline_children(c, &inner, out);
+                }
+                (Some(W), "del" | "moveFrom") => {
+                    // 지운 글: 취소선으로 보이고 저장할 때 그대로 둔다
+                    let text: String = c
+                        .descendants()
+                        .filter_map(|n| match (n.tag_name().namespace(), n.tag_name().name()) {
+                            (Some(W), "delText" | "t") => n.text().map(String::from),
+                            (Some(W), "tab") => Some("\t".into()),
+                            _ => None,
+                        })
+                        .collect();
+                    let show = if text.is_empty() {
+                        None
+                    } else {
+                        let rpr = c.descendants().find(|n| n.has_tag_name((W, "r"))).and_then(|r| wchild(r, "rPr"));
+                        let style = self.run_style(rc, rpr);
+                        Some(Shown::Deleted { style, text, author: revision_of(c).author })
+                    };
+                    out.push(Inline::Hidden { src: src_of(c), show });
+                }
+                (Some(W), "commentRangeStart") => {
+                    if let Some(id) = wattr(c, "id") {
+                        self.open_comments.push(id.to_string());
+                    }
+                    out.push(Inline::Hidden { src: src_of(c), show: None });
+                }
+                (Some(W), "commentRangeEnd") => {
+                    if let Some(id) = wattr(c, "id") {
+                        self.open_comments.retain(|x| x != id);
+                    }
+                    out.push(Inline::Hidden { src: src_of(c), show: None });
+                }
+                (Some(W), "smartTag" | "customXml" | "bdo" | "dir") => self.inline_children(c, rc, out),
                 (Some(W), "sdt") => {
                     if let Some(content) = wchild(c, "sdtContent") {
                         self.inline_children(content, rc, out);
@@ -1645,7 +1802,8 @@ impl Reader {
         }
         props.merge(&direct);
         let raw = rpr.map(|n| n.document().input_text()[n.range()].to_string()).unwrap_or_default();
-        self.char_style_id(format!("{}|{}", rc.key, raw), &props, rpr.map(src_of))
+        let comment = !self.open_comments.is_empty();
+        self.char_style_marked(format!("{}|{}", rc.key, raw), &props, rpr.map(src_of), rc.revision.as_ref(), comment)
     }
 
     fn run(&mut self, r: Node, rc: &RunCtx, out: &mut Vec<Inline>) {
@@ -1695,8 +1853,10 @@ impl Reader {
                         if upper.starts_with("PAGE") && !upper.starts_with("PAGEREF") {
                             self.field.replace = true;
                             out.push(page_number(style));
-                        } else if upper.starts_with("NUMPAGES") || upper.starts_with("SECTIONPAGES") {
-                            // 전체 쪽 수는 원래 결과 글자를 그대로 보인다
+                        } else if upper.starts_with("NUMPAGES") {
+                            // 전체 쪽 수: 화면에서 센 값으로 (원래 결과 글자는 그리지 않고 저장할 때 그대로)
+                            self.field.replace = true;
+                            out.push(total_pages(style));
                         } else if upper.starts_with("HYPERLINK") {
                             self.field.link = instr.split('"').nth(1).map(String::from).filter(|u| u.contains("://") || u.starts_with("mailto:"));
                         }
@@ -1802,6 +1962,21 @@ impl Reader {
                     }
                 }
                 (Some(W), "lastRenderedPageBreak" | "separator" | "continuationSeparator") => {}
+                (Some(W), "commentReference") => {
+                    let show = wattr(c, "id").and_then(|id| self.comments.get(id)).map(|(author, date, text)| Shown::Comment { author: author.clone(), text: text.clone(), date: date.clone() });
+                    out.push(Inline::Hidden { src: src_of(c), show });
+                }
+                (Some(W), "ruby") => {
+                    // 덧말: 본말(rubyBase) 위에 작은 글(rt)
+                    let text_of = |name: &str| -> String {
+                        wchild(c, name).map(|n| n.descendants().filter(|t| t.has_tag_name((W, "t"))).filter_map(|t| t.text()).collect()).unwrap_or_default()
+                    };
+                    let base_rpr = wchild(c, "rubyBase").and_then(|b| b.descendants().find(|n| n.has_tag_name((W, "r")))).and_then(|r| wchild(r, "rPr"));
+                    let style = self.run_style(rc, base_rpr);
+                    let (main, sub) = (text_of("rubyBase"), text_of("rt"));
+                    let show = (!main.is_empty()).then_some(Shown::Dutmal { style, main, sub, below: false });
+                    out.push(Inline::Hidden { src: src_of(c), show });
+                }
                 _ => out.push(Inline::Hidden { src: src_of(c), show: None }),
             }
         }
@@ -2309,6 +2484,8 @@ impl Reader {
                     paragraphs,
                     list: blocks_src(&block_nodes(&blocks)),
                     dirty: false,
+                    props: wchild(c.node, "tcPr").map(src_of),
+                    row_props: wchild(rows_nodes[r], "trPr").map(src_of),
                 });
             }
             rows.push(out_row);
@@ -2370,6 +2547,15 @@ impl Reader {
     }
 
     fn char_style_id(&mut self, key: String, p: &RunProps, src: Option<Src>) -> u32 {
+        self.char_style_marked(key, p, src, None, false)
+    }
+
+    /// revision: 변경 내용 추적으로 넣은 글, comment: 메모 범위 안 글 (보기 전용 표시)
+    fn char_style_marked(&mut self, key: String, p: &RunProps, src: Option<Src>, revision: Option<&Revision>, comment: bool) -> u32 {
+        let key = match (revision, comment) {
+            (None, false) => key,
+            _ => format!("{key}|rev:{}|{}", revision.map(|r| r.author.as_str()).unwrap_or(""), comment),
+        };
         if let Some(&id) = self.char_keys.get(&key) {
             return id;
         }
@@ -2401,6 +2587,11 @@ impl Reader {
             engrave: p.imprint.unwrap_or(false),
             caps: p.caps.unwrap_or(false),
             small_caps: p.small_caps.unwrap_or(false),
+            underline_style: p.u_style.clone().flatten(),
+            underline_color: p.u_color.clone().flatten(),
+            emphasis: p.em.clone().flatten(),
+            revision: revision.cloned(),
+            comment,
             fonts,
             serif,
             src,
@@ -2496,6 +2687,7 @@ impl Reader {
             line_spacing,
             page_break_before: p.page_break_before.unwrap_or(false),
             bullet: None,
+            list: p.num.as_ref().filter(|(id, _)| id != "0").map(|(id, level)| ListRef { id: id.clone(), level: *level }),
             border_fill,
             border_offset,
             border_connect: true,
@@ -2518,6 +2710,8 @@ struct RunCtx {
     /// 모양 번호를 나누는 열쇠 (표 자리 · 문단 스타일)
     key: String,
     link: Option<String>,
+    /// 변경 내용 추적으로 넣은 글 (w:ins 안)
+    revision: Option<Revision>,
 }
 
 fn unreachable_style() -> ParaStyle {
@@ -2531,6 +2725,7 @@ fn unreachable_style() -> ParaStyle {
         line_spacing: LineSpacing::Multiple(100),
         page_break_before: false,
         bullet: None,
+        list: None,
         border_fill: None,
         border_offset: [0; 4],
         border_connect: false,
@@ -2538,6 +2733,32 @@ fn unreachable_style() -> ParaStyle {
         auto_tab_right: false,
         src: None,
         base: None,
+    }
+}
+
+fn total_pages(style: u32) -> Inline {
+    Inline::AutoNumber { src: None, style, kind: AutoNumberKind::TotalPages, format: NumberFormat::Digit, number: 0, prefix: String::new(), suffix: String::new() }
+}
+
+/// 구역의 쪽 번호 모양(w:pgNumType w:fmt)을 그 구역 쪽 번호 필드에 준다
+fn set_page_format(paragraphs: &mut [Paragraph], format: NumberFormat) {
+    for p in paragraphs {
+        for inline in &mut p.inlines {
+            match inline {
+                Inline::AutoNumber { kind: AutoNumberKind::Page, format: f, .. } => *f = format,
+                Inline::Table(t) => {
+                    for cell in t.rows.iter_mut().flatten() {
+                        set_page_format(&mut cell.paragraphs, format);
+                    }
+                }
+                Inline::Shape(s) => {
+                    if let Some(text) = &mut s.text {
+                        set_page_format(&mut text.paragraphs, format);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 

@@ -7,6 +7,8 @@ export const FlowContext = createContext<FlowDocument | null>(null);
 
 /** 지금 그리는 쪽의 번호. 자동 번호(쪽 번호)가 쓴다. */
 export const PageNumberContext = createContext(1);
+/** 문서 전체 쪽 수 (전체 쪽 수 필드) */
+export const TotalPagesContext = createContext(1);
 
 /** 각주 · 미주 객체 → 번호. 문서 전체에서 차례대로 매긴다. */
 export const NoteNumberContext = createContext<Map<object, number>>(new Map());

@@ -20,7 +20,7 @@ const SANS_FALLBACK = `"Malgun Gothic", "맑은 고딕", "Pretendard Variable", 
  */
 export function charCss(s: CharStyle | undefined, squeeze = 100): CSSProperties {
   if (!s) return {};
-  const decorations = [s.underline && "underline", s.strike && "line-through"].filter(Boolean);
+  const decorations = [(s.underline || s.revision) && "underline", s.strike && "line-through"].filter(Boolean);
   const scripted = s.superscript || s.subscript;
   const ratio = s.ratio ?? 100;
   const spacing = s.letterSpacing / 100 + (ratio !== squeeze ? (ratio / squeeze - 1) * 0.9 : 0);
@@ -37,6 +37,9 @@ export function charCss(s: CharStyle | undefined, squeeze = 100): CSSProperties 
     fontWeight: s.bold ? 700 : undefined,
     fontStyle: s.italic ? "italic" : undefined,
     textDecoration: decorations.length ? decorations.join(" ") : undefined,
+    ...(s.underline && s.underlineStyle ? (s.underlineStyle === "thick" ? { textDecorationThickness: "0.12em" } : { textDecorationStyle: s.underlineStyle }) : {}),
+    textDecorationColor: s.underline ? s.underlineColor : undefined,
+    ...(s.emphasis ? { textEmphasis: EMPHASIS[s.emphasis], textEmphasisPosition: s.emphasis === "under-dot" ? "under right" : "over right" } : {}),
     verticalAlign: s.superscript ? "super" : s.subscript ? "sub" : undefined,
     letterSpacing: spacing ? `${spacing.toFixed(4)}em` : undefined,
     textShadow: shadows.length ? shadows.join(", ") : undefined,
@@ -45,8 +48,23 @@ export function charCss(s: CharStyle | undefined, squeeze = 100): CSSProperties 
     // 외곽선: 속이 빈 글자
     ...(s.outline ? { WebkitTextStroke: `0.03em ${s.color}`, color: "transparent" } : {}),
     ...(s.emboss || s.engrave ? { color: "#C0C0C0" } : {}),
+    // 변경 내용 추적으로 넣은 글 · 메모가 달린 글 (보기 표시)
+    ...(s.revision ? { color: REVISION_COLOR } : {}),
+    ...(s.comment && !s.shade ? { backgroundColor: COMMENT_BACKGROUND } : {}),
   };
 }
+
+/** 변경 내용 표시 색: 넣은 글(밑줄) · 지운 글(취소선) */
+export const REVISION_COLOR = "#1565C0";
+export const DELETION_COLOR = "#C62828";
+const COMMENT_BACKGROUND = "#FCEBB0";
+
+const EMPHASIS: Record<NonNullable<CharStyle["emphasis"]>, string> = {
+  dot: "filled dot",
+  circle: "open circle",
+  sesame: "filled sesame",
+  "under-dot": "filled dot",
+};
 
 /** char: 문단의 글자 모양 (배수 줄 간격은 그 글꼴의 기본 줄 높이를 잰다) */
 export function paraCss(p: ParaStyle | undefined, char?: CharStyle): CSSProperties {
@@ -100,7 +118,7 @@ function lineHeight(ls: ParaStyle["lineSpacing"], char?: CharStyle): string | nu
   }
 }
 
-function borderCss(b: Border | null): string | undefined {
+export function borderCss(b: Border | null): string | undefined {
   if (!b) return undefined;
   // 한글의 0.1mm 선도 화면에서 보이도록 최소 1px. 이중선은 3px은 돼야 두 줄로 보인다.
   const width = Math.max(b.style === "double" ? 3 : 1, (b.width * 96) / 25.4);

@@ -332,6 +332,15 @@
 /* 한컴 글꼴이 없어 대체 글꼴이 조금 더 넓으면 줄 끝이 몇 px 넘친다. 잘라 내지 않고 보이게 둔다. */
 .flow-columns {
   display: flex;
+  position: relative;
+}
+
+/* 단 구분선 */
+.flow-column-rule {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
 }
 
 .flow-column {
@@ -526,5 +535,60 @@
   .print-root * {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+}
+
+/* 메모: 본문 자리 작은 표시, 마우스를 올리면 내용 */
+.flow-comment {
+  position: relative;
+  display: inline-block;
+  width: 0.9em;
+  height: 0.8em;
+  margin: 0 0.05em;
+  vertical-align: 0.35em;
+  text-indent: 0;
+}
+.flow-comment__badge {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px 2px 2px 0;
+  background: #f2b705;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+  cursor: help;
+}
+.flow-comment__pop {
+  display: none;
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  top: 1.2em;
+  width: max-content;
+  max-width: 260px;
+  padding: 6px 8px;
+  border: 1px solid #e0c060;
+  border-radius: 4px;
+  background: #fff8dc;
+  color: #222;
+  font: 12px/1.45 system-ui, sans-serif;
+  font-weight: 400;
+  font-style: normal;
+  text-decoration: none;
+  white-space: pre-wrap;
+  text-align: left;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.flow-comment__pop b {
+  display: block;
+}
+.flow-comment__pop small {
+  display: block;
+  color: #777;
+}
+.flow-comment:hover .flow-comment__pop {
+  display: block;
+}
+@media print {
+  .flow-comment {
+    display: none;
   }
 }

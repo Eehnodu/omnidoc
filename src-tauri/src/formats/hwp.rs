@@ -10,7 +10,7 @@
 //! 결과는 HWPX와 같은 공통 모델(crate::model)이다. 참조 id도 HWPX와 같게 맞춘다
 //! (글자 · 문단 모양은 0부터, 테두리/배경은 1부터).
 
-use super::common::{apply_numbering, carry_page_decorations, HeadInfo, NumberLevel, Numbering};
+use super::common::{apply_numbering, carry_page_decorations, export_lists, HeadInfo, NumberLevel, Numbering};
 use super::resolve_col_widths;
 use crate::model::*;
 use base64::Engine;
@@ -176,6 +176,7 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
     }
     carry_page_decorations(&mut doc.sections);
     apply_numbering(&mut doc.sections, &info.numbering, &outline_ids);
+    export_lists(&mut doc, &info.numbering, &outline_ids);
 
     for (index, bin) in info.bin_data.iter().enumerate() {
         let Some(bin) = bin else { continue };
@@ -634,7 +635,24 @@ fn parse_char_shape<'a>(d: &[u8], font: &impl Fn(usize, u16) -> Option<&'a Font>
     const NO_LINE: u32 = 15;
     let underline_kind = if bits(attr, 4, 7) == NO_LINE { 0 } else { bits(attr, 2, 3) };
     let strike = bits(attr, 18, 20) != 0 && bits(attr, 26, 29) != NO_LINE;
-    CharStyle { src: None, base: None, caps: false, small_caps: false,
+    // 밑줄 모양(4~7비트, 선 종류) · 색(56바이트), 강조점(21~24비트)
+    let underline_style = match bits(attr, 4, 7) {
+        1 | 3 | 4 | 5 => Some("dashed"),
+        2 | 6 => Some("dotted"),
+        7..=10 => Some("double"),
+        11 | 12 => Some("wavy"),
+        13 | 14 => Some("thick"),
+        _ => None,
+    }
+    .map(String::from);
+    let emphasis = match bits(attr, 21, 24) {
+        1 | 5 => Some("dot"),
+        2 => Some("circle"),
+        _ => None,
+    }
+    .map(String::from);
+    let underline_color = if d.len() >= 60 { color(u32_at(d, 56)) } else { None };
+    CharStyle { src: None, base: None, caps: false, small_caps: false, underline_style, underline_color, emphasis, revision: None, comment: false,
         size: i32_at(d, 42) as f32 / 100.0,
         color: color(u32_at(d, 52)).unwrap_or_else(|| "#000000".into()),
         shade: color(u32_at(d, 60)).filter(|c| c != "#FFFFFF"),
@@ -700,6 +718,7 @@ fn parse_para_shape(d: &[u8], header: &FileHeader, bullets: &[String]) -> ParaSt
         line_spacing,
         page_break_before: attr & (1 << 19) != 0,
         bullet,
+        list: None,
         // 테두리/배경 id(u16) 뒤로 간격 왼쪽 · 오른쪽 · 위 · 아래(i16)
         border_fill: Some(u16_at(d, 32) as u32).filter(|&id| id > 0),
         border_offset: [i16_at(d, 38) as i32, i16_at(d, 36) as i32, i16_at(d, 40) as i32, i16_at(d, 34) as i32],
@@ -816,13 +835,8 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
         }
     }
 
-    // 다단: 구역 처음의 단 정의를 쓴다. 속성(u16) 2~9비트가 단 수, 다음 i16이 단 사이 간격.
-    let columns = recs
-        .iter()
-        .find(|r| r.tag == TAG_CTRL_HEADER && u32_at(r.data, 0) == CTRL_COLUMNS)
-        .map(|r| (bits(u16_at(r.data, 4) as u32, 2, 9), i16_at(r.data, 6) as i32))
-        .filter(|(count, _)| *count > 1)
-        .map(|(count, gap)| Columns { count, gap });
+    // 다단: 구역 처음의 단 정의를 쓴다
+    let columns = recs.iter().find(|r| r.tag == TAG_CTRL_HEADER && u32_at(r.data, 0) == CTRL_COLUMNS).and_then(|r| parse_columns(r.data));
 
     let decor = recs
         .iter()
@@ -840,12 +854,36 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
                 seen_first = true;
                 continue;
             }
-            let (count, gap) = (bits(u16_at(recs[c].data, 4) as u32, 2, 9), i16_at(recs[c].data, 6) as i32);
-            column_changes.push(ColumnChange { paragraph: k, columns: (count > 1).then_some(Columns { count, gap }) });
+            column_changes.push(ColumnChange { paragraph: k, columns: parse_columns(recs[c].data) });
         }
     }
 
-    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None, continuous: false }
+    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None, continuous: false, outline: None }
+}
+
+/// 단 정의(cold): 속성(u16: 2~9비트 단 수, 12비트 단 너비 같음) · 단 간격(i16) · [다른 너비면 단마다 너비(u16)]
+/// · 속성 윗부분(u16) · 구분선 종류(u8) · 굵기(u8) · 색(u32). 한 단이면 None.
+fn parse_columns(d: &[u8]) -> Option<Columns> {
+    let attr = u16_at(d, 4) as u32;
+    let count = bits(attr, 2, 9);
+    if count <= 1 {
+        return None;
+    }
+    let mut p = 8;
+    if bits(attr, 12, 12) == 0 {
+        p += count as usize * 2;
+    }
+    p += 2;
+    let line = if p + 6 <= d.len() {
+        line_style(u8_at(d, p) as u32).map(|style| Border {
+            style,
+            width: BORDER_WIDTHS.get(u8_at(d, p + 1) as usize).copied().unwrap_or(0.12),
+            color: color(u32_at(d, p + 2)).unwrap_or_else(|| "#000000".into()),
+        })
+    } else {
+        None
+    };
+    Some(Columns { count, gap: i16_at(d, 6) as i32, line })
 }
 
 /// 구역 정의(secd) 속성의 첫 쪽 감추기 · 쪽 테두리/배경(양쪽 · 짝수 · 홀수) · 바탕쪽(양쪽 · 홀수 · 짝수 순서)
@@ -1520,7 +1558,7 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
         cells.push((
             row,
             is_header,
-            Cell { list: Some(list_src(recs, &kids, list_at, paragraphs.len())), dirty: false,
+            Cell { list: Some(list_src(recs, &kids, list_at, paragraphs.len())), dirty: false, props: None, row_props: None,
                 col_span: col_span as u32,
                 row_span: row_span as u32,
                 width: cell_width,
@@ -1769,8 +1807,8 @@ mod tests {
     fn carries_headers_and_page_number_to_next_sections() {
         let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom, list: None };
         let mut sections = vec![
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None, continuous: false },
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None, continuous: false },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None, continuous: false, outline: None },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None, continuous: false, outline: None },
         ];
         sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
         carry_page_decorations(&mut sections);
@@ -1813,6 +1851,7 @@ mod tests {
             column_changes: vec![],
             sect: None,
             continuous: false,
+            outline: None,
         }];
         apply_numbering(&mut sections, &numbering, &[1]);
         let markers: Vec<_> = sections[0].paragraphs.iter().map(|p| p.marker.clone()).collect();
