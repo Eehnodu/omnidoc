@@ -7,6 +7,7 @@
 
 pub(crate) mod common;
 pub mod hwp;
+pub mod hwp_write;
 pub mod hwpx;
 pub mod hwpx_write;
 pub mod legacy;

@@ -36,15 +36,10 @@ async fn read_hwpx_document(path: PathBuf) -> Result<model::FlowDocument, String
 #[tauri::command]
 async fn save_hwpx_document(doc: model::FlowDocument, path: PathBuf) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let id = doc.source.ok_or("이 문서는 아직 HWPX로 저장할 수 없습니다. (HWP 문서 저장은 준비 중)")?;
+        let id = doc.source.ok_or("이 문서는 저장할 수 없습니다.")?;
         let original = packages::get(id).ok_or("원본 문서를 다시 열어 주세요. (열어 둔 지 오래되어 원본을 비웠습니다)")?;
         let bytes = formats::hwpx_write::write(&original, &doc, &images::bytes_of)?;
-        let tmp = path.with_extension("hwpx.omnidoc-tmp");
-        std::fs::write(&tmp, &bytes).map_err(|e| format!("저장하지 못했습니다: {e}"))?;
-        std::fs::rename(&tmp, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("저장하지 못했습니다: {e}")
-        })
+        write_atomically(&path, &bytes)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -52,9 +47,42 @@ async fn save_hwpx_document(doc: model::FlowDocument, path: PathBuf) -> Result<(
 
 #[tauri::command]
 async fn read_hwp_document(path: PathBuf) -> Result<model::FlowDocument, String> {
-    tauri::async_runtime::spawn_blocking(move || formats::hwp::read(&path).map(with_image_urls))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).map_err(|e| format!("파일을 열 수 없습니다: {e}"))?;
+        let mut doc = formats::hwp::read_from(std::io::Cursor::new(bytes.as_slice()))?;
+        // 배포용 문서는 보기 전용이라 원본을 들고 있지 않는다
+        if !doc.copy_protected {
+            doc.source = Some(packages::keep(bytes));
+        }
+        Ok(with_image_urls(doc))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 고친 문서를 HWP로 저장한다. 원본(처음 연 HWP)에서 고치지 않은 레코드는 그대로 옮긴다.
+#[tauri::command]
+async fn save_hwp_document(doc: model::FlowDocument, path: PathBuf) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = doc.source.ok_or("이 문서는 저장할 수 없습니다. (배포용 문서)")?;
+        let original = packages::get(id).ok_or("원본 문서를 다시 열어 주세요. (열어 둔 지 오래되어 원본을 비웠습니다)")?;
+        let bytes = formats::hwp_write::write(&original, &doc)?;
+        write_atomically(&path, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 같은 폴더에 임시 파일로 다 쓴 뒤 바꿔 넣는다 (쓰다가 실패해도 원래 파일이 깨지지 않게)
+fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".omnidoc-tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, bytes).map_err(|e| format!("저장하지 못했습니다: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("저장하지 못했습니다: {e}")
+    })
 }
 
 /// 문서에 넣을 그림 파일을 읽어 보관한다. 화면은 받은 열쇠로 그림을 그리고, 저장할 때 패키지에 넣는다.
@@ -114,6 +142,7 @@ pub fn run() {
             read_hwpx_document,
             read_hwp_document,
             save_hwpx_document,
+            save_hwp_document,
             load_image
         ])
         .run(tauri::generate_context!())

@@ -24,6 +24,11 @@ export function saveHwpxDocument(doc: FlowDocument, path: string): Promise<void>
   return invoke<void>("save_hwpx_document", { doc, path });
 }
 
+/** 고친 HWP 문서를 HWP로 저장한다. 원본에서 고치지 않은 레코드는 그대로 옮긴다. */
+export function saveHwpDocument(doc: FlowDocument, path: string): Promise<void> {
+  return invoke<void>("save_hwp_document", { doc, path });
+}
+
 /** 그림 파일을 읽어 보관하고 열쇠와 픽셀 크기를 받는다 */
 export function loadImage(path: string): Promise<{ image: string; width: number; height: number }> {
   return invoke("load_image", { path });

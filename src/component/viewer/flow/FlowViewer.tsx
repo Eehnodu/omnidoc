@@ -3,7 +3,7 @@ import { Search, ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
-import { saveHwpxDocument } from "../../../api/document";
+import { saveHwpDocument, saveHwpxDocument } from "../../../api/document";
 import { DocumentInfo } from "../../../types/document";
 import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Shape, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -113,13 +113,14 @@ function FlowEditorView({ info, initial, onStatus }: { info: DocumentInfo; initi
   }, [notice]);
 
   const save = useCallback(async () => {
-    if (info.format !== "hwpx" || editor.doc.source == null) {
-      setNotice("HWP 문서 저장은 준비 중이에요. HWPX 문서는 저장할 수 있어요.");
+    if (editor.doc.source == null) {
+      setNotice("이 문서는 저장할 수 없어요. (배포용 문서)");
       return;
     }
     setNotice("저장하는 중…");
     try {
-      await saveHwpxDocument(editor.doc, info.path);
+      if (info.format === "hwp") await saveHwpDocument(editor.doc, info.path);
+      else await saveHwpxDocument(editor.doc, info.path);
       editor.markSaved();
       setNotice("저장했어요");
     } catch (e) {

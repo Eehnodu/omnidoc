@@ -132,6 +132,7 @@ export function installMockTauri() {
           g.fillRect(0, 0, 240, 120);
           return { image: canvas.toDataURL("image/png"), width: 240, height: 120 };
         }
+        case "save_hwp_document":
         case "save_hwpx_document":
           // 브라우저 미리보기에서는 파일을 쓰지 않고, 확인용으로 마지막 저장 요청만 남긴다
           (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;

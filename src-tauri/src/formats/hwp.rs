@@ -90,6 +90,7 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
     }
 
     let doc_info = header.unpack(read_stream(&mut cfb, "/DocInfo")?)?;
+    PART.with(|p| p.set(HEADER_PART));
     let mut info = DocInfo::parse(&records(&doc_info)?, &header)?;
 
     // 스타일 표는 문서로 옮기고, 번호 정의 · 그림 목록은 아래에서 더 쓴다
@@ -116,9 +117,11 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<FlowDocument, String> {
         }
         let data = header.unpack(raw)?;
         let recs = records(&data)?;
+        PART.with(|p| p.set(i + 1));
         outline_ids.push(outline_numbering_id(&recs) as u32);
         doc.sections.push(parse_section(&recs, &header));
     }
+    PART.with(|p| p.set(HEADER_PART));
     if doc.sections.is_empty() {
         return Err("본문(BodyText)이 없는 문서입니다.".into());
     }
@@ -259,16 +262,21 @@ impl FileHeader {
     }
 }
 
-struct Record<'a> {
-    tag: u16,
-    level: u16,
-    data: &'a [u8],
+pub(super) struct Record<'a> {
+    pub(super) tag: u16,
+    pub(super) level: u16,
+    pub(super) data: &'a [u8],
+    /// 레코드 머리가 시작하는 바이트 위치 (풀어 둔 스트림 기준)
+    pub(super) start: usize,
+    /// 데이터가 끝나는 위치
+    pub(super) end: usize,
 }
 
-fn records(data: &[u8]) -> Result<Vec<Record<'_>>, String> {
+pub(super) fn records(data: &[u8]) -> Result<Vec<Record<'_>>, String> {
     let mut out = Vec::new();
     let mut pos = 0;
     while pos + 4 <= data.len() {
+        let start = pos;
         let head = u32_at(data, pos);
         pos += 4;
         let tag = (head & 0x3FF) as u16;
@@ -282,7 +290,7 @@ fn records(data: &[u8]) -> Result<Vec<Record<'_>>, String> {
             pos += 4;
         }
         let end = pos.checked_add(size).filter(|&e| e <= data.len()).ok_or("레코드 크기가 잘못된 문서입니다.")?;
-        out.push(Record { tag, level, data: &data[pos..end] });
+        out.push(Record { tag, level, data: &data[pos..end], start, end });
         pos = end;
     }
     Ok(out)
@@ -303,6 +311,29 @@ fn children(recs: &[Record], i: usize) -> Vec<usize> {
     let end = subtree_end(recs, i);
     let level = recs[i].level + 1;
     (i + 1..end).filter(|&j| recs[j].level == level).collect()
+}
+
+// ───────── 원본 위치 ─────────
+
+thread_local! {
+    /// 지금 읽는 스트림 (Src.part): 0 = DocInfo, 1.. = 구역
+    static PART: std::cell::Cell<u32> = const { std::cell::Cell::new(HEADER_PART) };
+}
+
+/// 문단 안 인라인 컨트롤(필드 끝 등, CTRL_HEADER가 없는 8글자)의 위치는 이 표시를 단 part로 둔다
+pub(super) const INLINE_CTRL: u32 = 0x8000_0000;
+
+/// i번 레코드와 그 자식들의 바이트 범위
+fn rec_src(recs: &[Record], i: usize) -> Src {
+    let end = subtree_end(recs, i);
+    Src { part: PART.with(|p| p.get()), start: recs[i].start as u32, end: recs[end - 1].end as u32 }
+}
+
+/// 문단 목록: 목록 머리(LIST_HEADER)부터 마지막 문단 끝까지
+fn list_src(recs: &[Record], kids: &[usize], lh: usize, count: usize) -> Src {
+    let paras: Vec<usize> = kids[lh + 1..].iter().copied().filter(|&j| recs[j].tag == TAG_PARA_HEADER).take(count).collect();
+    let last = paras.last().map(|&j| subtree_end(recs, j) - 1).unwrap_or(kids[lh]);
+    Src { part: PART.with(|p| p.get()), start: recs[kids[lh]].start as u32, end: recs[last].end as u32 }
 }
 
 // ───────── 바이트 읽기 ─────────
@@ -372,6 +403,10 @@ impl DocInfo {
         let mut border_fills = std::collections::BTreeMap::new();
         let mut char_shapes: Vec<&[u8]> = Vec::new();
         let mut para_shapes: Vec<&[u8]> = Vec::new();
+        let mut char_srcs: Vec<Src> = Vec::new();
+        let mut para_srcs: Vec<Src> = Vec::new();
+        let mut fill_srcs: Vec<Src> = Vec::new();
+        let src = |r: &Record| Src { part: HEADER_PART, start: r.start as u32, end: r.end as u32 };
         let mut bullets: Vec<String> = Vec::new();
         let mut numberings = Vec::new();
         let mut tab_defs: Vec<(Vec<TabStop>, bool)> = Vec::new();
@@ -391,14 +426,21 @@ impl DocInfo {
                 }
                 TAG_BORDER_FILL => {
                     border_fills.insert(border_fills.len() as u32 + 1, parse_border_fill(d));
+                    fill_srcs.push(src(r));
                 }
-                TAG_CHAR_SHAPE => char_shapes.push(d),
+                TAG_CHAR_SHAPE => {
+                    char_shapes.push(d);
+                    char_srcs.push(src(r));
+                }
                 TAG_BULLET => {
                     // 문단 머리 정보 12바이트 뒤에 글머리표 문자
                     let ch = char::from_u32(u16_at(d, 12) as u32).unwrap_or('•');
                     bullets.push(ch.to_string());
                 }
-                TAG_PARA_SHAPE => para_shapes.push(d),
+                TAG_PARA_SHAPE => {
+                    para_shapes.push(d);
+                    para_srcs.push(src(r));
+                }
                 TAG_NUMBERING => numberings.push(parse_numbering(d, header)),
                 TAG_TAB_DEF => tab_defs.push(parse_tab_def(d)),
                 _ => {}
@@ -415,13 +457,18 @@ impl DocInfo {
         let char_styles = char_shapes
             .iter()
             .enumerate()
-            .map(|(i, d)| (i as u32, parse_char_shape(d, &font)))
+            .map(|(i, d)| {
+                let mut style = parse_char_shape(d, &font);
+                style.src = char_srcs.get(i).copied();
+                (i as u32, style)
+            })
             .collect();
         let para_styles = para_shapes
             .iter()
             .enumerate()
             .map(|(i, d)| {
                 let mut style = parse_para_shape(d, header, &bullets);
+                style.src = para_srcs.get(i).copied();
                 // 탭 정의 번호(u16 @28)는 0부터
                 if let Some((tabs, auto_right)) = tab_defs.get(u16_at(d, 28) as usize) {
                     style.tabs = tabs.clone();
@@ -444,6 +491,9 @@ impl DocInfo {
             definitions: numberings.into_iter().enumerate().map(|(i, levels)| (i as u32 + 1, levels)).collect(),
         };
 
+        for (k, fill) in border_fills.values_mut().enumerate() {
+            fill.src = fill_srcs.get(k).copied();
+        }
         Ok(Self { numbering, char_styles, para_styles, border_fills, bin_data })
     }
 }
@@ -672,6 +722,7 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
                 let kids = children(recs, c);
                 let lh = kids.iter().position(|&j| recs[j].tag == TAG_LIST_HEADER);
                 let paragraphs = lh.map(|lh| list_paragraphs(recs, &kids, lh, header)).unwrap_or_default();
+                let list = lh.map(|lh| list_src(recs, &kids, lh, paragraphs.len()));
                 // 문단 목록 머리 속성 5~6비트: 세로 정렬
                 let v_align = match lh.map(|lh| bits(u32_at(recs[kids[lh]].data, 4), 5, 6)) {
                     Some(1) => VAlign::Middle,
@@ -680,7 +731,7 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
                     _ => VAlign::Top,
                 };
                 let target = if id == CTRL_HEADER_TEXT { &mut headers } else { &mut footers };
-                target.push(HeaderFooter { apply, paragraphs, v_align, list: None });
+                target.push(HeaderFooter { apply, paragraphs, v_align, list });
             }
             CTRL_PAGE_NUMBER => page_number = parse_page_number(d),
             _ => {}
@@ -772,6 +823,8 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
         .map(|&j| recs[j].data.chunks_exact(8).map(|c| (u32_at(c, 0), u32_at(c, 4))).collect())
         .unwrap_or_default();
     let ctrls: Vec<usize> = kids.iter().copied().filter(|&j| recs[j].tag == TAG_CTRL_HEADER).collect();
+    // 글자 레코드 데이터의 시작 위치 (인라인 컨트롤 위치를 적는 데 쓴다)
+    let text_at = kids.iter().find(|&&j| recs[j].tag == TAG_PARA_TEXT).map(|&j| recs[j].end - recs[j].data.len()).unwrap_or(0);
 
     let char_style_at = |pos: u32| shapes.iter().take_while(|(start, _)| *start <= pos).last().map(|s| s.1).unwrap_or(0);
 
@@ -833,8 +886,15 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                     link = None;
                 }
                 let extended = matches!(code, 1 | 2 | 3 | 11 | 12 | 14..=18 | 21..=23);
+                if !extended && code != 9 {
+                    // 필드 끝 등 인라인 컨트롤은 그리지 않지만 저장할 때 그대로 옮긴다 (글자 레코드 안 16바이트)
+                    flush(&mut run, run_style, &mut inlines, &link);
+                    let at = (text_at + k * 2) as u32;
+                    inlines.push(Inline::Hidden { src: Src { part: PART.with(|p| p.get()) | INLINE_CTRL, start: at, end: at + 16 } });
+                }
                 if extended {
                     if let Some(&c) = ctrls.get(next_ctrl) {
+                        let before = inlines.len();
                         let d = recs[c].data;
                         match u32_at(d, 0) {
                             CTRL_TABLE | CTRL_GSO | CTRL_EQUATION => {
@@ -882,14 +942,26 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                             id @ (CTRL_FOOTNOTE | CTRL_ENDNOTE) => {
                                 flush(&mut run, run_style, &mut inlines, &link);
                                 let kids = children(recs, c);
-                                let paragraphs = kids
-                                    .iter()
-                                    .position(|&j| recs[j].tag == TAG_LIST_HEADER)
-                                    .map(|lh| list_paragraphs(recs, &kids, lh, header))
-                                    .unwrap_or_default();
-                                inlines.push(Inline::Note { src: None, list: None, style: run_style, endnote: id == CTRL_ENDNOTE, paragraphs });
+                                let lh = kids.iter().position(|&j| recs[j].tag == TAG_LIST_HEADER);
+                                let paragraphs = lh.map(|lh| list_paragraphs(recs, &kids, lh, header)).unwrap_or_default();
+                                let list = lh.map(|lh| list_src(recs, &kids, lh, paragraphs.len()));
+                                inlines.push(Inline::Note { src: None, list, style: run_style, endnote: id == CTRL_ENDNOTE, paragraphs });
                             }
                             _ => {}
+                        }
+                        // 컨트롤 하나: 개체가 생겼으면 원본 위치를 달고, 아니면 그리지 않는 조각으로 남긴다
+                        if inlines.len() == before {
+                            flush(&mut run, run_style, &mut inlines, &link);
+                            inlines.push(Inline::Hidden { src: rec_src(recs, c) });
+                        } else if inlines.len() == before + 1 {
+                            let src = Some(rec_src(recs, c));
+                            match inlines.last_mut() {
+                                Some(Inline::Table(t)) => t.src = src,
+                                Some(Inline::Shape(sh)) => sh.src = src,
+                                Some(Inline::Equation(e)) => e.src = src,
+                                Some(Inline::AutoNumber { src: s, .. }) | Some(Inline::Note { src: s, .. }) => *s = src,
+                                _ => {}
+                            }
                         }
                     }
                     next_ctrl += 1;
@@ -907,6 +979,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
     let mut para = Paragraph::new(style, char_style_at(0), breaks & 0b0100 != 0, inlines);
     para.page_number_reset = new_page_number;
     para.hide = hide;
+    para.src = Some(rec_src(recs, i));
     para
 }
 
@@ -1113,7 +1186,7 @@ fn parse_shape(recs: &[Record], i: usize, top_level: bool, header: &FileHeader) 
         let l = recs[kids[lh_pos]].data;
         let attr = u32_at(l, 4);
         let paragraphs = list_paragraphs(recs, &kids, lh_pos, header);
-        TextBox { list: None,
+        TextBox { list: Some(list_src(recs, &kids, lh_pos, paragraphs.len())),
             paragraphs,
             // 왼쪽 · 오른쪽 · 위 · 아래 (i16)
             padding: [i16_at(l, 12) as i32, i16_at(l, 10) as i32, i16_at(l, 14) as i32, i16_at(l, 8) as i32],
@@ -1217,6 +1290,7 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
         let is_header = list_attr & (1 << 18) != 0;
         let border = u16_at(l, 32);
 
+        let list_at = idx - 1;
         let mut paragraphs = Vec::new();
         while paragraphs.len() < para_count && idx < kids.len() && recs[kids[idx]].tag == TAG_PARA_HEADER {
             let mut p = parse_paragraph(recs, kids[idx], header);
@@ -1234,7 +1308,7 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
         cells.push((
             row,
             is_header,
-            Cell { list: None, dirty: false,
+            Cell { list: Some(list_src(recs, &kids, list_at, paragraphs.len())), dirty: false,
                 col_span: col_span as u32,
                 row_span: row_span as u32,
                 width: cell_width,
@@ -1382,8 +1456,8 @@ mod tests {
         eq.extend(0x0000FFu32.to_le_bytes());
         eq.extend(86i16.to_le_bytes());
         let recs = [
-            Record { tag: TAG_CTRL_HEADER, level: 1, data: &ctrl },
-            Record { tag: TAG_EQEDIT, level: 2, data: &eq },
+            Record { tag: TAG_CTRL_HEADER, level: 1, data: &ctrl, start: 0, end: 0 },
+            Record { tag: TAG_EQEDIT, level: 2, data: &eq, start: 0, end: 0 },
         ];
         let header = FileHeader { version: 0x05000000, compressed: false, password: false, distribution: false };
         let Some(Inline::Equation(e)) = parse_object(&recs, 0, 3, &header) else { panic!("수식이 아닙니다") };
