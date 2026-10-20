@@ -333,6 +333,12 @@ export function typeStyled(doc: FlowDocument, sel: Selection, text: string, patc
   return { doc: styled.doc, sel: r.sel };
 }
 
+/** 커서가 든 구역의 편집 용지(크기 · 방향 · 여백)를 바꾼다 */
+export function setPage(doc: FlowDocument, sel: Selection, page: Section["page"]): EditResult {
+  const s = Number(sel.focus.path.split(/[/:]/)[0]) || 0;
+  return { doc: { ...doc, sections: doc.sections.map((sec, k) => (k === s ? { ...sec, page } : sec)) }, sel };
+}
+
 /** Shift+Enter: 문단은 그대로 두고 줄만 바꾼다 */
 export function lineBreak(doc: FlowDocument, sel: Selection): EditResult {
   const { doc: d, pos } = deleteSelection(doc, sel);

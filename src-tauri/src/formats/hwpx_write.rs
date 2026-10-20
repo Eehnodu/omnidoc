@@ -174,9 +174,14 @@ impl Ctx<'_> {
 
     fn section_xml(&self, index: usize, section: &Section) -> Result<String, String> {
         let text = &self.parts[index + 1];
-        let Some(list) = section.list else { return Ok(text.clone()) };
-        let whole = Src { part: index as u32 + 1, start: 0, end: text.len() as u32 };
-        self.splice(whole, vec![(list, self.paragraphs_xml(&section.paragraphs)?)])
+        let xml = match section.list {
+            Some(list) => {
+                let whole = Src { part: index as u32 + 1, start: 0, end: text.len() as u32 };
+                self.splice(whole, vec![(list, self.paragraphs_xml(&section.paragraphs)?)])?
+            }
+            None => text.clone(),
+        };
+        Ok(patch_page(&xml, &section.page))
     }
 
     fn paragraphs_xml(&self, paragraphs: &[Paragraph]) -> Result<String, String> {
@@ -615,6 +620,45 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
     Ok(header)
 }
 
+/// 용지 크기 · 방향 · 여백을 모델에 맞춘다. 원본과 같으면 건드리지 않는다.
+/// HWPX는 용지를 세로 기준 크기로 두고 landscape="NARROWLY"이면 가로로 눕힌다.
+fn patch_page(xml: &str, page: &Page) -> String {
+    let Some(start) = xml.find("<hp:pagePr") else { return xml.to_string() };
+    let Some(end) = xml[start..].find("</hp:pagePr>").map(|e| start + e) else { return xml.to_string() };
+    let block = &xml[start..end];
+    let tag_end = block.find('>').map_or(block.len(), |e| e + 1);
+    let tag = &block[..tag_end];
+    let num = |t: &str, k: &str| attr_in_tag(t, k).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+
+    // 원본이 뜻하는 화면 크기 (파서와 같은 규칙)
+    let (mut w, mut h) = (num(tag, "width"), num(tag, "height"));
+    if attr_in_tag(tag, "landscape").as_deref() == Some("NARROWLY") && w < h {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let margin_at = block.find("<hp:margin");
+    let margin_tag = margin_at.map(|m| &block[m..m + block[m..].find('>').map_or(0, |e| e + 1)]);
+    let m = &page.margin;
+    let same_margin = margin_tag.is_some_and(|t| {
+        [("left", m.left), ("right", m.right), ("top", m.top), ("bottom", m.bottom), ("header", m.header), ("footer", m.footer)]
+            .iter()
+            .all(|(k, v)| num(t, k) == *v)
+    });
+    if w == page.width && h == page.height && same_margin {
+        return xml.to_string();
+    }
+
+    let landscape = page.width > page.height;
+    let (pw, ph) = if landscape { (page.height, page.width) } else { (page.width, page.height) };
+    let mut new_tag = set_attr(tag, "landscape", if landscape { "NARROWLY" } else { "WIDELY" });
+    new_tag = set_attr(&new_tag, "width", &pw.to_string());
+    new_tag = set_attr(&new_tag, "height", &ph.to_string());
+    let mut rest = block[tag_end..].to_string();
+    for (k, v) in [("left", m.left), ("right", m.right), ("top", m.top), ("bottom", m.bottom), ("header", m.header), ("footer", m.footer)] {
+        rest = set_attr_all(&rest, "hp:margin", k, &v.to_string());
+    }
+    format!("{}{}{}{}", &xml[..start], new_tag, rest, &xml[end..])
+}
+
 /// 편집으로 넣은 그림 (글자처럼 취급, 원래 크기 대비 늘이고 줄인 크기)
 fn picture_xml(image: &str, s: &Shape) -> String {
     let (w, h) = (s.width.max(1), s.height.max(1));
@@ -834,6 +878,24 @@ mod tests {
 
     fn no_images(_: &str) -> Option<(String, Vec<u8>)> {
         None
+    }
+
+    #[test]
+    fn changes_paper_and_margins() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        // A4 가로, 왼쪽 여백 20mm
+        let page = &mut doc.sections[0].page;
+        std::mem::swap(&mut page.width, &mut page.height);
+        page.margin.left = 5669;
+        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
+        assert_eq!((back.sections[0].page.width, back.sections[0].page.height), (84186, 59528));
+        assert_eq!(back.sections[0].page.margin.left, 5669);
+
+        // 그대로 두면 구역 정의도 그대로
+        let same = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let xml = "<hp:pagePr landscape=\"WIDELY\" width=\"59528\" height=\"84186\"><hp:margin header=\"4252\" footer=\"4252\" gutter=\"0\" left=\"8504\" right=\"8504\" top=\"5668\" bottom=\"4252\"/></hp:pagePr>";
+        assert_eq!(patch_page(xml, &same.sections[0].page), xml);
     }
 
     #[test]

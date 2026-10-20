@@ -5,6 +5,7 @@ import {
   AlignLeft,
   AlignRight,
   Bold,
+  FileText,
   ImagePlus,
   Italic,
   List,
@@ -19,8 +20,8 @@ import {
   Undo2,
 } from "lucide-react";
 import { CharStyle, ParaStyle } from "../../../../types/flow";
-import { CharDialog, FONTS, looksSerif, ParaDialog } from "./Dialogs";
-import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, isCollapsed } from "./model";
+import { CharDialog, FONTS, looksSerif, PageDialog, ParaDialog } from "./Dialogs";
+import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, isCollapsed, setPage } from "./model";
 import { Editor } from "./useEditor";
 import TableMenu from "./TableMenu";
 import { insertPicture } from "./objects";
@@ -41,10 +42,16 @@ const BULLET_INDENT = 1500;
 /** 한컴독스 리본의 [편집] 탭에 해당하는 도구: 저장 · 되돌리기 · 글자 모양 · 문단 모양 */
 export default function EditRibbon({ editor, onSave, refocus }: Props) {
   const sel = editor.sel;
-  const [dialog, setDialog] = useState<"char" | "para" | null>(null);
+  const [dialog, setDialog] = useState<"char" | "para" | "page" | null>(null);
   // 한글과 같은 단축키: Alt+L 글자 모양, Alt+T 문단 모양
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // F7: 편집 용지
+      if (e.key === "F7" && !e.altKey && !e.ctrlKey) {
+        e.preventDefault();
+        setDialog("page");
+        return;
+      }
       if (!e.altKey || e.ctrlKey || e.metaKey) return;
       const k = e.key.toLowerCase();
       if (k === "l" || k === "t") {
@@ -193,6 +200,9 @@ export default function EditRibbon({ editor, onSave, refocus }: Props) {
           <Pilcrow size={16} />
         </Tool>
         <span className="ribbon__sep" />
+        <Tool label="편집 용지 (F7)" onClick={() => setDialog("page")} disabled={!sel}>
+          <FileText size={16} />
+        </Tool>
         <TableMenu editor={editor} refocus={refocus} />
         <Tool
           label="그림 넣기"
@@ -224,6 +234,20 @@ export default function EditRibbon({ editor, onSave, refocus }: Props) {
             setDialog(null);
             if (Object.keys(patch).length) setChar(patch);
             else refocus();
+          }}
+        />
+      )}
+      {dialog === "page" && sel && (
+        <PageDialog
+          page={editor.doc.sections[Number(sel.focus.path.split(/[/:]/)[0]) || 0].page}
+          onClose={() => {
+            setDialog(null);
+            refocus();
+          }}
+          onApply={(page) => {
+            setDialog(null);
+            editor.apply((d, s) => setPage(d, s, page));
+            refocus();
           }}
         />
       )}

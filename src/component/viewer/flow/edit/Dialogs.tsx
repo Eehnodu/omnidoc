@@ -3,7 +3,7 @@
  */
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
-import { CharStyle, ParaStyle } from "../../../../types/flow";
+import { CharStyle, Page, ParaStyle } from "../../../../types/flow";
 
 export const FONTS = [
   "함초롬바탕",
@@ -243,6 +243,104 @@ export function ParaDialog({ style, onApply, onClose }: { style: ParaStyle; onAp
           <input type="checkbox" checked={v.pageBreakBefore} onChange={(e) => set({ pageBreakBefore: e.target.checked })} />
           문단 앞에서 항상 쪽 나눔
         </label>
+      </div>
+    </Modal>
+  );
+}
+
+// ───────── 편집 용지 (F7) ─────────
+
+/** 1mm = 7200 / 25.4 HWPUNIT */
+const MM = 7200 / 25.4;
+
+const PAPERS: { name: string; w: number; h: number }[] = [
+  { name: "A4", w: 210, h: 297 },
+  { name: "A3", w: 297, h: 420 },
+  { name: "A5", w: 148, h: 210 },
+  { name: "B4", w: 257, h: 364 },
+  { name: "B5", w: 182, h: 257 },
+  { name: "Letter", w: 215.9, h: 279.4 },
+  { name: "Legal", w: 215.9, h: 355.6 },
+];
+
+export function PageDialog({ page, onApply, onClose }: { page: Page; onApply: (page: Page) => void; onClose: () => void }) {
+  const mm = (hwp: number) => Math.round((hwp / MM) * 10) / 10;
+  const hwp = (v: number) => Math.round(v * MM);
+  const landscapeNow = page.width > page.height;
+  const [short, long] = [Math.min(page.width, page.height), Math.max(page.width, page.height)];
+  const [paper, setPaper] = useState(() => {
+    const hit = PAPERS.find((p) => Math.abs(hwp(p.w) - short) < 30 && Math.abs(hwp(p.h) - long) < 30);
+    return hit?.name ?? "custom";
+  });
+  const [size, setSize] = useState({ w: mm(short), h: mm(long) });
+  const [landscape, setLandscape] = useState(landscapeNow);
+  const [margin, setMargin] = useState(() => Object.fromEntries(Object.entries(page.margin).map(([k, v]) => [k, mm(v)])) as Record<keyof Page["margin"], number>);
+  const apply = () => {
+    const [w, h] = [hwp(size.w), hwp(size.h)];
+    onApply({
+      width: landscape ? Math.max(w, h) : Math.min(w, h),
+      height: landscape ? Math.min(w, h) : Math.max(w, h),
+      margin: Object.fromEntries(Object.entries(margin).map(([k, v]) => [k, hwp(v)])) as Page["margin"],
+    });
+  };
+  const mmInput = (value: number, onChange: (v: number) => void) => (
+    <span className="dialog__unit">
+      <input type="number" value={value} step={0.5} min={0} onChange={(e) => onChange(Number(e.target.value))} />
+      mm
+    </span>
+  );
+  const labels: [keyof Page["margin"], string][] = [
+    ["top", "위쪽"],
+    ["bottom", "아래쪽"],
+    ["left", "왼쪽"],
+    ["right", "오른쪽"],
+    ["header", "머리말"],
+    ["footer", "꼬리말"],
+  ];
+  return (
+    <Modal title="편집 용지" onClose={onClose} onApply={apply}>
+      <div className="dialog__grid">
+        <Field label="용지 종류">
+          <select
+            value={paper}
+            onChange={(e) => {
+              setPaper(e.target.value);
+              const hit = PAPERS.find((p) => p.name === e.target.value);
+              if (hit) setSize({ w: hit.w, h: hit.h });
+            }}
+          >
+            {PAPERS.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name} ({p.w} × {p.h} mm)
+              </option>
+            ))}
+            <option value="custom">사용자 정의</option>
+          </select>
+        </Field>
+        <Field label="폭 × 길이">
+          <span className="dialog__inline">
+            {mmInput(size.w, (w) => {
+              setPaper("custom");
+              setSize((s) => ({ ...s, w }));
+            })}
+            ×
+            {mmInput(size.h, (h) => {
+              setPaper("custom");
+              setSize((s) => ({ ...s, h }));
+            })}
+          </span>
+        </Field>
+        <Field label="용지 방향">
+          <select value={landscape ? "landscape" : "portrait"} onChange={(e) => setLandscape(e.target.value === "landscape")}>
+            <option value="portrait">세로</option>
+            <option value="landscape">가로</option>
+          </select>
+        </Field>
+        {labels.map(([k, label]) => (
+          <Field key={k} label={`${label} 여백`}>
+            {mmInput(margin[k], (v) => setMargin((m) => ({ ...m, [k]: v })))}
+          </Field>
+        ))}
       </div>
     </Modal>
   );
