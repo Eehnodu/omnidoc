@@ -29,6 +29,7 @@ import {
   currentCharStyle,
 } from "./model";
 import { Editor } from "./useEditor";
+import { moveCell } from "./table";
 
 interface Props {
   editor: Editor;
@@ -311,7 +312,13 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
         if (e.shiftKey) return stop(e, () => run(lineBreak));
         return stop(e, () => run(enter));
       case "Tab":
-        return stop(e, () => run((d, s) => typeText(d, s, "\t")));
+        // 표 안에서는 다음 · 앞 칸으로 (마지막 칸에서 Tab이면 줄 추가), 밖에서는 탭 글자
+        return stop(e, () => {
+          const moved = moveCell(docRef.current, sel, e.shiftKey ? -1 : 1);
+          if (moved && moved.doc === docRef.current) setSel(moved.sel);
+          else if (moved) run(() => moved);
+          else run((d, s) => typeText(d, s, "\t"));
+        });
       case "Escape":
         return stop(e, () => setSel(caret(sel.focus)));
     }

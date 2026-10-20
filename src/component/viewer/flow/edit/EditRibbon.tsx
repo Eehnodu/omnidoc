@@ -21,6 +21,7 @@ import { CharStyle, ParaStyle } from "../../../../types/flow";
 import { CharDialog, FONTS, looksSerif, ParaDialog } from "./Dialogs";
 import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, isCollapsed } from "./model";
 import { Editor } from "./useEditor";
+import TableMenu from "./TableMenu";
 
 interface Props {
   editor: Editor;
@@ -188,6 +189,8 @@ export default function EditRibbon({ editor, onSave, refocus }: Props) {
         <Tool label="문단 모양 (Alt+T)" onClick={() => setDialog("para")} disabled={!para}>
           <Pilcrow size={16} />
         </Tool>
+        <span className="ribbon__sep" />
+        <TableMenu editor={editor} refocus={refocus} />
       </div>
 
       {dialog === "char" && char && (

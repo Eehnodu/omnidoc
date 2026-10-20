@@ -820,3 +820,79 @@
   background: var(--accent);
   color: #fff;
 }
+
+/* ───────── 리본 펼침 메뉴 (표 등) ───────── */
+
+.menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.menu__panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+}
+
+.menu__title {
+  padding: 2px 4px 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.menu__sep {
+  height: 1px;
+  margin: 6px 0;
+  background: var(--border);
+}
+
+.menu__item {
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu__item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.menu__item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.table-picker {
+  display: grid;
+  grid-template-columns: repeat(10, 18px);
+  gap: 2px;
+}
+
+.table-picker__cell {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  background: var(--bg-sunken);
+  cursor: pointer;
+}
+
+.table-picker__cell.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}

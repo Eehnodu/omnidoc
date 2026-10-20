@@ -196,6 +196,8 @@ export interface Table {
   clip?: { from: number; to?: number; header: number };
   /** (화면 전용) 쪽에서 잘린 표 조각의 행마다 원래 행 번호 (편집 경로용) */
   rowIndex?: number[];
+  /** 줄 · 칸을 넣거나 지우거나 셀을 합쳐 구조가 바뀐 표 (저장할 때 통째로 새로 쓴다) */
+  dirty?: boolean;
 }
 
 export interface Cell {
@@ -271,4 +273,6 @@ export interface BorderFill {
   top: Border | null;
   bottom: Border | null;
   background: string | null;
+  /** 원본 정의 위치. 편집으로 새로 만든 테두리/배경은 없다 */
+  src?: Src;
 }

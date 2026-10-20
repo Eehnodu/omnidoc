@@ -251,7 +251,9 @@ fn parse_header(header: &Document, doc: &mut FlowDocument) -> Numbering {
 
     for bf in header.descendants().filter(|n| is(n, NS_HH, "borderFill")) {
         let Some(id) = attr_u32(bf, "id") else { continue };
-        doc.border_fills.insert(id, parse_border_fill(bf));
+        let mut fill = parse_border_fill(bf);
+        fill.src = Some(src_of(bf));
+        doc.border_fills.insert(id, fill);
     }
 
     // 문단 번호 정의: numbering > paraHead(수준 1부터 · 번호 모양 · 시작 번호 · 형식 "^1.")
@@ -437,6 +439,7 @@ fn parse_border_fill(bf: Node) -> BorderFill {
         top: border("topBorder"),
         bottom: border("bottomBorder"),
         background,
+        src: None,
     }
 }
 
@@ -1059,7 +1062,7 @@ fn parse_table(tbl: Node, para_styles: &BTreeMap<u32, ParaStyle>) -> Table {
         rows.push(cells);
     }
 
-    Table { src: None,
+    Table { src: None, dirty: false,
         width,
         col_widths: resolve_col_widths(col_widths, &spans, width),
         border_fill: attr_u32(tbl, "borderFillIDRef"),

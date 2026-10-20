@@ -629,7 +629,7 @@ fn parse_border_fill(d: &[u8]) -> BorderFill {
     } else {
         None
     };
-    BorderFill { left: border(0), right: border(1), top: border(2), bottom: border(3), background }
+    BorderFill { left: border(0), right: border(1), top: border(2), bottom: border(3), background, src: None }
 }
 
 // ───────── BodyText ─────────
@@ -1259,7 +1259,7 @@ fn parse_table(recs: &[Record], c: usize, width: i32, header: &FileHeader) -> Op
         rows[r].push(cell);
     }
 
-    Some(Table { src: None,
+    Some(Table { src: None, dirty: false,
         width,
         col_widths: resolve_col_widths(col_widths, &spans, width),
         border_fill: (table_border > 0).then_some(table_border as u32),

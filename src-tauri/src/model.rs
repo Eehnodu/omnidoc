@@ -454,6 +454,9 @@ pub struct Table {
     pub caption: Option<Caption>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src: Option<Src>,
+    /// 줄 · 칸을 넣거나 지우거나 셀을 합쳐 구조가 바뀐 표 (저장할 때 표를 통째로 새로 쓴다)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dirty: bool,
 }
 
 /// 표 · 그림 캡션
@@ -607,9 +610,12 @@ pub struct BorderFill {
     pub top: Option<Border>,
     pub bottom: Option<Border>,
     pub background: Option<String>,
+    /// 원본 정의 위치. 편집으로 새로 만든 테두리/배경은 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<Src>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Border {
     pub style: BorderStyle,

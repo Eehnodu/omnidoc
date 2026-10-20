@@ -123,6 +123,11 @@ impl Ctx<'_> {
 
     /// 개체(표 · 도형 · 각주 …)의 XML. 안쪽 문단 목록을 바꿔 끼운다.
     fn object_xml(&self, inline: &Inline) -> Result<String, String> {
+        if let Inline::Table(t) = inline {
+            if t.src.is_none() || t.dirty {
+                return self.table_xml(t);
+            }
+        }
         let Some(src) = inline_src(inline) else { return Ok(String::new()) };
         let mut reps = Vec::new();
         match inline {
@@ -141,6 +146,97 @@ impl Ctx<'_> {
             _ => {}
         }
         self.splice(src, reps)
+    }
+
+    /// 표를 모델에서 통째로 쓴다. 원본이 있으면 표 속성 · 크기 · 위치 · 캡션(첫 줄 앞까지)은 원본을 이어받는다.
+    fn table_xml(&self, t: &Table) -> Result<String, String> {
+        let rows = t.rows.len();
+        let cols = t.col_widths.len().max(1);
+        let height: i32 = t
+            .rows
+            .iter()
+            .map(|row| row.iter().filter(|c| c.row_span <= 1).map(|c| c.height).max().unwrap_or(1000))
+            .sum();
+        let fill = t.border_fill.unwrap_or(0);
+        let mut out = match t.src {
+            Some(src) => {
+                let text = self.slice(src)?;
+                let head_len = text.find("<hp:tr").unwrap_or_else(|| text.rfind("</hp:tbl>").unwrap_or(text.len()));
+                let head_src = Src { part: src.part, start: src.start, end: src.start + head_len as u32 };
+                let mut reps = Vec::new();
+                if let Some(caption) = &t.caption {
+                    self.paragraph_reps(&caption.paragraphs, &mut reps)?;
+                }
+                let head = self.splice(head_src, reps)?;
+                let tag_end = head.find('>').map_or(head.len(), |e| e + 1);
+                let mut tag = head[..tag_end].to_string();
+                tag = set_attr(&tag, "rowCnt", &rows.to_string());
+                tag = set_attr(&tag, "colCnt", &cols.to_string());
+                let rest = set_attr_all(&head[tag_end..], "hp:sz", "width", &t.width.to_string());
+                format!("{tag}{}", set_attr_all(&rest, "hp:sz", "height", &height.to_string()))
+            }
+            None => format!(
+                r#"<hp:tbl id="0" zOrder="0" numberingType="TABLE" textWrap="TOP_AND_BOTTOM" textFlow="BOTH_SIDES" lock="0" dropcapstyle="None" pageBreak="CELL" repeatHeader="{}" rowCnt="{rows}" colCnt="{cols}" cellSpacing="0" borderFillIDRef="{fill}" noAdjust="0"><hp:sz width="{}" widthRelTo="ABSOLUTE" height="{height}" heightRelTo="ABSOLUTE" protect="0"/><hp:pos treatAsChar="1" affectLSpacing="0" flowWithText="1" allowOverlap="0" holdAnchorAndSO="0" vertRelTo="PARA" horzRelTo="COLUMN" vertAlign="TOP" horzAlign="LEFT" vertOffset="0" horzOffset="0"/><hp:outMargin left="283" right="283" top="283" bottom="283"/><hp:inMargin left="510" right="510" top="141" bottom="141"/>"#,
+                u8::from(t.repeat_rows > 0),
+                t.width
+            ),
+        };
+
+        // 칸마다 열 번호: 위 줄에서 아래로 걸친 칸이 차지한 자리를 건너뛴다
+        let mut taken = vec![vec![false; cols]; rows];
+        for (r, row) in t.rows.iter().enumerate() {
+            out.push_str("<hp:tr>");
+            let mut c = 0;
+            for cell in row {
+                while c < cols && taken[r][c] {
+                    c += 1;
+                }
+                let (cs, rs) = (cell.col_span.max(1) as usize, cell.row_span.max(1) as usize);
+                for rr in r..(r + rs).min(rows) {
+                    for cc in c..(c + cs).min(cols) {
+                        taken[rr][cc] = true;
+                    }
+                }
+                let width: i32 = t.col_widths.iter().skip(c).take(cs).sum();
+                let [top, right, bottom, left] = cell.padding;
+                let v_align = match cell.v_align {
+                    VAlign::Top => "TOP",
+                    VAlign::Middle => "CENTER",
+                    VAlign::Bottom => "BOTTOM",
+                };
+                out.push_str(&format!(
+                    r#"<hp:tc name="" header="{}" hasMargin="1" protect="0" editable="0" dirty="0" borderFillIDRef="{}"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="{v_align}" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{}</hp:subList><hp:cellAddr colAddr="{c}" rowAddr="{r}"/><hp:cellSpan colSpan="{cs}" rowSpan="{rs}"/><hp:cellSz width="{width}" height="{}"/><hp:cellMargin left="{left}" right="{right}" top="{top}" bottom="{bottom}"/></hp:tc>"#,
+                    u8::from(r < t.repeat_rows),
+                    cell.border_fill.unwrap_or(fill),
+                    self.cell_paragraphs(&cell.paragraphs)?,
+                    cell.height,
+                ));
+                c += cs;
+            }
+            out.push_str("</hp:tr>");
+        }
+        out.push_str("</hp:tbl>");
+        Ok(out)
+    }
+
+    /// 칸 안 문단들. 빈 칸도 문단 하나는 있어야 한다.
+    fn cell_paragraphs(&self, paragraphs: &[Paragraph]) -> Result<String, String> {
+        if paragraphs.is_empty() {
+            return self.regenerate(&Paragraph::new(0, 0, false, vec![]));
+        }
+        paragraphs
+            .iter()
+            .map(|p| {
+                // 칸 안 문단은 쪽 나눔을 쓰지 않는다
+                if p.page_break {
+                    let mut q = p.clone();
+                    q.page_break = false;
+                    self.paragraph_xml(&q)
+                } else {
+                    self.paragraph_xml(p)
+                }
+            })
+            .collect()
     }
 
     fn shape_reps(&self, shape: &Shape, reps: &mut Vec<(Src, String)>) -> Result<(), String> {
@@ -234,7 +330,10 @@ impl Ctx<'_> {
                     out.push_str("<hp:lineBreak/>");
                 }
                 other => {
-                    let Some(_) = inline_src(other) else { continue };
+                    // 원본 위치가 없는 개체는 새로 만든 표만 쓴다 (나머지는 아직 새로 만들 수 없다)
+                    if inline_src(other).is_none() && !matches!(other, Inline::Table(_)) {
+                        continue;
+                    }
                     let style = object_style(other).or(run).unwrap_or(p.char_style);
                     open_run(&mut out, &mut run, &mut in_text, style);
                     close_text(&mut out, &mut in_text);
@@ -280,7 +379,9 @@ fn clean_paragraph(p: &Paragraph) -> bool {
 fn clean_inline(inline: &Inline) -> bool {
     match inline {
         Inline::Table(t) => {
-            t.rows.iter().flatten().all(|c| !c.dirty && c.paragraphs.iter().all(clean_paragraph))
+            !t.dirty
+                && t.src.is_some()
+                && t.rows.iter().flatten().all(|c| !c.dirty && c.paragraphs.iter().all(clean_paragraph))
                 && t.caption.as_ref().is_none_or(|c| c.paragraphs.iter().all(clean_paragraph))
         }
         Inline::Shape(s) => clean_shape(s),
@@ -405,6 +506,18 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
         para_count += 1;
     }
 
+    let mut fills = String::new();
+    let mut fill_count = 0;
+    for (&id, fill) in &doc.border_fills {
+        // 원본에 이미 있는 번호는 새로 더하지 않는다 (원본 위치를 모르고 넘어온 경우에도 겹치지 않게)
+        if fill.src.is_none() && !header.contains(&format!(r#"<hh:borderFill id="{id}""#)) {
+            fills.push_str(&border_fill_xml(id, fill));
+            fill_count += 1;
+        }
+    }
+    if fill_count > 0 {
+        header = append_items(&header, "hh:borderFills", &fills, fill_count)?;
+    }
     if char_count > 0 {
         header = append_items(&header, "hh:charProperties", &chars, char_count)?;
     }
@@ -412,6 +525,38 @@ fn write_header(ctx: &Ctx) -> Result<String, String> {
         header = append_items(&header, "hh:paraProperties", &paras, para_count)?;
     }
     Ok(header)
+}
+
+/// 테두리/배경 정의 (편집으로 새로 만든 것)
+fn border_fill_xml(id: u32, f: &BorderFill) -> String {
+    let border = |name: &str, b: &Option<Border>| match b {
+        Some(b) => {
+            let kind = match b.style {
+                BorderStyle::Solid => "SOLID",
+                BorderStyle::Dashed => "DASH",
+                BorderStyle::Dotted => "DOT",
+                BorderStyle::Double => "DOUBLE_SLIM",
+            };
+            format!(r#"<hh:{name} type="{kind}" width="{} mm" color="{}"/>"#, trim_float(b.width), b.color)
+        }
+        None => format!(r##"<hh:{name} type="NONE" width="0.1 mm" color="#000000"/>"##),
+    };
+    let fill = match &f.background {
+        Some(c) => format!(r##"<hc:fillBrush><hc:winBrush faceColor="{c}" hatchColor="#999999" alpha="0"/></hc:fillBrush>"##),
+        None => String::new(),
+    };
+    format!(
+        r##"<hh:borderFill id="{id}" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"><hh:slash type="NONE" Crooked="0" isCounter="0"/><hh:backSlash type="NONE" Crooked="0" isCounter="0"/>{}{}{}{}<hh:diagonal type="SOLID" width="0.1 mm" color="#000000"/>{fill}</hh:borderFill>"##,
+        border("leftBorder", &f.left),
+        border("rightBorder", &f.right),
+        border("topBorder", &f.top),
+        border("bottomBorder", &f.bottom),
+    )
+}
+
+fn trim_float(v: f32) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 const FONT_LANGS: [(&str, &str); 7] = [
@@ -749,6 +894,73 @@ mod tests {
             }
         }
         assert_eq!(failed, 0);
+    }
+
+    #[test]
+    fn new_and_restructured_tables_round_trip() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+
+        // 기존 표: 맨 아래 줄을 지우고 첫 두 줄의 첫 칸을 합친다
+        let ti = doc.sections[0].paragraphs.iter().position(|p| p.inlines.iter().any(|i| matches!(i, Inline::Table(_)))).unwrap();
+        let p = &mut doc.sections[0].paragraphs[ti];
+        let Some(Inline::Table(t)) = p.inlines.iter_mut().find(|i| matches!(i, Inline::Table(_))) else { panic!() };
+        t.rows.pop();
+        t.rows[1].remove(0);
+        t.rows[0][0].row_span = 2;
+        t.dirty = true;
+
+        // 새 테두리와 새 2×2 표가 든 새 문단
+        let fill_id = doc.border_fills.keys().max().unwrap() + 1;
+        let solid = Border { style: BorderStyle::Solid, width: 0.12, color: "#000000".into() };
+        doc.border_fills.insert(
+            fill_id,
+            BorderFill { left: Some(solid.clone()), right: Some(solid.clone()), top: Some(solid.clone()), bottom: Some(solid), background: Some("#FFEEDD".into()), src: None },
+        );
+        let cell = |text: &str| Cell {
+            col_span: 1,
+            row_span: 1,
+            width: 10000,
+            height: 1500,
+            border_fill: Some(fill_id),
+            v_align: VAlign::Middle,
+            padding: [141, 510, 141, 510],
+            paragraphs: vec![Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: text.into(), link: None }])],
+            list: None,
+            dirty: false,
+        };
+        let table = Table {
+            width: 20000,
+            col_widths: vec![10000, 10000],
+            border_fill: Some(fill_id),
+            rows: vec![vec![cell("가"), cell("나")], vec![cell("다"), cell("라")]],
+            repeat_rows: 0,
+            caption: None,
+            src: None,
+            dirty: false,
+        };
+        let mut added = Paragraph::new(0, 0, false, vec![Inline::Table(table)]);
+        added.dirty = true;
+        doc.sections[0].paragraphs.insert(ti + 1, added);
+
+        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc).unwrap())).unwrap();
+        let tables: Vec<&Table> = back.sections[0]
+            .paragraphs
+            .iter()
+            .flat_map(|p| &p.inlines)
+            .filter_map(|i| if let Inline::Table(t) = i { Some(t) } else { None })
+            .collect();
+        assert_eq!(tables[0].rows.len(), 4);
+        assert_eq!(tables[0].rows[0][0].row_span, 2);
+        assert_eq!(tables[0].rows[1].len(), 2, "합친 칸 자리는 비운다");
+        let fresh = tables[1];
+        assert_eq!((fresh.rows.len(), fresh.col_widths.clone()), (2, vec![10000, 10000]));
+        let texts: Vec<String> = fresh.rows.iter().flatten().map(|c| match &c.paragraphs[0].inlines[0] {
+            Inline::Text { text, .. } => text.clone(),
+            _ => String::new(),
+        }).collect();
+        assert_eq!(texts, ["가", "나", "다", "라"]);
+        assert_eq!(back.border_fills[&fill_id].background.as_deref(), Some("#FFEEDD"));
     }
 
     #[test]
