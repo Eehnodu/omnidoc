@@ -70,6 +70,9 @@ pub struct HeaderFooter {
     pub paragraphs: Vec<Paragraph>,
     /// 머리말은 보통 위, 꼬리말은 아래에 붙인다
     pub v_align: VAlign,
+    /// 문단 목록의 원본 위치 (고친 머리말 · 꼬리말을 저장할 때 이 자리를 바꿔 끼운다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<Src>,
 }
 
 /// 머리말 · 꼬리말을 적용할 쪽
@@ -272,6 +275,9 @@ pub enum Inline {
         paragraphs: Vec<Paragraph>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         src: Option<Src>,
+        /// 주석 문단 목록의 원본 위치
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        list: Option<Src>,
     },
     Equation(Equation),
     /// 화면에 그리지 않는 원본 조각 (구역 정의 · 머리말 · 필드 등). 저장할 때 그대로 옮긴다.

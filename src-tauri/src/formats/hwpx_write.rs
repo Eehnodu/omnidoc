@@ -52,7 +52,8 @@ pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result
         return Err("구역 수가 원본과 달라 저장할 수 없습니다.".into());
     }
 
-    let ctx = Ctx { parts: &parts, doc };
+    let mut ctx = Ctx { parts: &parts, doc, extras: Vec::new() };
+    ctx.extras = ctx.header_footer_lists()?;
     let mut replaced: Vec<(String, String)> = vec![(package.header.clone(), write_header(&ctx)?)];
     if !added.is_empty() {
         let mut hpf = read_text(&mut zip, "Contents/content.hpf")?;
@@ -143,6 +144,9 @@ struct Ctx<'a> {
     /// 0 = header.xml, 1.. = 구역
     parts: &'a [String],
     doc: &'a FlowDocument,
+    /// 고친 머리말 · 꼬리말 문단 목록 (원본 위치, 새 XML). 본문 문단 안 컨트롤에 들어 있어서
+    /// 그 문단을 옮겨 쓸 때 함께 바꿔 끼운다.
+    extras: Vec<(Src, String)>,
 }
 
 impl Ctx<'_> {
@@ -153,8 +157,34 @@ impl Ctx<'_> {
             .ok_or_else(|| "원본 위치가 맞지 않습니다.".to_string())
     }
 
-    /// src 범위 원본에서 안쪽 범위들을 바꿔 끼운다 (바꿀 범위는 서로 겹치지 않아야 한다)
+    /// 고친 머리말 · 꼬리말 목록 (같은 원본을 이어받은 구역이 여럿이어도 한 번만)
+    fn header_footer_lists(&self) -> Result<Vec<(Src, String)>, String> {
+        let mut out: Vec<(Src, String)> = Vec::new();
+        for section in &self.doc.sections {
+            for hf in section.headers.iter().chain(&section.footers) {
+                let Some(list) = hf.list else { continue };
+                if out.iter().any(|(r, _)| *r == list) || hf.paragraphs.iter().all(clean_paragraph) {
+                    continue;
+                }
+                out.push((list, self.paragraphs_xml(&hf.paragraphs)?));
+            }
+        }
+        Ok(out)
+    }
+
+    fn has_extras(&self, src: Src) -> bool {
+        self.extras.iter().any(|(r, _)| r.part == src.part && r.start >= src.start && r.end <= src.end)
+    }
+
+    /// src 범위 원본에서 안쪽 범위들을 바꿔 끼운다 (바꿀 범위는 서로 겹치지 않아야 한다).
+    /// 고친 머리말 · 꼬리말 목록이 범위 안에 있으면(다른 바꿀 범위와 겹치지 않을 때) 함께 바꾼다.
     fn splice(&self, src: Src, mut replacements: Vec<(Src, String)>) -> Result<String, String> {
+        for (r, xml) in &self.extras {
+            let overlaps = replacements.iter().any(|(o, _)| o.part == r.part && o.start < r.end && r.start < o.end);
+            if !overlaps {
+                replacements.push((*r, xml.clone()));
+            }
+        }
         replacements.retain(|(r, _)| r.part == src.part && r.start >= src.start && r.end <= src.end);
         replacements.sort_by_key(|(r, _)| r.start);
         let text = &self.parts[src.part as usize];
@@ -191,7 +221,7 @@ impl Ctx<'_> {
     fn paragraph_xml(&self, p: &Paragraph) -> Result<String, String> {
         match p.src {
             Some(src) if !p.dirty => {
-                if clean_paragraph(p) {
+                if clean_paragraph(p) && !self.has_extras(src) {
                     Ok(self.slice(src)?.to_string())
                 } else {
                     // 문단은 그대로 두고 안쪽(표 칸 · 글상자 · 각주)만 바꿔 끼운다
@@ -220,6 +250,29 @@ impl Ctx<'_> {
                 return Ok(picture_xml(image, s));
             }
         }
+        // 새로 넣은 각주 · 미주와 자동 번호
+        if let Inline::Note { src: None, endnote, paragraphs, .. } = inline {
+            let tag = if *endnote { "endNote" } else { "footNote" };
+            return Ok(format!(
+                r#"<hp:ctrl><hp:{tag} number="0" suffixChar="41" instId="0"><hp:subList id="" textDirection="HORIZONTAL" lineWrap="BREAK" vertAlign="TOP" linkListIDRef="0" linkListNextIDRef="0" textWidth="0" textHeight="0" hasTextRef="0" hasNumRef="0">{}</hp:subList></hp:{tag}></hp:ctrl>"#,
+                self.cell_paragraphs(paragraphs)?
+            ));
+        }
+        if let Inline::AutoNumber { src: None, kind, number, prefix, suffix, .. } = inline {
+            let kind = match kind {
+                AutoNumberKind::Page => "PAGE",
+                AutoNumberKind::Footnote => "FOOTNOTE",
+                AutoNumberKind::Endnote => "ENDNOTE",
+                AutoNumberKind::Picture => "PICTURE",
+                AutoNumberKind::Table => "TABLE",
+                AutoNumberKind::Equation => "EQUATION",
+            };
+            return Ok(format!(
+                r#"<hp:ctrl><hp:autoNum num="{number}" numType="{kind}"><hp:autoNumFormat type="DIGIT" userChar="" prefixChar="{}" suffixChar="{}" supscript="0"/></hp:autoNum></hp:ctrl>"#,
+                escape_attr(prefix),
+                escape_attr(suffix)
+            ));
+        }
         let Some(src) = inline_src(inline) else { return Ok(String::new()) };
         let mut reps = Vec::new();
         match inline {
@@ -234,6 +287,7 @@ impl Ctx<'_> {
                 }
             }
             Inline::Shape(s) => self.shape_reps(s, &mut reps)?,
+            Inline::Note { paragraphs, list: Some(list), .. } => reps.push((*list, self.paragraphs_xml(paragraphs)?)),
             Inline::Note { paragraphs, .. } => self.paragraph_reps(paragraphs, &mut reps)?,
             _ => {}
         }
@@ -423,8 +477,11 @@ impl Ctx<'_> {
                 }
                 other => {
                     // 원본 위치가 없는 개체는 새로 만든 표만 쓴다 (나머지는 아직 새로 만들 수 없다)
-                    let new_picture = matches!(other, Inline::Shape(Shape { kind: ShapeKind::Picture { .. }, .. }));
-                    if inline_src(other).is_none() && !matches!(other, Inline::Table(_)) && !new_picture {
+                    let new_object = matches!(
+                        other,
+                        Inline::Table(_) | Inline::Note { .. } | Inline::AutoNumber { .. } | Inline::Shape(Shape { kind: ShapeKind::Picture { .. }, .. })
+                    );
+                    if inline_src(other).is_none() && !new_object {
                         continue;
                     }
                     let style = object_style(other).or(run).unwrap_or(p.char_style);
@@ -478,7 +535,7 @@ fn clean_inline(inline: &Inline) -> bool {
                 && t.caption.as_ref().is_none_or(|c| c.paragraphs.iter().all(clean_paragraph))
         }
         Inline::Shape(s) => clean_shape(s),
-        Inline::Note { paragraphs, .. } => paragraphs.iter().all(clean_paragraph),
+        Inline::Note { paragraphs, src, .. } => src.is_some() && paragraphs.iter().all(clean_paragraph),
         _ => true,
     }
 }
@@ -878,6 +935,46 @@ mod tests {
 
     fn no_images(_: &str) -> Option<(String, Vec<u8>)> {
         None
+    }
+
+    #[test]
+    fn edits_headers_and_adds_footnotes() {
+        let bytes = sample_bytes();
+        let mut doc = hwpx::read_from(Cursor::new(bytes.clone())).unwrap();
+        // 머리말 글을 바꾸고 문단을 하나 더한다
+        let header = &mut doc.sections[0].headers[0];
+        header.paragraphs[0].inlines = vec![Inline::Text { style: 0, text: "새 머리말".into(), link: None }];
+        header.paragraphs[0].dirty = true;
+        let mut second = Paragraph::new(0, 0, false, vec![Inline::Text { style: 0, text: "둘째 줄".into(), link: None }]);
+        second.dirty = true;
+        header.paragraphs.push(second);
+        // 본문 셋째 문단 끝에 각주를 새로 단다
+        let note_para = Paragraph::new(
+            0,
+            0,
+            false,
+            vec![
+                Inline::AutoNumber { style: 0, kind: AutoNumberKind::Footnote, format: NumberFormat::Digit, number: 2, prefix: String::new(), suffix: ")".into(), src: None },
+                Inline::Text { style: 0, text: " 새 각주".into(), link: None },
+            ],
+        );
+        let p = &mut doc.sections[0].paragraphs[3];
+        p.inlines.push(Inline::Note { style: 0, endnote: false, paragraphs: vec![note_para], src: None, list: None });
+        p.dirty = true;
+
+        let back = hwpx::read_from(Cursor::new(write(&bytes, &doc, &no_images).unwrap())).unwrap();
+        let h = &back.sections[0].headers[0].paragraphs;
+        assert_eq!(h.len(), 2);
+        assert!(matches!(&h[0].inlines[..], [.., Inline::Text { text, .. }] if text == "새 머리말"));
+        let note = back.sections[0].paragraphs[3].inlines.iter().find_map(|i| match i {
+            Inline::Note { paragraphs, .. } => Some(paragraphs),
+            _ => None,
+        });
+        let note = note.expect("새 각주");
+        assert!(matches!(&note[0].inlines[0], Inline::AutoNumber { kind: AutoNumberKind::Footnote, .. }));
+        assert!(matches!(&note[0].inlines[1], Inline::Text { text, .. } if text == " 새 각주"));
+        // 머리말이 든 첫 문단의 구역 정의는 그대로
+        assert_eq!(back.sections[0].page.width, 59528);
     }
 
     #[test]

@@ -36,6 +36,8 @@ export interface HeaderFooter {
   apply: "both" | "even" | "odd";
   paragraphs: Paragraph[];
   vAlign: Cell["vAlign"];
+  /** 문단 목록의 원본 위치 */
+  list?: Src;
 }
 
 export type NumberFormat =
@@ -112,7 +114,7 @@ export type Inline =
       suffix: string;
       src?: Src;
     }
-  | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[]; src?: Src }
+  | { type: "note"; style: number; endnote: boolean; paragraphs: Paragraph[]; src?: Src; list?: Src }
   | ({ type: "equation" } & Equation)
   /** 그리지 않는 원본 조각 (구역 정의 · 머리말 컨트롤 · 필드 등). 저장할 때 그대로 옮긴다. */
   | { type: "hidden"; src: Src };

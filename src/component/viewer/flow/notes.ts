@@ -8,6 +8,8 @@ export interface Footnote {
   /** 문단의 나눌 표 안에 있으면 그 행 */
   row?: number;
   paragraphs: Paragraph[];
+  /** 주석 문단 목록의 편집 경로 (본문 문단에 바로 단 각주만). 문단 경로는 "목록:번호" */
+  container?: string;
 }
 
 /** 문단들(표 칸 · 글상자 안 포함)에서 각주 · 미주를 나온 순서대로 모은다 */
@@ -48,11 +50,16 @@ export function separator(section: Section, style: number): Paragraph {
 function noteParagraphs(note: Note, number: number): Paragraph[] {
   const [first, ...rest] = note.paragraphs;
   if (!first) return [];
-  // 한글은 주석 첫머리에 번호(자동 번호)를 넣어 두므로, 이미 있으면 따로 붙이지 않는다
+  // 한글은 주석 첫머리에 번호(자동 번호)를 넣어 둔다. 번호는 문서 순서대로 다시 센 값으로 보여 준다
+  // (주석을 새로 달면 뒤 번호가 밀리므로). 글 조각 순서는 그대로 두어 편집 위치가 어긋나지 않게 한다.
   const hasNumber = first.inlines.some((i) => i.type === "autoNumber" && (i.kind === "footnote" || i.kind === "endnote"));
-  if (hasNumber) return [{ ...first, pageBreak: false }, ...rest];
-  const label = note.endnote ? `${number}. ` : `${number}) `;
-  return [{ ...first, pageBreak: false, inlines: [{ type: "text", style: first.charStyle, text: label }, ...first.inlines] }, ...rest];
+  if (hasNumber) {
+    const inlines = first.inlines.map((i): Inline => (i.type === "autoNumber" && (i.kind === "footnote" || i.kind === "endnote") ? { ...i, number } : i));
+    return [{ ...first, pageBreak: false, inlines }, ...rest];
+  }
+  // 번호 조각이 없으면 문단 머리(글머리표 자리)에 번호를 붙인다
+  const label = note.endnote ? `${number}.` : `${number})`;
+  return [{ ...first, pageBreak: false, marker: label }, ...rest];
 }
 
 /**
@@ -69,22 +76,26 @@ export function withNotes(
   let endnoteCount = 0;
   const endnotes: Paragraph[] = [];
 
-  const footnotes = doc.sections.map((section) => {
+  const footnotes = doc.sections.map((section, s) => {
     const list: Footnote[] = [];
     section.paragraphs.forEach((p, paragraph) => {
       const target = splitTable(p);
-      const visit = (notes: Note[], row?: number) => {
+      const visit = (notes: Note[], row?: number, container?: string) => {
         for (const note of notes) {
           if (note.endnote) {
             numbers.set(note, ++endnoteCount);
             endnotes.push(...noteParagraphs(note, endnoteCount));
           } else {
             numbers.set(note, ++footnoteCount);
-            list.push({ paragraph, row, paragraphs: noteParagraphs(note, footnoteCount) });
+            list.push({ paragraph, row, paragraphs: noteParagraphs(note, footnoteCount), container });
           }
         }
       };
+      p.inlines.forEach((inline, k) => {
+        if (inline.type === "note") visit([inline], undefined, `${s}:${paragraph}/${k}.n`);
+      });
       for (const inline of p.inlines) {
+        if (inline.type === "note") continue;
         if (inline.type === "table" && inline === target) {
           inline.rows.forEach((cells, r) => {
             const notes: Note[] = [];

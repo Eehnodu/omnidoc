@@ -28,8 +28,16 @@ export function splitPath(path: Path): { container: string; index: number } {
 
 export const joinPath = (container: string, index: number): Path => `${container}:${index}`;
 
+/** 머리말 · 꼬리말 목록 경로 "구역.h번호" · "구역.f번호" */
+const HEADER_FOOTER = /^(\d+)\.([hf])(\d+)$/;
+
 export function getParagraphs(doc: FlowDocument, container: string): Paragraph[] | null {
   const slash = container.lastIndexOf("/");
+  const hf = HEADER_FOOTER.exec(container);
+  if (slash < 0 && hf) {
+    const sec = doc.sections[Number(hf[1])];
+    return (hf[2] === "h" ? sec?.headers : sec?.footers)?.[Number(hf[3])]?.paragraphs ?? null;
+  }
   if (slash < 0) return doc.sections[Number(container)]?.paragraphs ?? null;
   const parent = getParagraph(doc, container.slice(0, slash));
   if (!parent) return null;
@@ -53,6 +61,14 @@ export function getParagraph(doc: FlowDocument, path: Path): Paragraph | null {
 /** 문단 목록 하나를 바꾼 새 문서 */
 export function updateParagraphs(doc: FlowDocument, container: string, fn: (ps: Paragraph[]) => Paragraph[]): FlowDocument {
   const slash = container.lastIndexOf("/");
+  const hf = HEADER_FOOTER.exec(container);
+  if (slash < 0 && hf) {
+    const [s, kind, k] = [Number(hf[1]), hf[2] === "h" ? "headers" : "footers", Number(hf[3])] as const;
+    const sections = doc.sections.map((sec, i): Section =>
+      i !== s ? sec : { ...sec, [kind]: sec[kind].map((h, j) => (j === k ? { ...h, paragraphs: fn(h.paragraphs) } : h)) },
+    );
+    return { ...doc, sections };
+  }
   if (slash < 0) {
     const s = Number(container);
     const sections = doc.sections.map((sec, k): Section => (k === s ? { ...sec, paragraphs: fn(sec.paragraphs) } : sec));
@@ -337,6 +353,28 @@ export function typeStyled(doc: FlowDocument, sel: Selection, text: string, patc
 export function setPage(doc: FlowDocument, sel: Selection, page: Section["page"]): EditResult {
   const s = Number(sel.focus.path.split(/[/:]/)[0]) || 0;
   return { doc: { ...doc, sections: doc.sections.map((sec, k) => (k === s ? { ...sec, page } : sec)) }, sel };
+}
+
+/** 커서 자리에 각주(미주)를 달고 커서를 주석 글로 옮긴다 */
+export function insertNote(doc: FlowDocument, sel: Selection, endnote = false): EditResult {
+  const { doc: d, pos } = deleteSelection(doc, sel);
+  const p = getParagraph(d, pos.path);
+  if (!p || pos.path.includes(".n:")) return { doc, sel };
+  const style = styleAt(p, pos.offset).style;
+  const notePara: Paragraph = {
+    style: d.paraStyles[0] ? 0 : p.style,
+    charStyle: style,
+    pageBreak: false,
+    inlines: [
+      { type: "autoNumber", style, kind: endnote ? "endnote" : "footnote", format: "digit", number: 0, prefix: "", suffix: endnote ? "." : ")" },
+      { type: "text", style, text: " " },
+    ],
+    dirty: true,
+  };
+  const note: Inline = { type: "note", style, endnote, paragraphs: [notePara] };
+  const next = updateParagraph(d, pos.path, (q) => insertInlines(q, pos.offset, [note]));
+  const index = getParagraph(next, pos.path)!.inlines.indexOf(note);
+  return { doc: next, sel: caret({ path: `${pos.path}/${index}.n:0`, offset: 2 }) };
 }
 
 /** Shift+Enter: 문단은 그대로 두고 줄만 바꾼다 */

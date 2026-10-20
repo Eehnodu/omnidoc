@@ -680,7 +680,7 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
                     _ => VAlign::Top,
                 };
                 let target = if id == CTRL_HEADER_TEXT { &mut headers } else { &mut footers };
-                target.push(HeaderFooter { apply, paragraphs, v_align });
+                target.push(HeaderFooter { apply, paragraphs, v_align, list: None });
             }
             CTRL_PAGE_NUMBER => page_number = parse_page_number(d),
             _ => {}
@@ -887,7 +887,7 @@ fn parse_paragraph(recs: &[Record], i: usize, header: &FileHeader) -> Paragraph 
                                     .position(|&j| recs[j].tag == TAG_LIST_HEADER)
                                     .map(|lh| list_paragraphs(recs, &kids, lh, header))
                                     .unwrap_or_default();
-                                inlines.push(Inline::Note { src: None, style: run_style, endnote: id == CTRL_ENDNOTE, paragraphs });
+                                inlines.push(Inline::Note { src: None, list: None, style: run_style, endnote: id == CTRL_ENDNOTE, paragraphs });
                             }
                             _ => {}
                         }
@@ -1481,10 +1481,10 @@ mod tests {
 
     #[test]
     fn carries_headers_and_page_number_to_next_sections() {
-        let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom };
+        let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom, list: None };
         let mut sections = vec![
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top }], footers: vec![footer], page_number: None, columns: None },
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top }], footers: vec![], page_number: None, columns: None },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None },
         ];
         sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
         carry_page_decorations(&mut sections);

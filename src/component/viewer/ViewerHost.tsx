@@ -7,14 +7,23 @@ import CsvViewer from "./CsvViewer";
 import FlowViewer from "./flow/FlowViewer";
 import MarkdownViewer from "./MarkdownViewer";
 import TextViewer from "./TextViewer";
+import ViewerBoundary from "./ViewerBoundary";
 
 interface Props {
   doc: DocumentInfo;
   onStatus: (details: string[]) => void;
 }
 
-/** 포맷에 맞는 뷰어를 고른다. */
-export default function ViewerHost({ doc, onStatus }: Props) {
+/** 포맷에 맞는 뷰어를 고른다. 그리기 오류는 뷰어 안에서 막는다. */
+export default function ViewerHost(props: Props) {
+  return (
+    <ViewerBoundary key={props.doc.path}>
+      <PickViewer {...props} />
+    </ViewerBoundary>
+  );
+}
+
+function PickViewer({ doc, onStatus }: Props) {
   switch (doc.format) {
     case "txt":
       return <TextViewer key={doc.path} doc={doc} onStatus={onStatus} />;

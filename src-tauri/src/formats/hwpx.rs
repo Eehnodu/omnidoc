@@ -486,6 +486,7 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
                 };
                 let sub = child(n, NS_HP, "subList");
                 let item = HeaderFooter {
+                    list: sub.and_then(list_src),
                     apply,
                     paragraphs: sub.map(|s| sub_paragraphs(s, para_styles)).unwrap_or_default(),
                     v_align: sub.map(v_align_of).unwrap_or(VAlign::Top),
@@ -703,8 +704,9 @@ fn parse_ctrl(c: Node, style: u32, para_styles: &BTreeMap<u32, ParaStyle>, st: &
             st.hide = Some(PageHide { header: on("hideHeader"), footer: on("hideFooter"), page_number: on("hidePageNum") });
         }
         name @ ("footNote" | "endNote") => {
-            let paragraphs = child(c, NS_HP, "subList").map(|s| sub_paragraphs(s, para_styles)).unwrap_or_default();
-            st.inlines.push(Inline::Note { src: None, style, endnote: name == "endNote", paragraphs });
+            let sub = child(c, NS_HP, "subList");
+            let paragraphs = sub.map(|s| sub_paragraphs(s, para_styles)).unwrap_or_default();
+            st.inlines.push(Inline::Note { src: None, list: sub.and_then(list_src), style, endnote: name == "endNote", paragraphs });
         }
         "fieldBegin" if c.attribute("type") == Some("HYPERLINK") => {
             // 명령 문자열("http\://주소;1;0;0;")이나 경로에서 문서 밖 주소만 꺼낸다

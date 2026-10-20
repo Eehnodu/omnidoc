@@ -394,14 +394,14 @@ function FlowPage({ section, footnotes, info }: { section: Section; footnotes: F
         {header && (
           <div className={`flow-page__header flow-page__band--${header.vAlign ?? "top"}`} style={headerBox}>
             {header.paragraphs.map((p, i) => (
-              <FlowParagraph key={i} paragraph={p} />
+              <FlowParagraph key={i} paragraph={p} path={`${info.section}.h${section.headers.indexOf(header)}:${i}`} />
             ))}
           </div>
         )}
         {footer && (
           <div className={`flow-page__footer flow-page__band--${footer.vAlign ?? "bottom"}`} style={footerBox}>
             {footer.paragraphs.map((p, i) => (
-              <FlowParagraph key={i} paragraph={p} />
+              <FlowParagraph key={i} paragraph={p} path={`${info.section}.f${section.footers.indexOf(footer)}:${i}`} />
             ))}
           </div>
         )}
@@ -414,17 +414,19 @@ function FlowPage({ section, footnotes, info }: { section: Section; footnotes: F
 
 /** 이 쪽(단)에 놓인 조각들이 단 각주를 본문 아래에 구분선과 함께 그린다 */
 function PageFootnotes({ section, footnotes, plan, style }: { section: Section; footnotes: Footnote[]; plan: PagePlan; style: CSSProperties }) {
-  const ids = plan.flatMap((slice) => slice.notes ?? []);
-  if (ids.length === 0) return null;
+  // 고친 직후 다시 재기 전의 배치는 없어진 각주를 가리킬 수 있어 있는 것만 그린다
+  const notes = plan.flatMap((slice) => slice.notes ?? []).map((i) => footnotes[i]).filter((n): n is Footnote => !!n);
+  if (notes.length === 0) return null;
   return (
     <div className="flow-page__footnotes" style={{ position: "absolute", ...style }}>
-      <FootnoteBlock section={section} notes={ids.map((i) => footnotes[i])} />
+      <FootnoteBlock section={section} notes={notes} editable />
     </div>
   );
 }
 
 /** 구분선 + 각주 문단들. 잴 때와 그릴 때 같은 모양을 쓴다. */
-function FootnoteBlock({ section, notes }: { section: Section; notes: Footnote[] }) {
+/** editable이면 각주 문단에 편집 경로를 단다 (쪽 아래에 그릴 때만, 잴 때는 빼고) */
+function FootnoteBlock({ section, notes, editable = false }: { section: Section; notes: Footnote[]; editable?: boolean }) {
   return (
     <>
       <div style={{ display: "flow-root" }}>
@@ -433,7 +435,7 @@ function FootnoteBlock({ section, notes }: { section: Section; notes: Footnote[]
       {notes.map((note, i) => (
         <div key={i} style={{ display: "flow-root" }}>
           {note.paragraphs.map((p, k) => (
-            <FlowParagraph key={k} paragraph={p} />
+            <FlowParagraph key={k} paragraph={p} path={editable && note.container ? `${note.container}:${k}` : undefined} />
           ))}
         </div>
       ))}

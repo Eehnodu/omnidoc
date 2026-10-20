@@ -7,6 +7,7 @@ import {
   Bold,
   FileText,
   ImagePlus,
+  MessageSquareQuote,
   Italic,
   List,
   Minus,
@@ -21,7 +22,7 @@ import {
 } from "lucide-react";
 import { CharStyle, ParaStyle } from "../../../../types/flow";
 import { CharDialog, FONTS, looksSerif, PageDialog, ParaDialog } from "./Dialogs";
-import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, isCollapsed, setPage } from "./model";
+import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, insertNote, isCollapsed, setPage } from "./model";
 import { Editor } from "./useEditor";
 import TableMenu from "./TableMenu";
 import { insertPicture } from "./objects";
@@ -204,6 +205,16 @@ export default function EditRibbon({ editor, onSave, refocus }: Props) {
           <FileText size={16} />
         </Tool>
         <TableMenu editor={editor} refocus={refocus} />
+        <Tool
+          label="각주 (Ctrl+N, N)"
+          disabled={!sel}
+          onClick={() => {
+            editor.apply((d, s) => insertNote(d, s));
+            refocus();
+          }}
+        >
+          <MessageSquareQuote size={16} />
+        </Tool>
         <Tool
           label="그림 넣기"
           disabled={!sel}

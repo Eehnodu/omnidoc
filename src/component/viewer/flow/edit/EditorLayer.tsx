@@ -15,6 +15,7 @@ import {
   enter,
   getParagraph,
   getParagraphs,
+  insertNote,
   isCollapsed,
   joinPath,
   lineBreak,
@@ -61,6 +62,8 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
   /** 위아래로 움직일 때 지키는 가로 위치 (화면 좌표) */
   const goalX = useRef<number | null>(null);
   const [blinkKey, setBlinkKey] = useState(0);
+  /** 두 번에 나눠 누르는 단축키의 첫 키 */
+  const chord = useRef<string | null>(null);
   const docRef = useRef(view.doc);
   docRef.current = view.doc;
   const editorRef = useRef(editor);
@@ -252,8 +255,18 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key;
 
+    // 한글 단축키 Ctrl+N 다음 N(각주) · E(미주)
+    if (chord.current === "n" && !ctrl) {
+      chord.current = null;
+      const k = key.toLowerCase();
+      if (k === "n" || k === "e") return stop(e, () => run((d, s) => insertNote(d, s, k === "e")));
+    }
     if (ctrl && !e.altKey) {
       const k = key.toLowerCase();
+      if (k === "n") {
+        chord.current = "n";
+        return stop(e, () => undefined);
+      }
       if (k === "s") return stop(e, onSave);
       if (k === "z" && !e.shiftKey) return stop(e, ed.undo);
       if (k === "y" || (k === "z" && e.shiftKey)) return stop(e, ed.redo);
