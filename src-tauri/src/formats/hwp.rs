@@ -629,7 +629,7 @@ fn parse_char_shape<'a>(d: &[u8], font: &impl Fn(usize, u16) -> Option<&'a Font>
     const NO_LINE: u32 = 15;
     let underline_kind = if bits(attr, 4, 7) == NO_LINE { 0 } else { bits(attr, 2, 3) };
     let strike = bits(attr, 18, 20) != 0 && bits(attr, 26, 29) != NO_LINE;
-    CharStyle { src: None, base: None,
+    CharStyle { src: None, base: None, caps: false, small_caps: false,
         size: i32_at(d, 42) as f32 / 100.0,
         color: color(u32_at(d, 52)).unwrap_or_else(|| "#000000".into()),
         shade: color(u32_at(d, 60)).filter(|c| c != "#FFFFFF"),
@@ -840,7 +840,7 @@ fn parse_section(recs: &[Record], header: &FileHeader) -> Section {
         }
     }
 
-    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor, column_changes }
+    Section { list: None, page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None }
 }
 
 /// 구역 정의(secd) 속성의 첫 쪽 감추기 · 쪽 테두리/배경(양쪽 · 짝수 · 홀수) · 바탕쪽(양쪽 · 홀수 · 짝수 순서)
@@ -1226,7 +1226,7 @@ fn parse_object(recs: &[Record], c: usize, style: u32, header: &FileHeader) -> O
             let (script, p) = string_at(e, 4);
             let font_size = i32_at(e, p);
             let baseline = i16_at(e, p + 8) as i32;
-            Some(Inline::Equation(Equation { src: None,
+            Some(Inline::Equation(Equation { src: None, mathml: None,
                 style,
                 script,
                 width,
@@ -1764,8 +1764,8 @@ mod tests {
     fn carries_headers_and_page_number_to_next_sections() {
         let footer = HeaderFooter { apply: PageApply::Both, paragraphs: vec![], v_align: VAlign::Bottom, list: None };
         let mut sections = vec![
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default(), column_changes: vec![] },
-            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default(), column_changes: vec![] },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Odd, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![footer], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None },
+            Section { list: None, page: Page::default(), paragraphs: vec![], headers: vec![HeaderFooter { apply: PageApply::Even, paragraphs: vec![], v_align: VAlign::Top, list: None }], footers: vec![], page_number: None, columns: None, decor: Default::default(), column_changes: vec![], sect: None },
         ];
         sections[0].page_number = parse_page_number(&[0, 0, 0, 0, 0, 5, 0, 0]);
         carry_page_decorations(&mut sections);
@@ -1806,6 +1806,7 @@ mod tests {
             columns: None,
             decor: Default::default(),
             column_changes: vec![],
+            sect: None,
         }];
         apply_numbering(&mut sections, &numbering, &[1]);
         let markers: Vec<_> = sections[0].paragraphs.iter().map(|p| p.marker.clone()).collect();

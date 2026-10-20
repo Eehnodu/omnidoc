@@ -20,6 +20,15 @@ export function readHwpxDocument(path: string): Promise<FlowDocument> {
   return invoke<FlowDocument>("read_hwpx_document", { path });
 }
 
+export function readDocxDocument(path: string): Promise<FlowDocument> {
+  return invoke<FlowDocument>("read_docx_document", { path });
+}
+
+/** 고친 DOCX를 DOCX로 저장한다. 원본에서 고치지 않은 부분은 그대로 옮긴다. */
+export function saveDocxDocument(doc: FlowDocument, path: string): Promise<void> {
+  return invoke<void>("save_docx_document", { doc, path });
+}
+
 export function readHwpDocument(path: string): Promise<FlowDocument> {
   return invoke<FlowDocument>("read_hwp_document", { path });
 }
@@ -51,7 +60,7 @@ export async function pickImagePath(): Promise<string | null> {
 
 /** 다른 이름으로 저장할 경로 고르기 (같은 형식만). 취소하면 null. */
 export async function pickSavePath(current: string, format: string): Promise<string | null> {
-  const label = format === "hwp" ? "한글 문서" : format === "hwpx" ? "한글 문서 (HWPX)" : format.toUpperCase();
+  const label = format === "hwp" ? "한글 문서" : format === "hwpx" ? "한글 문서 (HWPX)" : format === "docx" ? "Word 문서" : format.toUpperCase();
   const path = await save({ defaultPath: current, filters: [{ name: label, extensions: [format] }] });
   if (!path) return null;
   return path.toLowerCase().endsWith(`.${format}`) ? path : `${path}.${format}`;

@@ -40,13 +40,16 @@ export function charCss(s: CharStyle | undefined, squeeze = 100): CSSProperties 
     verticalAlign: s.superscript ? "super" : s.subscript ? "sub" : undefined,
     letterSpacing: spacing ? `${spacing.toFixed(4)}em` : undefined,
     textShadow: shadows.length ? shadows.join(", ") : undefined,
+    textTransform: s.caps ? "uppercase" : undefined,
+    fontVariant: s.smallCaps ? "small-caps" : undefined,
     // 외곽선: 속이 빈 글자
     ...(s.outline ? { WebkitTextStroke: `0.03em ${s.color}`, color: "transparent" } : {}),
     ...(s.emboss || s.engrave ? { color: "#C0C0C0" } : {}),
   };
 }
 
-export function paraCss(p: ParaStyle | undefined): CSSProperties {
+/** char: 문단의 글자 모양 (배수 줄 간격은 그 글꼴의 기본 줄 높이를 잰다) */
+export function paraCss(p: ParaStyle | undefined, char?: CharStyle): CSSProperties {
   if (!p) return {};
   const hanging = p.indent < 0 ? -p.indent : 0;
   return {
@@ -58,12 +61,35 @@ export function paraCss(p: ParaStyle | undefined): CSSProperties {
     textIndent: px(p.indent),
     marginTop: px(p.before),
     marginBottom: px(p.after),
-    lineHeight: lineHeight(p.lineSpacing),
+    lineHeight: lineHeight(p.lineSpacing, char),
   };
 }
 
-function lineHeight(ls: ParaStyle["lineSpacing"]): string | number {
+// 글꼴마다 기본(normal) 줄 높이 / 글자 크기. Word "배수" 줄 간격은 이 높이의 배수다.
+const normalFactors = new Map<string, number>();
+
+function normalFactor(char: CharStyle | undefined): number {
+  const family = char ? String(charCss(char).fontFamily ?? "") : "";
+  const cached = normalFactors.get(family);
+  if (cached) return cached;
+  let factor = 1.2;
+  if (typeof document !== "undefined" && document.body) {
+    const probe = document.createElement("span");
+    probe.textContent = "가Ag";
+    probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font-size:100px;line-height:normal;font-family:${family}`;
+    document.body.appendChild(probe);
+    const h = probe.getBoundingClientRect().height;
+    probe.remove();
+    if (h > 0) factor = h / 100;
+  }
+  normalFactors.set(family, factor);
+  return factor;
+}
+
+function lineHeight(ls: ParaStyle["lineSpacing"], char?: CharStyle): string | number {
   switch (ls.kind) {
+    case "multiple":
+      return (normalFactor(char) * ls.value) / 100;
     case "percent":
       return ls.value / 100;
     case "fixed":

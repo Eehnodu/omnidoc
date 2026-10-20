@@ -197,6 +197,7 @@ const SPACING_KINDS: { kind: ParaStyle["lineSpacing"]["kind"]; label: string }[]
   { kind: "fixed", label: "고정 값 (pt)" },
   { kind: "betweenLines", label: "여백만 지정 (pt)" },
   { kind: "atLeast", label: "최소 (pt)" },
+  { kind: "multiple", label: "배수 (줄, Word)" },
 ];
 
 export function ParaDialog({ style, onApply, onClose }: { style: ParaStyle; onApply: (patch: Partial<ParaStyle>) => void; onClose: () => void }) {
@@ -252,7 +253,7 @@ export function ParaDialog({ style, onApply, onClose }: { style: ParaStyle; onAp
               value={ls.kind}
               onChange={(e) => {
                 const kind = e.target.value as ParaStyle["lineSpacing"]["kind"];
-                set({ lineSpacing: { kind, value: kind === "percent" ? 160 : 1600 } as ParaStyle["lineSpacing"] });
+                set({ lineSpacing: { kind, value: kind === "percent" ? 160 : kind === "multiple" ? 100 : 1600 } as ParaStyle["lineSpacing"] });
               }}
             >
               {SPACING_KINDS.map((k) => (
@@ -261,7 +262,19 @@ export function ParaDialog({ style, onApply, onClose }: { style: ParaStyle; onAp
                 </option>
               ))}
             </select>
-            {ls.kind === "percent" ? (
+            {ls.kind === "multiple" ? (
+              <span className="dialog__unit">
+                <input
+                  type="number"
+                  value={ls.value / 100}
+                  min={0.5}
+                  max={5}
+                  step={0.05}
+                  onChange={(e) => set({ lineSpacing: { kind: "multiple", value: Math.round(Number(e.target.value) * 100) } })}
+                />
+                줄
+              </span>
+            ) : ls.kind === "percent" ? (
               <span className="dialog__unit">
                 <input type="number" value={ls.value} min={50} max={500} step={10} onChange={(e) => set({ lineSpacing: { kind: "percent", value: Number(e.target.value) } })} />%
               </span>

@@ -1,7 +1,7 @@
 //! 무작위 편집 시험: 문서를 여러 번 무작위로 고쳐(글 넣기 · 문단 나누기/합치기/지우기 · 모양 바꾸기 ·
 //! 표 칸 고치기) 저장한 뒤 다시 읽어, 고친 대로 글이 남았는지 본다. HWP · HWPX 저장기를 함께 시험한다.
 
-use super::{hwp, hwp_write, hwpx, hwpx_write};
+use super::{docx, docx_write, hwp, hwp_write, hwpx, hwpx_write};
 use crate::model::*;
 use std::io::Cursor;
 use std::path::Path;
@@ -98,23 +98,31 @@ fn merge(ps: &mut Vec<Paragraph>, i: usize) {
 
 /// 무작위 편집 count번. 본문 첫 문단(구역 정의가 든 문단)은 지우지 않는다.
 fn mutate(doc: &mut FlowDocument, seed: u64, count: usize) {
+    mutate_with(doc, seed, count, false);
+}
+
+/// word: Word 문서처럼 본문 표가 문단 밖에 있는 문서 (표만 든 문단에는 글을 넣지 않는다)
+fn mutate_with(doc: &mut FlowDocument, seed: u64, count: usize, word: bool) {
     let mut rng = Rng(seed);
     let char_ids: Vec<u32> = doc.char_styles.keys().copied().collect();
-    let para_ids: Vec<u32> = doc.para_styles.keys().copied().collect();
+    // Word 문서의 표 자리 문단 모양(원본 서식 없음)은 글 문단에 쓰지 않는다
+    let para_ids: Vec<u32> = doc.para_styles.iter().filter(|(_, st)| !word || st.src.is_some()).map(|(k, _)| *k).collect();
     for _ in 0..count {
         let ps = &mut doc.sections[0].paragraphs;
         let n = ps.len();
         let i = rng.below(n);
         // 표가 든 문단은 문단 자체를 나누거나 합치지 않고 칸 안을 고친다
         let has_object = ps[i].inlines.iter().any(|x| matches!(x, Inline::Table(_) | Inline::Shape(_) | Inline::Note { .. } | Inline::Equation(_)));
+        let table_only = word && ps[i].inlines.iter().any(|x| matches!(x, Inline::Table(_)));
         match rng.below(7) {
-            0 | 1 => insert_text(&mut ps[i], &mut rng, &char_ids),
+            0 | 1 if !table_only => insert_text(&mut ps[i], &mut rng, &char_ids),
             2 if !has_object => split(ps, i, &mut rng),
             3 if i + 1 < n && !has_object && !ps[i + 1].inlines.iter().any(|x| !matches!(x, Inline::Text { .. } | Inline::Tab { .. })) => merge(ps, i),
             4 if i > 0 && n > 2 && !has_object && !ps[i].inlines.iter().any(|x| matches!(x, Inline::Hidden { .. })) => {
                 ps.remove(i);
             }
-            5 => {
+            // Word 본문 표는 문단이 아니라 문단 모양이 없다
+            5 if !table_only && !para_ids.is_empty() => {
                 ps[i].style = para_ids[rng.below(para_ids.len())];
                 ps[i].dirty = true;
             }
@@ -129,6 +137,10 @@ fn mutate(doc: &mut FlowDocument, seed: u64, count: usize) {
                     let cell = cells.into_iter().nth(k).unwrap();
                     if rng.below(2) == 0 && !cell.paragraphs.is_empty() {
                         let j = rng.below(cell.paragraphs.len());
+                        // Word: 칸 안 표만 든 문단에 글을 넣으면 저장할 때 문단이 둘로 나뉜다
+                        if word && cell.paragraphs[j].inlines.iter().any(|x| matches!(x, Inline::Table(_))) {
+                            continue;
+                        }
                         insert_text(&mut cell.paragraphs[j], &mut rng, &char_ids);
                     } else {
                         let mut q = Paragraph::new(0, 0, false, vec![Inline::Text { style: char_ids[0], text: "칸".into(), link: None, mark: None }]);
@@ -207,6 +219,38 @@ fn check_hwp(name: &str, bytes: &[u8], seeds: u64, count: usize) {
     }
 }
 
+/// 문단 모양 값 (번호는 다시 읽으면 달라질 수 있어 값으로 비교한다)
+fn para_style_value(doc: &FlowDocument, id: u32) -> String {
+    let mut v = serde_json::to_value(&doc.para_styles[&id]).unwrap();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("src");
+        o.remove("base");
+        // 같은 스타일 문단 사이 간격 없애기(Word)는 이웃에 따라 달라진다
+        o.remove("before");
+        o.remove("after");
+    }
+    v.to_string()
+}
+
+fn check_docx(name: &str, bytes: &[u8], seeds: u64, count: usize) {
+    for seed in 1..=seeds {
+        let mut doc = docx::read_from(Cursor::new(bytes.to_vec())).unwrap();
+        mutate_with(&mut doc, seed * 15485863, count, true);
+        let saved = docx_write::write(bytes, &doc, &no_images).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 저장 실패 {e}"));
+        let back = docx::read_from(Cursor::new(saved)).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 다시 읽기 실패 {e}"));
+        assert_eq!(texts(&back.sections[0].paragraphs), texts(&doc.sections[0].paragraphs), "{name} 씨앗 {seed}");
+        assert_eq!(table_texts(&back), table_texts(&doc), "{name} 씨앗 {seed} 표 칸");
+        for (a, b) in back.sections[0].paragraphs.iter().zip(&doc.sections[0].paragraphs) {
+            assert_eq!(para_style_value(&back, a.style), para_style_value(&doc, b.style), "{name} 씨앗 {seed} 문단 모양");
+        }
+    }
+}
+
+#[test]
+fn random_edits_docx_sample() {
+    check_docx("sample.docx", &repo("test_file/sample.docx"), 30, 25);
+}
+
 fn repo(path: &str) -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(path)).unwrap()
 }
@@ -239,6 +283,7 @@ fn random_edits_real() {
         match path.extension().and_then(|e| e.to_str()) {
             Some("hwpx") => check_hwpx(&name, &bytes, 6, 30),
             Some("hwp") => check_hwp(&name, &bytes, 6, 30),
+            Some("docx") => check_docx(&name, &bytes, 6, 30),
             _ => continue,
         }
         println!("{name}: ok");

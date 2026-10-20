@@ -11,6 +11,10 @@ export interface FlowDocument {
   copyProtected: boolean;
   /** 저장에 쓸 원본 패키지 번호 (Rust 보관소). 없으면 원본 보존 저장을 못 한다. */
   source?: number;
+  /** 기본 탭 간격 (HWPUNIT, 없으면 한글 기본 40pt) */
+  defaultTab?: number;
+  /** 본문 각주 번호 뒤 글자 (없으면 한글처럼 ")") */
+  noteSuffix?: string;
 }
 
 /** 원본 파일 안 XML 조각 위치. part 0 = header.xml, 1.. = 구역 */
@@ -76,7 +80,8 @@ export interface PageBorder {
 }
 
 export interface HeaderFooter {
-  apply: "both" | "even" | "odd";
+  /** first: 구역 첫 쪽에만 (Word "첫 페이지를 다르게") */
+  apply: "both" | "even" | "odd" | "first";
   paragraphs: Paragraph[];
   vAlign: Cell["vAlign"];
   /** 문단 목록의 원본 위치 */
@@ -183,6 +188,8 @@ export interface Equation {
   placement: Placement | null;
   /** 바깥 여백: 왼쪽 · 오른쪽 */
   margin: [number, number];
+  /** Word 수식을 바꾼 MathML (있으면 스크립트 대신 그대로 그린다) */
+  mathml?: string | null;
   /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
   src?: Src;
 }
@@ -307,6 +314,9 @@ export interface CharStyle {
   outline?: boolean;
   emboss?: boolean;
   engrave?: boolean;
+  /** 대문자 · 작은 대문자로 보이기 */
+  caps?: boolean;
+  smallCaps?: boolean;
   fonts: string[];
   serif: boolean;
   /** 원본 XML 위치 (저장할 때 고치지 않은 부분을 옮겨 쓴다) */
@@ -326,7 +336,9 @@ export interface ParaStyle {
     | { kind: "percent"; value: number }
     | { kind: "fixed"; value: number }
     | { kind: "betweenLines"; value: number }
-    | { kind: "atLeast"; value: number };
+    | { kind: "atLeast"; value: number }
+    /** 글꼴 기본 줄 높이의 배수 (%, Word "배수") */
+    | { kind: "multiple"; value: number };
   pageBreakBefore: boolean;
   bullet: string | null;
   /** 문단 테두리/배경 id */

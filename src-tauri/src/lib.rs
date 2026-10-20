@@ -29,12 +29,49 @@ fn read_text_document(path: PathBuf) -> Result<text::TextContent, String> {
     text::read(&path)
 }
 
+/// 문서 읽기 · 쓰기를 넉넉한 스택의 스레드에서 한다 (아주 깊이 겹친 XML · 표도 스택이 넘치지 않게)
+fn with_big_stack<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(f)
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|_| "문서를 처리하다 멈췄습니다.".to_string())?
+}
+
+#[tauri::command]
+async fn read_docx_document(path: PathBuf) -> Result<model::FlowDocument, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).map_err(|e| format!("파일을 열 수 없습니다: {e}"))?;
+        let keep = bytes.clone();
+        let mut doc = with_big_stack(move || formats::docx::read_from(std::io::Cursor::new(bytes)))?;
+        doc.source = Some(packages::keep(keep));
+        Ok(with_image_urls(doc))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 고친 문서를 DOCX로 저장한다. 원본(처음 연 DOCX)에서 고치지 않은 부분은 그대로 옮긴다.
+#[tauri::command]
+async fn save_docx_document(doc: model::FlowDocument, path: PathBuf) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = doc.source.ok_or("이 문서는 저장할 수 없습니다.")?;
+        let original = packages::get(id).ok_or("원본 문서를 다시 열어 주세요. (열어 둔 지 오래되어 원본을 비웠습니다)")?;
+        let bytes = with_big_stack(move || formats::docx_write::write(&original, &doc, &images::bytes_of))?;
+        write_atomically(&path, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 큰 문서도 창이 멈추지 않도록 별도 스레드에서 읽는다.
 #[tauri::command]
 async fn read_hwpx_document(path: PathBuf) -> Result<model::FlowDocument, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let bytes = std::fs::read(&path).map_err(|e| format!("파일을 열 수 없습니다: {e}"))?;
-        let mut doc = formats::hwpx::read_from(std::io::Cursor::new(bytes.as_slice()))?;
+        let copy = bytes.clone();
+        let mut doc = with_big_stack(move || formats::hwpx::read_from(std::io::Cursor::new(copy)))?;
         // 저장할 때 고치지 않은 부분을 그대로 옮기려고 원본을 들고 있는다
         doc.source = Some(packages::keep(bytes));
         Ok(with_image_urls(doc))
@@ -163,6 +200,8 @@ pub fn run() {
             startup_path,
             read_text_document,
             read_hwpx_document,
+            read_docx_document,
+            save_docx_document,
             read_hwp_document,
             save_hwpx_document,
             save_hwp_document,

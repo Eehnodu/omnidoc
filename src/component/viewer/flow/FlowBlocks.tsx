@@ -66,8 +66,8 @@ export function FlowParagraph({
   useLayoutEffect(() => {
     if (!ref.current) return;
     if (floats.length) settleWrapFloats(ref.current);
-    if (hasTabs) layoutTabs(ref.current, para);
-  }, [hasTabs, paragraph, para, floats.length]);
+    if (hasTabs) layoutTabs(ref.current, para, doc.defaultTab);
+  }, [hasTabs, paragraph, para, floats.length, doc.defaultTab]);
 
   // 장평: 문단을 가로로 줄여 그리면 글자 폭 · 줄바꿈이 한글과 같아진다
   const squeeze = squeezeOf(paragraph, doc, hasTabs || floats.length > 0 || !!wraps?.length);
@@ -90,9 +90,9 @@ export function FlowParagraph({
 
   return (
     // 빈 문단도 글자 크기만큼 높이를 차지하도록 첫 글자 모양을 문단에도 준다
-    <div ref={ref} className="flow-p" data-path={path} style={{ ...charCss(doc.charStyles[paragraph.charStyle], squeeze), ...paraStyle(para, doc, join) }}>
+    <div ref={ref} className="flow-p" data-path={path} style={{ ...charCss(doc.charStyles[paragraph.charStyle], squeeze), ...paraStyle(para, doc, join, doc.charStyles[paragraph.charStyle]) }}>
       {wraps?.map((box, n) => (
-        <FlowWrapBox key={`w${n}`} box={box} width={bodyWidth} inset={[Number(paraStyle(para, doc).paddingLeft ?? 0), Number(paraStyle(para, doc).paddingRight ?? 0)]} />
+        <FlowWrapBox key={`w${n}`} box={box} width={bodyWidth} inset={[Number(paraStyle(para, doc, undefined, doc.charStyles[paragraph.charStyle]).paddingLeft ?? 0), Number(paraStyle(para, doc, undefined, doc.charStyles[paragraph.charStyle]).paddingRight ?? 0)]} />
       ))}
       {/* 글이 피해 가는 개체는 문단 위쪽 기준이라 맨 앞에 띄운다 (제자리에는 커서 자리만 남긴다) */}
       {floats.map(({ inline, i }) => (
@@ -228,8 +228,8 @@ function withMark(css: CSSProperties, mark: string | undefined): CSSProperties {
 }
 
 /** 문단 모양 + 문단 테두리/배경. 테두리와 글 사이 간격은 안쪽 여백에 더한다. */
-function paraStyle(para: FlowDocument["paraStyles"][number] | undefined, doc: FlowDocument, join?: { top: boolean; bottom: boolean }): CSSProperties {
-  const base = paraCss(para);
+function paraStyle(para: FlowDocument["paraStyles"][number] | undefined, doc: FlowDocument, join?: { top: boolean; bottom: boolean }, char?: CharStyle): CSSProperties {
+  const base = paraCss(para, char);
   const bf = para?.borderFill ? doc.borderFills[para.borderFill] : undefined;
   if (!para || !bf || (!bf.background && !bf.left && !bf.right && !bf.top && !bf.bottom)) return base;
   const [t, r, b, l] = para.borderOffset ?? [0, 0, 0, 0];
@@ -283,10 +283,21 @@ function FlowAutoNumber({ inline }: { inline: Extract<Inline, { type: "autoNumbe
 function FlowNoteRef({ inline }: { inline: Extract<Inline, { type: "note" }> }) {
   const doc = useFlow();
   const number = useContext(NoteNumberContext).get(inline) ?? 0;
+  const style = doc.charStyles[inline.style];
+  const suffix = inline.endnote ? "" : (doc.noteSuffix ?? ")");
+  // 글자 모양이 이미 위첨자면(Word) 한 번 더 올리지 않는다
+  if (style?.superscript) {
+    return (
+      <span className="flow-note-ref" style={charCss(style)}>
+        {number}
+        {suffix}
+      </span>
+    );
+  }
   return (
-    <sup className="flow-note-ref" style={charCss(doc.charStyles[inline.style])}>
+    <sup className="flow-note-ref" style={charCss(style)}>
       {number}
-      {inline.endnote ? "" : ")"}
+      {suffix}
     </sup>
   );
 }

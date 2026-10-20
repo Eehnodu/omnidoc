@@ -11,7 +11,7 @@ type Equation = Extract<Inline, { type: "equation" }>;
  * 그려진 수식은 상자에 맞게 줄이거나 늘려 바탕선을 맞춘다.
  */
 export function FlowEquation({ eq }: { eq: Equation }) {
-  const html = useMemo(() => hwpEquationToMathML(eq.script), [eq.script]);
+  const html = useMemo(() => eq.mathml ?? hwpEquationToMathML(eq.script), [eq.script, eq.mathml]);
   const boxRef = useRef<HTMLSpanElement>(null);
   const mathRef = useRef<HTMLSpanElement>(null);
   const width = px(eq.width);

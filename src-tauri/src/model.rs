@@ -37,6 +37,12 @@ pub struct FlowDocument {
     /// 저장할 때 쓸 원본 패키지 (Rust 쪽 보관소 번호). 원본 위치를 모르는 문서는 None.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<u64>,
+    /// 기본 탭 간격 (HWPUNIT, 없으면 한글 기본 40pt)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tab: Option<i32>,
+    /// 본문 각주 번호 뒤 글자 (없으면 한글처럼 ")", Word는 빈 글자)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_suffix: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,6 +65,9 @@ pub struct Section {
     /// 구역 중간에서 단 설정이 바뀌는 곳: (문단 번호, 그 문단부터의 다단. None이면 한 단)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub column_changes: Vec<ColumnChange>,
+    /// Word 구역 설정(w:sectPr) 원본 위치 (저장할 때 구역 마지막 문단에 다시 붙인다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sect: Option<Src>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,6 +194,8 @@ pub enum PageApply {
     Both,
     Even,
     Odd,
+    /// 구역 첫 쪽에만 (Word "첫 페이지를 다르게")
+    First,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -410,6 +421,9 @@ pub struct Equation {
     pub color: String,
     /// 기본 글자 크기 (HWPUNIT, 1000 = 10pt)
     pub font_size: i32,
+    /// Word 수식(OMML)을 바꾼 MathML. 있으면 스크립트 대신 이것을 그린다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mathml: Option<String>,
     /// None이면 글자처럼 취급
     pub placement: Option<Placement>,
     /// 바깥 여백: 왼쪽 · 오른쪽 (HWPUNIT)
@@ -693,6 +707,11 @@ pub struct CharStyle {
     pub emboss: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub engrave: bool,
+    /// 대문자 · 작은 대문자로 보이기 (Word)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub caps: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub small_caps: bool,
     /// 앞쪽이 우선. 영문 글꼴, 한글 글꼴 순.
     pub fonts: Vec<String>,
     pub serif: bool,
@@ -776,6 +795,8 @@ pub enum LineSpacing {
     BetweenLines(i32),
     /// 최소 줄 높이 (HWPUNIT)
     AtLeast(i32),
+    /// 글꼴 기본 줄 높이의 배수 (%, Word의 "배수" 줄 간격)
+    Multiple(i32),
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

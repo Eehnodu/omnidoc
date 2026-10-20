@@ -4,7 +4,7 @@ import { Printer, Search, ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
-import { pickSavePath, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
+import { pickSavePath, saveDocxDocument, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
 import { DocumentInfo } from "../../../types/document";
 import { FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -180,6 +180,7 @@ function FlowEditorView({
       setNotice("저장하는 중…");
       try {
         if (info.format === "hwp") await saveHwpDocument(editor.doc, path);
+        else if (info.format === "docx") await saveDocxDocument(editor.doc, path);
         else await saveHwpxDocument(editor.doc, path);
         editor.markSaved();
         setNotice("저장했어요");
@@ -488,9 +489,13 @@ function bodyBox(section: Section) {
   };
 }
 
-/** 짝수 · 홀수 쪽용이 있으면 그것을, 없으면 양쪽용 */
-function pickFor(list: HeaderFooter[] | undefined, number: number): HeaderFooter | undefined {
+/** 구역 첫 쪽용(Word) · 짝수 · 홀수 쪽용이 있으면 그것을, 없으면 양쪽용 */
+function pickFor(list: HeaderFooter[] | undefined, number: number, first = false): HeaderFooter | undefined {
   const parity = number % 2 === 0 ? "even" : "odd";
+  if (first) {
+    const f = list?.find((h) => h.apply === "first");
+    if (f) return f;
+  }
   return list?.find((h) => h.apply === parity) ?? list?.find((h) => h.apply === "both");
 }
 
@@ -498,8 +503,8 @@ function FlowPage({ section, footnotes, info, prepared }: { section: Section; fo
   const { width, height, margin } = section.page;
   // 구역 첫 쪽 감추기
   const first = info.index === 0 ? section.decor?.first : undefined;
-  const header = info.hide.header || first?.header ? undefined : pickFor(section.headers, info.number);
-  const footer = info.hide.footer || first?.footer ? undefined : pickFor(section.footers, info.number);
+  const header = info.hide.header || first?.header ? undefined : pickFor(section.headers, info.number, info.index === 0);
+  const footer = info.hide.footer || first?.footer ? undefined : pickFor(section.footers, info.number, info.index === 0);
   const pageNumber = info.hide.pageNumber || first?.pageNumber ? null : section.pageNumber;
   const masters = mastersFor(section, info);
   const anchored = pageShapes(prepared, info.section, info.columns.flat());

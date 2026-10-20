@@ -341,7 +341,7 @@ fn parse_char_pr(cp: Node, fonts: &HashMap<String, Vec<Font>>) -> CharStyle {
         .and_then(|s| s.attribute("shape"))
         .is_some_and(|s| s != "NONE" && s != "3D");
 
-    CharStyle { src: None, base: None,
+    CharStyle { src: None, base: None, caps: false, small_caps: false,
         size: attr_i32(cp, "height").unwrap_or(1000) as f32 / 100.0,
         color: color(cp.attribute("textColor")).unwrap_or_else(|| "#000000".into()),
         shade: color(cp.attribute("shadeColor")),
@@ -570,7 +570,7 @@ fn parse_section(section: &Document, para_styles: &BTreeMap<u32, ParaStyle>) -> 
         }
     }
 
-    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor, column_changes }, outline_id, masters)
+    (Section { list: list_src(root), page, paragraphs, headers, footers, page_number, columns, decor, column_changes, sect: None }, outline_id, masters)
 }
 
 /// 구역 설정의 쪽 테두리/배경 · 첫 쪽 감추기
@@ -1139,7 +1139,7 @@ fn parse_equation(n: Node, style: u32) -> Equation {
     let (width, height) = size_of(n, "sz");
     let margin = child(n, NS_HP, "outMargin");
     let m = |k: &str| margin.and_then(|m| attr_i32(m, k)).unwrap_or(0);
-    Equation { src: None,
+    Equation { src: None, mathml: None,
         style,
         script: child(n, NS_HP, "script").map(|s| s.descendants().filter_map(|t| t.is_text().then(|| t.text().unwrap_or(""))).collect()).unwrap_or_default(),
         width,

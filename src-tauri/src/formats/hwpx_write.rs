@@ -968,6 +968,8 @@ fn para_pr_xml(base: &str, id: u32, s: &ParaStyle) -> String {
         LineSpacing::Fixed(v) => ("FIXED", v),
         LineSpacing::BetweenLines(v) => ("BETWEEN_LINES", v),
         LineSpacing::AtLeast(v) => ("AT_LEAST", v),
+        // Word 배수 줄 간격: 한 줄(글자 크기의 약 1.2배)을 한글 % 줄 간격으로
+        LineSpacing::Multiple(v) => ("PERCENT", v * 12 / 10),
     };
     let fill = |part: &str, scale: i32| {
         let mut p = part.to_string();
@@ -1178,6 +1180,8 @@ mod tests {
             outline: false,
             emboss: false,
             engrave: false,
+            caps: false,
+            small_caps: false,
             fonts: base.fonts.clone(),
             serif: base.serif,
             src: None,

@@ -41,6 +41,8 @@ interface Props {
 
 const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
 const LINE_SPACINGS = [100, 130, 160, 180, 200, 250, 300];
+/** Word 배수 줄 간격 (%: 100 = 1줄) */
+const LINE_MULTIPLES = [100, 115, 150, 200, 250, 300];
 /** 글머리표를 켤 때 내어쓰기 폭 (HWPUNIT) */
 const BULLET_INDENT = 1500;
 
@@ -88,7 +90,11 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
     const next = dir > 0 ? SIZES.find((s) => s > size) ?? size + 2 : [...SIZES].reverse().find((s) => s < size) ?? Math.max(1, size - 1);
     setChar({ size: next });
   };
-  const spacing = para?.lineSpacing.kind === "percent" ? para.lineSpacing.value : null;
+  // Word 문서는 "1.15줄"처럼 배수로, 한글 문서는 %로
+  const multiple = para?.lineSpacing.kind === "multiple";
+  const spacing = para?.lineSpacing.kind === "percent" || multiple ? para!.lineSpacing.value : null;
+  const choices = multiple ? LINE_MULTIPLES : LINE_SPACINGS;
+  const spacingLabel = (v: number) => (multiple ? `${(v / 100).toFixed(v % 100 === 0 ? 1 : 2)}줄` : `${v}%`);
   const face = char?.fonts[char.fonts.length - 1] ?? "";
 
   const toggleBullet = () => {
@@ -224,14 +230,14 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
           className="ribbon__select"
           aria-label="줄 간격"
           title="줄 간격"
-          value={spacing != null && LINE_SPACINGS.includes(spacing) ? spacing : ""}
+          value={spacing != null && choices.includes(spacing) ? spacing : ""}
           disabled={!sel}
-          onChange={(e) => setPara({ lineSpacing: { kind: "percent", value: Number(e.target.value) } })}
+          onChange={(e) => setPara({ lineSpacing: { kind: multiple ? "multiple" : "percent", value: Number(e.target.value) } })}
         >
-          {(spacing == null || !LINE_SPACINGS.includes(spacing)) && <option value="">{spacing != null ? `${spacing}%` : "줄 간격"}</option>}
-          {LINE_SPACINGS.map((v) => (
+          {(spacing == null || !choices.includes(spacing)) && <option value="">{spacing != null ? spacingLabel(spacing) : "줄 간격"}</option>}
+          {choices.map((v) => (
             <option key={v} value={v}>
-              {v}%
+              {spacingLabel(v)}
             </option>
           ))}
         </select>
