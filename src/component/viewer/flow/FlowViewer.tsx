@@ -38,6 +38,13 @@ export default function FlowViewer({ doc, load, onStatus, onModified, onReopen }
 
 type Prepared = ReturnType<typeof withNotes>;
 
+/** 문단 객체 → 편집 경로. 문서 끝에 붙인 미주 문단은 실제 주석 경로(구분선은 없음) */
+function pathOf(prepared: Prepared, s: number, index: number): string | undefined {
+  const p = prepared.doc.sections[s]?.paragraphs[index];
+  if (p && prepared.appended.has(p)) return prepared.appended.get(p) ?? undefined;
+  return `${s}:${index}`;
+}
+
 function FlowEditorView({
   info,
   initial,
@@ -217,7 +224,7 @@ function FlowEditorView({
                   const section = flow.sections[info.section];
                   return (
                     <LazyPage key={`${info.section}-${info.index}`} width={px(section.page.width)} height={px(section.page.height)}>
-                      {() => <FlowPage section={section} footnotes={prepared.footnotes[info.section]} info={info} />}
+                      {() => <FlowPage section={section} footnotes={prepared.footnotes[info.section]} info={info} prepared={prepared} />}
                     </LazyPage>
                   );
                 })}
@@ -251,28 +258,42 @@ function shiftPlans(plans: PagePlan[][][], oldDoc: FlowDocument, newDoc: FlowDoc
     const after = newDoc.sections[s]?.paragraphs ?? [];
     const delta = after.length - before.length;
     if (delta === 0) return pagesOf;
+    // 앞쪽 · 뒤쪽에서 같은 문단(객체)을 세어 바뀐 구간 [k, oldEnd) → [k, newEnd)를 찾는다
     let k = 0;
     while (k < before.length && k < after.length && before[k] === after[k]) k++;
-    // k번 문단이 바뀌었고, 그 뒤로 delta개가 생기거나(+) 없어졌다(-)
+    let tail = 0;
+    while (tail < before.length - k && tail < after.length - k && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+    const oldEnd = before.length - tail;
+    const newEnd = after.length - tail;
+    const map = (i: number): number | null => {
+      if (i < k) return i;
+      if (i >= oldEnd) return i + delta;
+      return k + (i - k) < newEnd ? i : null;
+    };
     const out = pagesOf.map((cols) =>
       cols.map((plan) =>
-        plan
-          .filter((slice) => delta > 0 || slice.paragraph <= k || slice.paragraph > k - delta)
-          .map((slice) => (slice.paragraph > k ? { ...slice, paragraph: slice.paragraph + delta } : slice)),
+        plan.flatMap((slice) => {
+          const j = map(slice.paragraph);
+          return j == null || j >= after.length ? [] : [{ ...slice, paragraph: j }];
+        }),
       ),
     );
-    if (delta > 0) {
-      // k번 문단의 마지막 조각 뒤에 새 문단들을 끼운다
+    // 바뀐 구간에 새로 생긴 문단들은 그 앞 문단의 마지막 조각 뒤에 끼운다
+    const firstNew = k + (oldEnd - k);
+    if (newEnd > firstNew) {
+      const added = Array.from({ length: newEnd - firstNew }, (_, n) => ({ paragraph: firstNew + n }));
+      const anchor = firstNew - 1;
       for (let pg = out.length - 1; pg >= 0; pg--) {
         for (let c = out[pg].length - 1; c >= 0; c--) {
           const plan = out[pg][c];
-          const at = plan.map((x) => x.paragraph).lastIndexOf(Math.min(k, after.length - 1));
+          const at = plan.map((x) => x.paragraph).lastIndexOf(anchor);
           if (at < 0) continue;
-          const added = Array.from({ length: delta }, (_, n) => ({ paragraph: k + 1 + n }));
           out[pg][c] = [...plan.slice(0, at + 1), ...added, ...plan.slice(at + 1)];
           return out;
         }
       }
+      // 앞 문단이 없으면(구역 첫 문단) 첫 쪽 앞에
+      if (out[0]?.[0]) out[0][0] = [...added, ...out[0][0]];
     }
     return out;
   });
@@ -375,7 +396,7 @@ function pickFor(list: HeaderFooter[] | undefined, number: number): HeaderFooter
   return list?.find((h) => h.apply === parity) ?? list?.find((h) => h.apply === "both");
 }
 
-function FlowPage({ section, footnotes, info }: { section: Section; footnotes: Footnote[]; info: PageInfo }) {
+function FlowPage({ section, footnotes, info, prepared }: { section: Section; footnotes: Footnote[]; info: PageInfo; prepared: Prepared }) {
   const { width, height, margin } = section.page;
   const header = info.hide.header ? undefined : pickFor(section.headers, info.number);
   const footer = info.hide.footer ? undefined : pickFor(section.footers, info.number);
@@ -408,7 +429,7 @@ function FlowPage({ section, footnotes, info }: { section: Section; footnotes: F
             {info.columns.map((plan, c) => (
               <div key={c} className="flow-column" style={{ width: bodyBox(section).columnWidth, position: "relative" }}>
                 {plan.map((slice, i) => (
-                  <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={`${info.section}:${slice.paragraph}`} />
+                  <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
                 ))}
                 <PageFootnotes section={section} footnotes={footnotes} plan={plan} style={{ left: 0, right: 0, bottom: 0 }} />
               </div>
@@ -417,7 +438,7 @@ function FlowPage({ section, footnotes, info }: { section: Section; footnotes: F
         ) : (
           <>
             {info.columns[0].map((slice, i) => (
-              <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={`${info.section}:${slice.paragraph}`} />
+              <FlowParagraph key={i} paragraph={sliceParagraph(section.paragraphs[slice.paragraph], slice)} path={pathOf(prepared, info.section, slice.paragraph)} />
             ))}
             <PageFootnotes
               section={section}
@@ -587,6 +608,20 @@ interface ParaMeasure {
 
 export type MeasureCache = WeakMap<Paragraph, Map<string, ParaMeasure>>;
 
+/** 문단 안 각주 · 미주 번호들 (번호가 바뀌면 다시 잰다). 주석이 없으면 빈 글자. */
+function noteKey(p: Paragraph, numbers: Map<object, number>): string {
+  let out = "";
+  const visit = (q: Paragraph) => {
+    for (const i of q.inlines) {
+      if (i.type === "note") out += `,${numbers.get(i) ?? 0}`;
+      else if (i.type === "table") i.rows.forEach((r) => r.forEach((c) => c.paragraphs.forEach(visit)));
+      else if (i.type === "shape" && i.text) i.text.paragraphs.forEach(visit);
+    }
+  };
+  visit(p);
+  return out ? `#${out}` : "";
+}
+
 const cacheKey = (section: Section) => {
   const box = bodyBox(section);
   return `${box.columnWidth}:${box.height}`;
@@ -616,9 +651,9 @@ function FlowMeasure({
     () =>
       doc.sections.map((section) => {
         const key = cacheKey(section);
-        return section.paragraphs.flatMap((p, i) => (cache.get(p)?.has(key) ? [] : [i]));
+        return section.paragraphs.flatMap((p, i) => (cache.get(p)?.has(key + noteKey(p, prepared.numbers)) ? [] : [i]));
       }),
-    [doc, cache],
+    [doc, cache, prepared.numbers],
   );
 
   useLayoutEffect(() => {
@@ -633,6 +668,7 @@ function FlowMeasure({
         const box = bodyBox(section);
         const bodyHeight = box.height;
         const key = cacheKey(section);
+        const keyOf = (p: Paragraph) => key + noteKey(p, prepared.numbers);
         // 새로 그린 문단들을 재서 기억한다
         for (const wrap of Array.from(root.children[s]?.children ?? []) as HTMLElement[]) {
           const i = Number(wrap.dataset.m);
@@ -641,10 +677,10 @@ function FlowMeasure({
           if (!para || !el) continue;
           const entry = measureParagraph(el, para, tables[s][i], bodyHeight);
           const byKey = cache.get(para) ?? new Map<string, ParaMeasure>();
-          byKey.set(key, entry);
+          byKey.set(keyOf(para), entry);
           cache.set(para, byKey);
         }
-        const entries = section.paragraphs.map((p) => cache.get(p)?.get(key) ?? { box: 0, mt: 0, mb: 0 });
+        const entries = section.paragraphs.map((p) => cache.get(p)?.get(keyOf(p)) ?? { box: 0, mt: 0, mb: 0 });
         const blocks = assembleBlocks(section, tables[s], entries, footnotes[s]);
         // 단 하나 높이로 채운 뒤, 다단이면 단 수만큼 묶어 한 쪽으로 만든다
         const plan = paginate(blocks, bodyHeight, measureNotes(notesRoot.children[s] as HTMLElement));

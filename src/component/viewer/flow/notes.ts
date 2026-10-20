@@ -8,24 +8,8 @@ export interface Footnote {
   /** 문단의 나눌 표 안에 있으면 그 행 */
   row?: number;
   paragraphs: Paragraph[];
-  /** 주석 문단 목록의 편집 경로 (본문 문단에 바로 단 각주만). 문단 경로는 "목록:번호" */
+  /** 주석 문단 목록의 편집 경로. 문단 경로는 "목록:번호" */
   container?: string;
-}
-
-/** 문단들(표 칸 · 글상자 안 포함)에서 각주 · 미주를 나온 순서대로 모은다 */
-function collectNotes(paragraphs: Paragraph[], out: Note[]) {
-  for (const p of paragraphs) p.inlines.forEach((inline) => collectInline(inline, out));
-}
-
-function collectInline(inline: Inline, out: Note[]) {
-  if (inline.type === "note") out.push(inline);
-  else if (inline.type === "table") inline.rows.flat().forEach((c) => collectNotes(c.paragraphs, out));
-  else if (inline.type === "shape") collectShape(inline, out);
-}
-
-function collectShape(shape: Shape, out: Note[]) {
-  if (shape.text) collectNotes(shape.text.paragraphs, out);
-  if (shape.kind.type === "group") shape.kind.children.forEach((c) => collectShape(c, out));
 }
 
 /** 구분선 문단: 본문 폭 1/3 길이의 가는 선 */
@@ -47,7 +31,18 @@ export function separator(section: Section, style: number): Paragraph {
   return { style: 0, charStyle: style, pageBreak: false, inlines: [{ type: "shape", ...line }] };
 }
 
+// 표시용 주석 문단은 같은 주석 · 같은 번호면 다시 쓰다 (객체가 같아야 높이를 다시 재지 않는다)
+const noteCache = new WeakMap<Note, { number: number; paragraphs: Paragraph[] }>();
+
 function noteParagraphs(note: Note, number: number): Paragraph[] {
+  const hit = noteCache.get(note);
+  if (hit && hit.number === number) return hit.paragraphs;
+  const paragraphs = buildNoteParagraphs(note, number);
+  noteCache.set(note, { number, paragraphs });
+  return paragraphs;
+}
+
+function buildNoteParagraphs(note: Note, number: number): Paragraph[] {
   const [first, ...rest] = note.paragraphs;
   if (!first) return [];
   // 한글은 주석 첫머리에 번호(자동 번호)를 넣어 둔다. 번호는 문서 순서대로 다시 센 값으로 보여 준다
@@ -62,16 +57,58 @@ function noteParagraphs(note: Note, number: number): Paragraph[] {
   return [{ ...first, pageBreak: false, marker: label }, ...rest];
 }
 
+const separatorCache = new WeakMap<Section, Map<number, Paragraph>>();
+
+function cachedSeparator(section: Section, style: number): Paragraph {
+  const byStyle = separatorCache.get(section) ?? new Map<number, Paragraph>();
+  separatorCache.set(section, byStyle);
+  let p = byStyle.get(style);
+  if (!p) {
+    p = separator(section, style);
+    byStyle.set(style, p);
+  }
+  return p;
+}
+
+/** 주석 하나와 그 주석 문단 목록의 편집 경로 (문서 순서대로 모은다) */
+interface FoundNote {
+  note: Note;
+  /** 주석 문단 목록 경로 ("…/개체번호.n"), 문단 경로는 "목록:번호" */
+  container: string;
+}
+
+/** 문단 목록(경로 container)에서 주석들을 문서 순서대로, 경로와 함께 */
+function findNotes(paragraphs: Paragraph[], container: string, out: FoundNote[]) {
+  paragraphs.forEach((p, q) => findNotesIn(p, `${container}:${q}`, out));
+}
+
+function findNotesIn(p: Paragraph, path: string, out: FoundNote[]) {
+  p.inlines.forEach((inline, k) => {
+    const base = `${path}/${k}`;
+    if (inline.type === "note") out.push({ note: inline, container: `${base}.n` });
+    else if (inline.type === "table") {
+      if (inline.caption) findNotes(inline.caption.paragraphs, `${base}.cap`, out);
+      inline.rows.forEach((row, r) => row.forEach((cell, c) => findNotes(cell.paragraphs, `${base}.${r}.${c}`, out)));
+    } else if (inline.type === "shape" && inline.text && inline.kind.type !== "group") findNotes(inline.text.paragraphs, `${base}.t`, out);
+  });
+}
+
+export interface Prepared {
+  doc: FlowDocument;
+  numbers: Map<object, number>;
+  footnotes: Footnote[][];
+  /** 문서 끝에 붙인 미주 문단의 편집 경로 (구분선은 null) */
+  appended: Map<Paragraph, string | null>;
+}
+
 /**
  * 각주는 구역마다 모아 두었다가 쪽을 나눌 때 그 각주를 단 문단이 놓인 쪽 아래에 그리고,
- * 미주는 한글처럼 문서 끝에 문단으로 이어 붙인다.
+ * 미주는 한글처럼 문서 끝에 문단으로 이어 붙인다. 번호는 문서 순서(문단 안 표 칸 · 글상자 포함)대로 센다.
  * splitTable: 쪽 경계에서 행 단위로 나눌 표 (그 안의 각주는 행까지 기억해 둔다)
  */
-export function withNotes(
-  doc: FlowDocument,
-  splitTable: (p: Paragraph) => Table | null,
-): { doc: FlowDocument; numbers: Map<object, number>; footnotes: Footnote[][] } {
+export function withNotes(doc: FlowDocument, splitTable: (p: Paragraph) => Table | null): Prepared {
   const numbers = new Map<object, number>();
+  const appended = new Map<Paragraph, string | null>();
   let footnoteCount = 0;
   let endnoteCount = 0;
   const endnotes: Paragraph[] = [];
@@ -80,44 +117,33 @@ export function withNotes(
     const list: Footnote[] = [];
     section.paragraphs.forEach((p, paragraph) => {
       const target = splitTable(p);
-      const visit = (notes: Note[], row?: number, container?: string) => {
-        for (const note of notes) {
-          if (note.endnote) {
-            numbers.set(note, ++endnoteCount);
-            endnotes.push(...noteParagraphs(note, endnoteCount));
-          } else {
-            numbers.set(note, ++footnoteCount);
-            list.push({ paragraph, row, paragraphs: noteParagraphs(note, footnoteCount), container });
-          }
+      const found: FoundNote[] = [];
+      findNotesIn(p, `${s}:${paragraph}`, found);
+      for (const { note, container } of found) {
+        if (note.endnote) {
+          numbers.set(note, ++endnoteCount);
+          const paras = noteParagraphs(note, endnoteCount);
+          paras.forEach((q, i) => appended.set(q, `${container}:${i}`));
+          endnotes.push(...paras);
+          continue;
         }
-      };
-      p.inlines.forEach((inline, k) => {
-        if (inline.type === "note") visit([inline], undefined, `${s}:${paragraph}/${k}.n`);
-      });
-      for (const inline of p.inlines) {
-        if (inline.type === "note") continue;
-        if (inline.type === "table" && inline === target) {
-          inline.rows.forEach((cells, r) => {
-            const notes: Note[] = [];
-            cells.forEach((c) => collectNotes(c.paragraphs, notes));
-            visit(notes, r);
-          });
-        } else {
-          const notes: Note[] = [];
-          collectInline(inline, notes);
-          visit(notes);
-        }
+        numbers.set(note, ++footnoteCount);
+        // 나눌 표의 칸 안 각주는 그 행을 기억한다 (그 행이 놓인 쪽 아래에 둔다)
+        let row: number | undefined;
+        const k = target ? p.inlines.indexOf(target as Inline) : -1;
+        const m = k >= 0 ? new RegExp(`^${s}:${paragraph}/${k}\\.(\\d+)\\.`).exec(container) : null;
+        if (m) row = Number(m[1]);
+        list.push({ paragraph, row, paragraphs: noteParagraphs(note, footnoteCount), container });
       }
     });
     return list;
   });
 
-  if (endnotes.length === 0) return { doc, numbers, footnotes };
+  if (endnotes.length === 0) return { doc, numbers, footnotes, appended };
   const sections = [...doc.sections];
   const last = sections.length - 1;
-  sections[last] = {
-    ...sections[last],
-    paragraphs: [...sections[last].paragraphs, separator(sections[last], endnotes[0].charStyle), ...endnotes],
-  };
-  return { doc: { ...doc, sections }, numbers, footnotes };
+  const sep = cachedSeparator(doc.sections[last], endnotes[0].charStyle);
+  appended.set(sep, null);
+  sections[last] = { ...sections[last], paragraphs: [...sections[last].paragraphs, sep, ...endnotes] };
+  return { doc: { ...doc, sections }, numbers, footnotes, appended };
 }

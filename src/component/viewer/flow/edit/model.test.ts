@@ -149,6 +149,23 @@ describe("편집 모델", () => {
     expect(paragraphText(getParagraph(r.doc, "0:0/0.0.0:0")!)).toBe("칸!");
   });
 
+  it("본문에서 표 칸으로 넘긴 선택은 표 앞까지만 지운다 (구역 끝까지 지우지 않는다)", () => {
+    const cell = { colSpan: 1, rowSpan: 1, width: 1, height: 1, borderFill: null, vAlign: "top" as const, padding: [0, 0, 0, 0] as [number, number, number, number], paragraphs: [para(text("칸"))] };
+    const table: Inline = { type: "table", width: 1, colWidths: [1], borderFill: null, rows: [[cell]], repeatRows: 0, caption: null };
+    const d = doc(para(text("하나")), para(text("둘")), para(table), para(text("넷")));
+    const r = typeText(d, { anchor: { path: "0:0", offset: 1 }, focus: { path: "0:2/0.0.0:0", offset: 1 } }, "X");
+    expect(texts(r.doc)).toEqual(["하X", "￼", "넷"]);
+    // 머리말처럼 아예 다른 목록이면 시작 문단 끝까지만
+    const h = typeText(d, { anchor: { path: "0:0", offset: 1 }, focus: { path: "0.h0:0", offset: 0 } }, "Y");
+    expect(texts(h.doc)).toEqual(["하Y", "둘", "￼", "넷"]);
+  });
+
+  it("여러 문단 글자 모양을 바꾸면 빈 문단의 글자 모양도 바뀐다", () => {
+    const d = doc(para(text("a")), { ...para(), charStyle: 0 }, para(text("b")));
+    const r = applyCharStyle(d, { anchor: { path: "0:0", offset: 0 }, focus: { path: "0:2", offset: 1 } }, { size: 20 });
+    expect(r.doc.sections[0].paragraphs.map((p) => p.charStyle)).toEqual([1, 1, 1]);
+  });
+
   it("위치 비교는 문서 순서를 따른다", () => {
     expect(comparePos({ path: "0:2", offset: 0 }, { path: "0:10", offset: 0 })).toBeLessThan(0);
     expect(comparePos({ path: "0:2/0.1.0:0", offset: 5 }, { path: "0:3", offset: 0 })).toBeLessThan(0);

@@ -59,13 +59,14 @@ export function useEditor(initial: FlowDocument): Editor {
   }, []);
 
   const apply = useCallback((fn: (doc: FlowDocument, sel: Selection) => EditResult, kind: "type" | "other" = "other") => {
+    // 이어 친 글자 묶음은 상태 갱신 함수 밖에서 정한다 (갱신 함수가 두 번 불려도 같은 결과가 되게)
+    const now = Date.now();
+    const merge = kind === "type" && last.current.kind === "type" && now - last.current.time < MERGE_MS;
+    last.current = { kind, time: now };
     setState((s) => {
       if (!s.sel) return s;
       const r = fn(s.doc, s.sel);
       if (r.doc === s.doc) return { ...s, sel: r.sel };
-      const now = Date.now();
-      const merge = kind === "type" && last.current.kind === "type" && now - last.current.time < MERGE_MS;
-      last.current = { kind, time: now };
       const past = merge ? s.past : [...s.past, { doc: s.doc, sel: s.sel }].slice(-HISTORY);
       return { ...s, doc: r.doc, sel: r.sel, past, future: [], version: s.version + 1 };
     });
@@ -73,6 +74,7 @@ export function useEditor(initial: FlowDocument): Editor {
 
   const undo = useCallback(() => {
     last.current.kind = "";
+    setPending(null);
     setState((s) => {
       const prev = s.past[s.past.length - 1];
       if (!prev) return s;
@@ -82,6 +84,7 @@ export function useEditor(initial: FlowDocument): Editor {
 
   const redo = useCallback(() => {
     last.current.kind = "";
+    setPending(null);
     setState((s) => {
       const next = s.future[0];
       if (!next) return s;

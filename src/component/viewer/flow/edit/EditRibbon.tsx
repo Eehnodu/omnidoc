@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { CharStyle, ParaStyle } from "../../../../types/flow";
 import { CharDialog, FONTS, looksSerif, PageDialog, ParaDialog } from "./Dialogs";
-import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, insertNote, isCollapsed, setPage } from "./model";
+import { applyCharStyle, applyParaStyle, currentCharStyle, currentParaStyle, insertNote, isCollapsed, sectionOf, setPage } from "./model";
 import { Editor } from "./useEditor";
 import TableMenu from "./TableMenu";
 import { insertPicture } from "./objects";
@@ -255,7 +255,7 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
       )}
       {dialog === "page" && sel && (
         <PageDialog
-          page={editor.doc.sections[Number(sel.focus.path.split(/[/:]/)[0]) || 0].page}
+          page={editor.doc.sections[sectionOf(sel.focus.path)]?.page ?? editor.doc.sections[0].page}
           onClose={() => {
             setDialog(null);
             refocus();

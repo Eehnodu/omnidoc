@@ -6,7 +6,22 @@
  * 계산한 뒤 다시 줄 목록으로 되돌린다. 구조가 바뀐 표는 dirty로 표시해 저장할 때 통째로 새로 쓴다.
  */
 import { BorderFill, Cell, FlowDocument, Inline, Paragraph, Table } from "../../../../types/flow";
-import { deleteSelection, EditResult, getParagraph, joinPath, paragraphLength, Path, Pos, Selection, splitParagraph, splitPath, updateParagraph, updateParagraphs } from "./model";
+import {
+  deleteSelection,
+  EditResult,
+  getParagraph,
+  inlineLength,
+  joinPath,
+  paragraphLength,
+  Path,
+  Pos,
+  sectionOf,
+  Selection,
+  splitParagraph,
+  splitPath,
+  updateParagraph,
+  updateParagraphs,
+} from "./model";
 
 interface Placed {
   cell: Cell;
@@ -293,7 +308,8 @@ export function tableCommand(doc: FlowDocument, sel: Selection, cmd: TableComman
       break;
     case "deleteTable": {
       const d = replaceTable(doc, paraPath, index, null);
-      return { doc: d, sel: caret({ path: paraPath, offset: Math.min(index, paragraphLength(getParagraph(d, paraPath)!)) }) };
+      const before = getParagraph(doc, paraPath)!.inlines.slice(0, index).reduce((n, i) => n + inlineLength(i), 0);
+      return { doc: d, sel: caret({ path: paraPath, offset: Math.min(before, paragraphLength(getParagraph(d, paraPath)!)) }) };
     }
   }
   if (next === table) return { doc, sel };
@@ -315,7 +331,7 @@ function solidBorder(doc: FlowDocument): { doc: FlowDocument; id: number } {
 /** 커서 자리에 rows × cols 표를 만든다 (본문 폭에 맞춰 칸을 고르게). 커서는 첫 칸으로. */
 export function insertTable(doc: FlowDocument, sel: Selection, rows: number, cols: number): EditResult {
   const cleared = deleteSelection(doc, sel);
-  const s = Number(splitPath(cleared.pos.path).container.split(/[/:]/)[0]) || 0;
+  const s = sectionOf(cleared.pos.path);
   const section = cleared.doc.sections[s];
   const { doc: d0, id: fill } = solidBorder(cleared.doc);
   const here = getParagraph(d0, cleared.pos.path);

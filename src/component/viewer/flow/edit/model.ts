@@ -252,10 +252,23 @@ export function orderedRange(doc: FlowDocument, sel: Selection): { start: Pos; e
   const a = splitPath(start.path);
   const b = splitPath(end.path);
   if (a.container === b.container) return { start, end };
-  const ps = getParagraphs(doc, a.container) ?? [];
-  const last = ps.length - 1;
-  return { start, end: { path: joinPath(a.container, last), offset: paragraphLength(ps[last]) } };
+  // 끝이 같은 목록의 어느 문단 안쪽(표 칸 · 글상자 등)이면 그 문단 앞까지만
+  const prefix = `${a.container}:`;
+  if (end.path.startsWith(prefix)) {
+    // (표가 든 문단을 앞 문단에 합치지 않게, 그 앞 문단의 끝에서 멈춘다)
+    const idx = Number(end.path.slice(prefix.length).split("/")[0]);
+    const stop = Number.isFinite(idx) ? Math.max(a.index, idx - 1) : a.index;
+    const ps = getParagraphs(doc, a.container) ?? [];
+    const last = ps[stop];
+    return { start, end: { path: joinPath(a.container, stop), offset: last ? paragraphLength(last) : start.offset } };
+  }
+  // 아예 다른 목록(머리말 · 다른 칸 등)이면 시작 문단 끝까지만
+  const here = getParagraph(doc, start.path);
+  return { start, end: { path: start.path, offset: here ? paragraphLength(here) : start.offset } };
 }
+
+/** 문단 경로가 든 구역 번호 ("1:3", "1.h0:0", "1:2/0.1.1:0" → 1) */
+export const sectionOf = (path: Path) => parseInt(path, 10) || 0;
 
 /** 선택한 내용을 지운 문서와 커서 위치 */
 export function deleteSelection(doc: FlowDocument, sel: Selection): { doc: FlowDocument; pos: Pos } {
@@ -351,7 +364,7 @@ export function typeStyled(doc: FlowDocument, sel: Selection, text: string, patc
 
 /** 커서가 든 구역의 편집 용지(크기 · 방향 · 여백)를 바꾼다 */
 export function setPage(doc: FlowDocument, sel: Selection, page: Section["page"]): EditResult {
-  const s = Number(sel.focus.path.split(/[/:]/)[0]) || 0;
+  const s = sectionOf(sel.focus.path);
   return { doc: { ...doc, sections: doc.sections.map((sec, k) => (k === s ? { ...sec, page } : sec)) }, sel };
 }
 
@@ -359,7 +372,7 @@ export function setPage(doc: FlowDocument, sel: Selection, page: Section["page"]
 export function insertNote(doc: FlowDocument, sel: Selection, endnote = false): EditResult {
   const { doc: d, pos } = deleteSelection(doc, sel);
   const p = getParagraph(d, pos.path);
-  if (!p || pos.path.includes(".n:")) return { doc, sel };
+  if (!p || pos.path.includes(".n:") || /^\d+\.[hf]\d+/.test(pos.path)) return { doc, sel };
   const style = styleAt(p, pos.offset).style;
   const notePara: Paragraph = {
     style: d.paraStyles[0] ? 0 : p.style,
@@ -479,6 +492,8 @@ export function applyCharStyle(doc: FlowDocument, sel: Selection, patch: Partial
     d = updateParagraph(d, path, (p) => {
       const a = k === i ? start.offset : 0;
       const b = k === j ? end.offset : paragraphLength(p);
+      // 여러 문단을 고를 때 빈 문단은 문단 글자 모양만 바꾼다 (그 줄 높이 · 새로 칠 글자 모양)
+      if (paragraphLength(p) === 0 && i !== j) return { ...p, charStyle: restyle(p.charStyle) };
       if (b <= a) return p;
       const first = cut(p.inlines, a);
       const second = cut(first.inlines, b);

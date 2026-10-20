@@ -6,7 +6,7 @@
  */
 import { CSSProperties, RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FlowDocument } from "../../../../types/flow";
-import { caretRect, paragraphOrder, posFromPoint, selectionRects } from "./dom";
+import { caretRect, paragraphOrder, posFromPoint, regionOf, selectionRects, setHint } from "./dom";
 import {
   applyCharStyle,
   backspace,
@@ -165,7 +165,9 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
       // Ctrl+누르기로 링크 열기는 링크가 처리한다
       if ((e.ctrlKey || e.metaKey) && (e.target as Element).closest?.(".flow-link")) return;
       const pos = posFromPoint(docRef.current, e.clientX, e.clientY);
+      chord.current = null;
       if (!pos) return;
+      setHint(document.elementFromPoint(e.clientX, e.clientY));
       e.preventDefault();
       inputRef.current?.focus({ preventScroll: true });
       goalX.current = null;
@@ -211,12 +213,13 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
       const code = text.charCodeAt(pos.offset);
       return { ...pos, offset: pos.offset + (code >= 0xd800 && code <= 0xdbff ? 2 : 1) };
     }
-    const order = pagesRef.current ? paragraphOrder(pagesRef.current) : [];
+    const order = pagesRef.current ? paragraphOrder(pagesRef.current, regionOf(pos.path)) : [];
     const k = order.indexOf(pos.path);
     const next = order[k + dir];
     if (k < 0 || !next) return pos;
     const np = getParagraph(doc, next);
-    return { path: next, offset: dir < 0 && np ? paragraphLength(np) : 0 };
+    if (!np) return pos;
+    return { path: next, offset: dir < 0 ? paragraphLength(np) : 0 };
   };
 
   const moveV = (pos: Pos, dir: -1 | 1): Pos => {
@@ -231,7 +234,8 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
     for (let k = 1; k <= 12; k++) {
       const y = dir < 0 ? rect.top - line * 0.5 * k : rect.bottom + line * 0.5 * k;
       const at = posFromPoint(doc, x, y);
-      if (!at) continue;
+      // 위아래로도 같은 영역 안에서만 (본문에서 머리말 · 각주로 새지 않게)
+      if (!at || regionOf(at.path) !== regionOf(pos.path)) continue;
       const r = caretRect(doc, pages, at);
       if (r && (dir < 0 ? r.bottom <= rect.top + 1 : r.top >= rect.bottom - 1)) return at;
     }
@@ -250,18 +254,20 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const ctrl = e.ctrlKey || e.metaKey;
+    // 한글 단축키 Ctrl+N 다음 N(각주) · E(미주). 한글 입력 상태에서도 되게 글자 대신 키 위치로 본다.
+    if (chord.current === "n" && !ctrl && !["Control", "Meta", "Shift", "Alt"].includes(e.key)) {
+      chord.current = null;
+      if (e.code === "KeyN" || e.code === "KeyE") {
+        const endnote = e.code === "KeyE";
+        return stop(e, () => run((d, s) => insertNote(d, s, endnote)));
+      }
+    }
     if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
     const ed = editorRef.current;
     const sel = ed.sel;
-    const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key;
-
-    // 한글 단축키 Ctrl+N 다음 N(각주) · E(미주)
-    if (chord.current === "n" && !ctrl) {
-      chord.current = null;
-      const k = key.toLowerCase();
-      if (k === "n" || k === "e") return stop(e, () => run((d, s) => insertNote(d, s, k === "e")));
-    }
+    if (!["Control", "Meta", "Shift", "Alt"].includes(key) && !(ctrl && key.toLowerCase() === "n")) chord.current = null;
     if (ctrl && !e.altKey) {
       const k = key.toLowerCase();
       if (k === "n") {
@@ -291,7 +297,7 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
         });
       }
       if (key === "Home" || key === "End") {
-        const container = String(0);
+        const container = String(key === "Home" ? 0 : docRef.current.sections.length - 1);
         const ps = getParagraphs(docRef.current, container) ?? [];
         const target = key === "Home" ? { path: joinPath(container, 0), offset: 0 } : { path: joinPath(container, ps.length - 1), offset: paragraphLength(ps[ps.length - 1]) };
         return stop(e, () => setSel({ anchor: e.shiftKey ? sel.anchor : target, focus: target }));
@@ -405,6 +411,9 @@ export default function EditorLayer({ editor, pagesRef, scale, inputRef, onSave,
         autoComplete="off"
         spellCheck={false}
         onKeyDown={onKeyDown}
+        onBlur={() => {
+          chord.current = null;
+        }}
         onInput={onInput}
         onCompositionStart={onCompositionStart}
         onCompositionUpdate={onCompositionUpdate}

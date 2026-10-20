@@ -1,6 +1,6 @@
 /** 개체 넣기: 그림 */
 import { FlowDocument, Shape } from "../../../../types/flow";
-import { deleteSelection, EditResult, insertInlines, Selection, splitPath, updateParagraph } from "./model";
+import { deleteSelection, EditResult, insertInlines, sectionOf, Selection, updateParagraph } from "./model";
 import { gridPos, tableAt } from "./table";
 
 export interface NewImage {
@@ -25,7 +25,7 @@ export function freeImageId(doc: FlowDocument): string {
 /** 커서 자리에 그림을 글자처럼 넣는다. 본문(표 칸 안이면 칸) 폭보다 크면 비율을 지켜 줄인다. */
 export function insertPicture(doc: FlowDocument, sel: Selection, image: NewImage): EditResult {
   const { doc: d, pos } = deleteSelection(doc, sel);
-  const s = Number(splitPath(pos.path).container.split(/[/:]/)[0]) || 0;
+  const s = sectionOf(pos.path);
   const section = d.sections[s];
   if (!section) return { doc, sel };
   const m = section.page.margin;

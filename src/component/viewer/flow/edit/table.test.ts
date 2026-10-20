@@ -101,5 +101,11 @@ describe("표 편집", () => {
     expect(below.sel.focus.path).toBe("0:1/0.1.0:0");
     const gone = tableCommand(below.doc, below.sel, "deleteTable");
     expect(getParagraph(gone.doc, "0:1")!.inlines).toHaveLength(0);
+
+    // 글 뒤에 놓인 표를 지우면 커서는 그 글 끝 (조각 번호가 아니라 글자 위치)
+    const mixed = insertTable(doc, { anchor: { path: "0:0", offset: 2 }, focus: { path: "0:0", offset: 2 } }, 1, 1);
+    const withText = { ...mixed.doc, sections: [{ ...mixed.doc.sections[0], paragraphs: [{ ...mixed.doc.sections[0].paragraphs[1], inlines: [text("Hello"), ...mixed.doc.sections[0].paragraphs[1].inlines] }] }] };
+    const removed = tableCommand(withText, { anchor: { path: "0:0/1.0.0:0", offset: 0 }, focus: { path: "0:0/1.0.0:0", offset: 0 } }, "deleteTable");
+    expect(removed.sel.focus).toEqual({ path: "0:0", offset: 5 });
   });
 });

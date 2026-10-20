@@ -82,7 +82,13 @@ export default function FindBar({ editor, replace: initialReplace, readOnly, rev
   const replaceEvery = () => {
     if (readOnly || matches.length === 0) return;
     const count = matches.length;
-    editor.apply((d, s) => ({ doc: replaceAll(d, findAll(d, query, { matchCase, wholeWord }), replacement).doc, sel: s }));
+    editor.apply((d, s) => {
+      const found = findAll(d, query, { matchCase, wholeWord });
+      if (found.length === 0) return { doc: d, sel: s };
+      // 커서는 처음 바꾼 곳 뒤로 (짧게 바꾸면 전 커서 위치가 문단 끝을 넘을 수 있다)
+      const first = { path: found[0].path, offset: found[0].start + replacement.length };
+      return { doc: replaceAll(d, found, replacement).doc, sel: { anchor: first, focus: first } };
+    });
     setMessage(`${count}곳을 바꿨어요`);
   };
 

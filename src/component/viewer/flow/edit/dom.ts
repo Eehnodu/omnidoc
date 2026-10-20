@@ -80,8 +80,32 @@ export function posFromDom(doc: FlowDocument, node: Node, offset: number): Pos |
 }
 
 /** 화면에 그려진 같은 문단 요소들 (쪽에서 잘린 문단이면 여러 개) */
+/** 마지막으로 누른 문단 요소. 같은 문단이 여러 쪽에 그려져 있으면(머리말 · 쪽에서 잘린 표 칸) 이것을 먼저 쓴다. */
+let hint: HTMLElement | null = null;
+
+export function setHint(el: Element | null) {
+  hint = (el?.closest(PARA) as HTMLElement | null) ?? null;
+}
+
+/** 화면에 그려진 같은 문단 요소들: 누른 요소, 화면 안에 보이는 요소, 나머지 순 */
 function paragraphElements(root: ParentNode, path: string): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(`${PARA}[data-path="${CSS.escape(path)}"]`));
+  const all = Array.from(root.querySelectorAll<HTMLElement>(`${PARA}[data-path="${CSS.escape(path)}"]`));
+  if (all.length < 2) return all;
+  const visible = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > 0 && r.top < window.innerHeight;
+  };
+  const rank = (el: HTMLElement) => (el === hint && hint.isConnected ? 0 : visible(el) ? 1 : 2);
+  return all.sort((a, b) => rank(a) - rank(b));
+}
+
+/** 커서가 오갈 수 있는 영역: 같은 머리말 · 꼬리말, 같은 주석, 아니면 그 구역 본문(표 칸 · 글상자 포함) */
+export function regionOf(path: string): string {
+  const hf = /^(\d+\.[hf]\d+)/.exec(path);
+  if (hf) return hf[1];
+  const note = path.lastIndexOf(".n:");
+  if (note >= 0) return path.slice(0, note);
+  return String(parseInt(path, 10) || 0);
 }
 
 export interface DomPoint {
@@ -241,12 +265,13 @@ function adjustObjectSide(doc: FlowDocument, pos: Pos, node: Node, x: number): P
   return pos;
 }
 
-/** 화면 순서대로 편집할 수 있는 문단 경로 (쪽에서 잘려 여러 번 나와도 한 번만) */
-export function paragraphOrder(root: ParentNode): string[] {
+/** 화면 순서대로 편집할 수 있는 문단 경로 (쪽에서 잘려 여러 번 나와도 한 번만). region을 주면 그 영역만. */
+export function paragraphOrder(root: ParentNode, region?: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const el of Array.from(root.querySelectorAll<HTMLElement>(PARA))) {
     const p = el.dataset.path!;
+    if (region != null && regionOf(p) !== region) continue;
     if (!seen.has(p)) {
       seen.add(p);
       out.push(p);
