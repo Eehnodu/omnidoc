@@ -1,7 +1,7 @@
 //! 무작위 편집 시험: 문서를 여러 번 무작위로 고쳐(글 넣기 · 문단 나누기/합치기/지우기 · 모양 바꾸기 ·
 //! 표 칸 고치기) 저장한 뒤 다시 읽어, 고친 대로 글이 남았는지 본다. HWP · HWPX 저장기를 함께 시험한다.
 
-use super::{docx, docx_write, hwp, hwp_write, hwpx, hwpx_write};
+use super::{docx, docx_write, hwp, hwp_write, hwpx, hwpx_write, xlsx, xlsx_write};
 use crate::model::*;
 use std::io::Cursor;
 use std::path::Path;
@@ -391,6 +391,113 @@ fn random_edits_hwp_samples() {
     }
 }
 
+// ───────── XLSX ─────────
+
+use crate::workbook::{Cell as XCell, CellValue, ColInfo, Edge, Range as XRange, Row as XRow};
+
+/// 시트 모델을 아무렇게나 고친다: 값 · 글 · 수식 넣기/지우기, 새 모양, 병합, 열 너비, 행 높이
+fn mutate_xlsx(wb: &mut crate::workbook::Workbook, seed: u64, count: usize) {
+    let mut rng = Rng(seed);
+    for _ in 0..count {
+        let s = rng.below(wb.sheets.len());
+        let r = rng.below(40) as u32;
+        let c = rng.below(12) as u32;
+        let n_styles = wb.styles.len();
+        let sheet = &mut wb.sheets[s];
+        sheet.dirty = true;
+        match rng.below(8) {
+            0..=3 => {
+                let value = match rng.below(5) {
+                    0 => CellValue::Number((rng.below(100000) as f64) / 7.0),
+                    1 => CellValue::Text(format!("{} <&> \"{}\"", WORDS[rng.below(WORDS.len())], rng.below(100))),
+                    2 => CellValue::Bool(rng.below(2) == 0),
+                    3 => CellValue::Error("#N/A".into()),
+                    _ => CellValue::Empty,
+                };
+                let formula = (rng.below(4) == 0).then(|| format!("SUM(A1:B{})+{}", rng.below(30) + 1, rng.below(9)));
+                let style = rng.below(n_styles) as u32;
+                let i = match sheet.rows.binary_search_by_key(&r, |x| x.index) {
+                    Ok(i) => i,
+                    Err(i) => {
+                        sheet.rows.insert(i, XRow { index: r, height: None, hidden: false, style: None, cells: vec![] });
+                        i
+                    }
+                };
+                let cells = &mut sheet.rows[i].cells;
+                let cell = XCell { col: c, value, formula, array: None, style, sst: None, rich: None };
+                match cells.binary_search_by_key(&c, |x| x.col) {
+                    Ok(k) => cells[k] = cell,
+                    Err(k) => cells.insert(k, cell),
+                }
+            }
+            4 => {
+                let mut st = wb.styles[rng.below(n_styles)].clone();
+                st.font.bold = !st.font.bold;
+                st.fill = Some(format!("#{:06X}", rng.next() & 0xFFFFFF));
+                st.num_fmt = ["#,##0", "0.00%", "yyyy-mm-dd", "\"₩\"#,##0", "@"][rng.below(5)].into();
+                st.left = Some(Edge { style: "thin".into(), color: "#000000".into() });
+                wb.styles.push(st);
+            }
+            5 => {
+                let m = XRange { r1: r + 50, c1: c, r2: r + 51, c2: c + 1 };
+                if !sheet.merges.iter().any(|x| !(x.r2 < m.r1 || x.r1 > m.r2 || x.c2 < m.c1 || x.c1 > m.c2)) {
+                    sheet.merges.push(m);
+                }
+            }
+            6 => {
+                sheet.cols.retain(|x| x.max < 20 || x.min > 20);
+                sheet.cols.push(ColInfo { min: 20, max: 20, width: Some(5.0 + rng.below(30) as f64), hidden: false, style: None });
+                sheet.cols.sort_by_key(|x| x.min);
+            }
+            _ => {
+                if let Ok(i) = sheet.rows.binary_search_by_key(&r, |x| x.index) {
+                    sheet.rows[i].height = Some(10.0 + rng.below(40) as f64);
+                }
+            }
+        }
+    }
+}
+
+fn check_xlsx(name: &str, bytes: &[u8], seeds: u64, count: usize) {
+    for seed in 1..=seeds {
+        let mut wb = xlsx::read_from(Cursor::new(bytes.to_vec())).unwrap();
+        mutate_xlsx(&mut wb, seed * 2654435761, count);
+        let saved = xlsx_write::write(bytes, &wb).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 저장 실패 {e}"));
+        let back = xlsx::read_from(Cursor::new(saved)).unwrap_or_else(|e| panic!("{name} 씨앗 {seed}: 다시 읽기 실패 {e}"));
+        assert_eq!(back.sheets.len(), wb.sheets.len());
+        for (a, b) in back.sheets.iter().zip(&wb.sheets) {
+            let cells = |s: &crate::workbook::Sheet| -> Vec<String> {
+                s.rows
+                    .iter()
+                    // 모양 없는 빈 칸은 저장하면 없어진다 (같은 뜻)
+                    .flat_map(|r| r.cells.iter().filter(|c| !(matches!(c.value, CellValue::Empty) && c.formula.is_none() && c.style == 0)).map(move |c| format!("{}:{} {:?} {:?} {}", r.index, c.col, c.value, c.formula, c.style)))
+                    .collect()
+            };
+            assert_eq!(cells(a), cells(b), "{name} 씨앗 {seed} {} 셀", a.name);
+            assert_eq!(a.merges, b.merges, "{name} 씨앗 {seed} 병합");
+            for r in &b.rows {
+                if let Some(h) = r.height {
+                    assert_eq!(a.rows.iter().find(|x| x.index == r.index).and_then(|x| x.height), Some(h), "{name} 씨앗 {seed} 행 높이");
+                }
+            }
+        }
+        // 모양은 값으로 같다
+        let kept = |r: &XRow| -> Vec<XCell> { r.cells.iter().filter(|c| !(matches!(c.value, CellValue::Empty) && c.formula.is_none() && c.style == 0)).cloned().collect() };
+        for (a, b) in back.sheets.iter().zip(&wb.sheets) {
+            for (ra, rb) in a.rows.iter().zip(b.rows.iter().filter(|r| !kept(r).is_empty() || r.height.is_some() || r.hidden || r.style.is_some())) {
+                for (ca, cb) in kept(ra).iter().zip(&kept(rb)) {
+                    assert_eq!(back.styles[ca.style as usize], wb.styles[cb.style as usize], "{name} 씨앗 {seed} 모양 {}:{}", ra.index, ca.col);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn random_edits_xlsx_sample() {
+    check_xlsx("sample.xlsx", &repo("test_file/sample.xlsx"), 30, 30);
+}
+
 /// 저장소 밖 실제 문서로 (OMNIDOC_FUZZ_DIR 안의 .hwp · .hwpx)
 ///   OMNIDOC_FUZZ_DIR=... cargo test random_edits_real -- --ignored --nocapture
 #[test]
@@ -408,6 +515,7 @@ fn random_edits_real() {
             Some("hwpx") => check_hwpx(&name, &bytes, 6, 30),
             Some("hwp") => check_hwp(&name, &bytes, 6, 30),
             Some("docx") => check_docx(&name, &bytes, 6, 30),
+            Some("xlsx") => check_xlsx(&name, &bytes, 6, 40),
             _ => continue,
         }
         println!("{name}: ok");

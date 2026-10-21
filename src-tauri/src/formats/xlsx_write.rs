@@ -1,0 +1,1080 @@
+//! 고친 통합 문서를 XLSX로 저장한다.
+//!
+//! 원본 패키지를 그대로 옮기고 바뀐 부분만 새로 쓴다.
+//! - 고친 시트: 셀 데이터(sheetData) · 열 너비(cols) · 병합(mergeCells) · 틀 고정을 모델에서 새로 쓰고,
+//!   나머지(조건부 서식 · 데이터 유효성 · 인쇄 설정 · 그림 …)는 원본 XML을 두되 행 · 열을 넣고 지운 만큼 범위를 옮긴다.
+//! - 공유 문자열: 원본 항목은 그대로, 새 글만 뒤에 붙인다.
+//! - 스타일: 원본 cellXfs는 그대로, 편집으로 만든 모양만 글꼴 · 채우기 · 테두리 · 숫자 모양과 함께 붙인다.
+//! - workbook.xml: 시트 목록(이름 · 순서 · 숨김) · 정의된 이름 · 활성 시트, 다시 계산 표시(fullCalcOnLoad).
+//! - 수식을 고쳤으면 calcChain.xml을 지운다 (Excel이 다시 만든다).
+
+use super::docx::{read_entry, read_rels, rels_path, REL};
+use super::xlsx::{builtin_format, cell_ref, parse_range, range_ref, workbook_path, S};
+use crate::workbook::*;
+use roxmltree::Document;
+use std::collections::HashMap;
+use std::io::{Cursor, Write};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const WORKSHEET_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+fn escape_attr(s: &str) -> String {
+    escape(s).replace('"', "&quot;")
+}
+
+/// XML 글 안 <tag ...>…</tag> (또는 <tag/>) 범위 [시작, 끝)
+fn find_element(xml: &str, tag: &str, from: usize) -> Option<(usize, usize)> {
+    let open = format!("<{tag}");
+    let mut search = from;
+    loop {
+        let at = search + xml[search..].find(&open)?;
+        let next = xml.as_bytes().get(at + open.len()).copied().unwrap_or(b'>');
+        if !(next == b' ' || next == b'>' || next == b'/' || next == b'\n' || next == b'\r' || next == b'\t') {
+            search = at + 1;
+            continue;
+        }
+        let tag_end = at + xml[at..].find('>')?;
+        if xml[..tag_end].ends_with('/') {
+            return Some((at, tag_end + 1));
+        }
+        // 같은 이름 요소가 안에 겹칠 수 있으면 깊이를 센다
+        let close = format!("</{tag}>");
+        let mut depth = 1;
+        let mut i = tag_end + 1;
+        while depth > 0 {
+            let next_open = xml[i..].find(&open).map(|p| p + i);
+            let next_close = xml[i..].find(&close).map(|p| p + i)?;
+            match next_open {
+                Some(o) if o < next_close => {
+                    let ch = xml.as_bytes().get(o + open.len()).copied().unwrap_or(b'>');
+                    let te = o + xml[o..].find('>')?;
+                    if (ch == b' ' || ch == b'>' || ch == b'\n' || ch == b'\t' || ch == b'\r') && !xml[..te].ends_with('/') {
+                        depth += 1;
+                    }
+                    i = te + 1;
+                }
+                _ => {
+                    depth -= 1;
+                    i = next_close + close.len();
+                }
+            }
+        }
+        return Some((at, i));
+    }
+}
+
+/// 태그 안 속성 값을 바꾸거나 더한다 (start..end가 여는 태그)
+fn set_attr(tag: &str, name: &str, value: &str) -> String {
+    let key = format!(" {name}=\"");
+    if let Some(at) = tag.find(&key) {
+        let start = at + key.len();
+        let end = start + tag[start..].find('"').unwrap_or(0);
+        return format!("{}{}{}", &tag[..start], escape_attr(value), &tag[end..]);
+    }
+    let close = if tag.ends_with("/>") { tag.len() - 2 } else { tag.len() - 1 };
+    format!("{} {name}=\"{}\"{}", &tag[..close], escape_attr(value), &tag[close..])
+}
+
+fn remove_attr(tag: &str, name: &str) -> String {
+    let key = format!(" {name}=\"");
+    if let Some(at) = tag.find(&key) {
+        let start = at + key.len();
+        let end = start + tag[start..].find('"').unwrap_or(0) + 1;
+        return format!("{}{}", &tag[..at], &tag[end..]);
+    }
+    tag.to_string()
+}
+
+/// 요소의 여는 태그 범위 [시작, 끝)
+fn open_tag(xml: &str, at: usize) -> (usize, usize) {
+    let end = at + xml[at..].find('>').map(|e| e + 1).unwrap_or(0);
+    (at, end)
+}
+
+// ───────── 공유 문자열 ─────────
+
+struct Sst {
+    /// 원본 항목 글 (서식 없는 글)
+    texts: Vec<String>,
+    lookup: HashMap<String, u32>,
+    added: Vec<String>,
+}
+
+impl Sst {
+    fn read(xml: Option<&str>) -> Sst {
+        let mut s = Sst { texts: vec![], lookup: HashMap::new(), added: vec![] };
+        let Some(doc) = xml.and_then(|x| Document::parse(x).ok()) else { return s };
+        for si in doc.root_element().children().filter(|n| n.has_tag_name((S, "si"))) {
+            let rich = si.children().any(|n| n.has_tag_name((S, "r")));
+            let text: String = if rich {
+                si.children().filter(|n| n.has_tag_name((S, "r"))).flat_map(|r| r.children().filter(|t| t.has_tag_name((S, "t"))).filter_map(|t| t.text())).collect()
+            } else {
+                si.children().find(|n| n.has_tag_name((S, "t"))).and_then(|t| t.text()).unwrap_or("").to_string()
+            };
+            let i = s.texts.len() as u32;
+            if !rich {
+                s.lookup.entry(text.clone()).or_insert(i);
+            }
+            s.texts.push(text);
+        }
+        s
+    }
+
+    /// 글의 번호: 원본 번호가 그대로면 그것(글자 서식 보존), 아니면 같은 글 또는 새 항목
+    fn index(&mut self, text: &str, original: Option<u32>) -> u32 {
+        if let Some(i) = original.filter(|&i| self.texts.get(i as usize).is_some_and(|t| t == text)) {
+            return i;
+        }
+        if let Some(&i) = self.lookup.get(text) {
+            return i;
+        }
+        let i = (self.texts.len() + self.added.len()) as u32;
+        self.added.push(text.to_string());
+        self.lookup.insert(text.to_string(), i);
+        i
+    }
+
+    fn write(&self, original: Option<&str>) -> String {
+        let items: String = self.added.iter().map(|t| format!(r#"<si><t xml:space="preserve">{}</t></si>"#, escape(t))).collect();
+        let total = self.texts.len() + self.added.len();
+        match original {
+            Some(x) => {
+                let close = x.rfind("</sst>").unwrap_or(x.len());
+                let (start, end) = find_element(x, "sst", 0).map(|(a, _)| open_tag(x, a)).unwrap_or((0, 0));
+                let mut tag = x[start..end].to_string();
+                tag = remove_attr(&tag, "count");
+                tag = set_attr(&tag, "uniqueCount", &total.to_string());
+                if tag.ends_with("/>") {
+                    // 빈 목록 <sst/>
+                    let open = format!("{}>", &tag[..tag.len() - 2]);
+                    return format!("{}{open}{items}</sst>{}", &x[..start], &x[end..]);
+                }
+                format!("{}{tag}{}{items}{}", &x[..start], &x[end..close], &x[close..])
+            }
+            None => format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="{S}" uniqueCount="{total}">{items}</sst>"#),
+        }
+    }
+}
+
+// ───────── 스타일 ─────────
+
+struct StylesOut {
+    xml: String,
+    changed: bool,
+}
+
+fn color_attr(c: &str) -> String {
+    format!(r#"rgb="FF{}""#, c.trim_start_matches('#').to_ascii_uppercase())
+}
+
+fn font_xml(f: &Font) -> String {
+    let mut x = String::from("<font>");
+    if f.bold {
+        x.push_str("<b/>");
+    }
+    if f.italic {
+        x.push_str("<i/>");
+    }
+    if f.strike {
+        x.push_str("<strike/>");
+    }
+    match f.underline.as_deref() {
+        Some("double") => x.push_str(r#"<u val="double"/>"#),
+        Some(_) => x.push_str("<u/>"),
+        None => {}
+    }
+    if let Some(v) = &f.vert {
+        x.push_str(&format!(r#"<vertAlign val="{}"/>"#, escape_attr(v)));
+    }
+    x.push_str(&format!(r#"<sz val="{}"/>"#, f.size));
+    // 색이 없으면(자동) 색 요소를 쓰지 않는다
+    if let Some(c) = &f.color {
+        x.push_str(&format!("<color {}/>", color_attr(c)));
+    }
+    x.push_str(&format!(r#"<name val="{}"/><family val="3"/><charset val="129"/>"#, escape_attr(&f.name)));
+    x.push_str("</font>");
+    x
+}
+
+fn fill_xml(c: &str) -> String {
+    format!(r#"<fill><patternFill patternType="solid"><fgColor {}/><bgColor indexed="64"/></patternFill></fill>"#, color_attr(c))
+}
+
+fn border_xml(st: &CellStyle) -> String {
+    let side = |name: &str, e: &Option<Edge>| match e {
+        Some(e) => format!(r#"<{name} style="{}"><color {}/></{name}>"#, escape_attr(&e.style), color_attr(&e.color)),
+        None => format!("<{name}/>"),
+    };
+    format!("<border>{}{}{}{}<diagonal/></border>", side("left", &st.left), side("right", &st.right), side("top", &st.top), side("bottom", &st.bottom))
+}
+
+/// 목록 요소(fonts 등)에 항목을 붙이고 count를 고친다. 목록이 없으면 before 요소 앞에 만든다.
+fn append_list(xml: &mut String, list: &str, items: &[String], before: &[&str]) {
+    if items.is_empty() {
+        return;
+    }
+    let joined: String = items.concat();
+    if let Some((start, end)) = find_element(xml, list, 0) {
+        let (ts, te) = open_tag(xml, start);
+        let tag = &xml[ts..te];
+        let count = tag.split(" count=\"").nth(1).and_then(|r| r.split('"').next()).and_then(|v| v.parse::<usize>().ok());
+        let existing = count.unwrap_or_else(|| xml[te..end].matches(&format!("<{}", &list[..list.len() - 1])).count());
+        let new_tag = set_attr(tag, "count", &(existing + items.len()).to_string());
+        if new_tag.ends_with("/>") {
+            let open = format!("{}>", &new_tag[..new_tag.len() - 2]);
+            *xml = format!("{}{open}{joined}</{list}>{}", &xml[..ts], &xml[end..]);
+        } else {
+            let close_at = end - format!("</{list}>").len();
+            *xml = format!("{}{new_tag}{}{joined}{}", &xml[..ts], &xml[te..close_at], &xml[close_at..]);
+        }
+    } else {
+        let at = before.iter().find_map(|b| find_element(xml, b, 0).map(|(s, _)| s)).unwrap_or_else(|| xml.rfind("</styleSheet>").unwrap_or(xml.len()));
+        let block = format!(r#"<{list} count="{}">{joined}</{list}>"#, items.len());
+        xml.insert_str(at, &block);
+    }
+}
+
+fn write_styles(original: Option<&str>, wb: &Workbook) -> StylesOut {
+    let base = original.map(String::from).unwrap_or_else(|| {
+        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="{S}"><fonts count="1"><font><sz val="11"/><name val="맑은 고딕"/><family val="3"/><charset val="129"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#)
+    });
+    let created = original.is_none();
+    if wb.styles.len() <= wb.original_styles && !created {
+        return StylesOut { xml: base, changed: false };
+    }
+    let doc_counts = Document::parse(&base).ok().map(|d| {
+        let root = d.root_element();
+        let count = |name: &str, item: &str| root.children().find(|n| n.has_tag_name((S, name))).map(|l| l.children().filter(|n| n.has_tag_name((S, item))).count()).unwrap_or(0);
+        let custom: Vec<(u32, String)> = root
+            .children()
+            .find(|n| n.has_tag_name((S, "numFmts")))
+            .map(|l| l.children().filter(|n| n.has_tag_name((S, "numFmt"))).filter_map(|n| Some((n.attribute("numFmtId")?.parse().ok()?, n.attribute("formatCode")?.to_string()))).collect())
+            .unwrap_or_default();
+        (count("fonts", "font"), count("fills", "fill"), count("borders", "border"), custom, count("cellXfs", "xf"))
+    });
+    let (font_count, fill_count, border_count, custom, xf_count) = doc_counts.unwrap_or((1, 2, 1, vec![], 1));
+    let mut fonts: Vec<String> = Vec::new();
+    let mut fills: Vec<String> = Vec::new();
+    let mut borders: Vec<String> = Vec::new();
+    let mut formats: Vec<(u32, String)> = Vec::new();
+    let mut next_fmt = custom.iter().map(|(i, _)| *i).max().unwrap_or(163).max(163) + 1;
+    let mut xfs: Vec<String> = Vec::new();
+    let start = if created { 0 } else { wb.original_styles.min(xf_count) };
+    // 원본 cellXfs보다 모델 모양이 적게 들어온 경우(읽기 실패 등)는 모자란 만큼 새로
+    for st in wb.styles.iter().skip(start) {
+        let fx = font_xml(&st.font);
+        let font_id = match fonts.iter().position(|f| *f == fx) {
+            Some(i) => font_count + i,
+            None => {
+                fonts.push(fx);
+                font_count + fonts.len() - 1
+            }
+        };
+        let fill_id = match &st.fill {
+            None => 0,
+            Some(c) => {
+                let x = fill_xml(c);
+                match fills.iter().position(|f| *f == x) {
+                    Some(i) => fill_count + i,
+                    None => {
+                        fills.push(x);
+                        fill_count + fills.len() - 1
+                    }
+                }
+            }
+        };
+        let border_id = if st.top.is_none() && st.bottom.is_none() && st.left.is_none() && st.right.is_none() {
+            0
+        } else {
+            let x = border_xml(st);
+            match borders.iter().position(|b| *b == x) {
+                Some(i) => border_count + i,
+                None => {
+                    borders.push(x);
+                    border_count + borders.len() - 1
+                }
+            }
+        };
+        let fmt_id = (0..=58).find(|&i| builtin_format(i) == Some(st.num_fmt.as_str()) && !matches!(i, 5..=8 | 14 | 22 | 27..=36 | 41..=44 | 50..=58))
+            .or_else(|| custom.iter().chain(formats.iter()).find(|(_, c)| *c == st.num_fmt).map(|(i, _)| *i))
+            .unwrap_or_else(|| {
+                let id = next_fmt;
+                next_fmt += 1;
+                formats.push((id, st.num_fmt.clone()));
+                id
+            });
+        let mut al = String::new();
+        if let Some(h) = &st.h_align {
+            al.push_str(&format!(r#" horizontal="{}""#, escape_attr(h)));
+        }
+        if let Some(v) = &st.v_align {
+            al.push_str(&format!(r#" vertical="{}""#, escape_attr(v)));
+        }
+        if st.wrap {
+            al.push_str(r#" wrapText="1""#);
+        }
+        if st.shrink {
+            al.push_str(r#" shrinkToFit="1""#);
+        }
+        if st.indent > 0 {
+            al.push_str(&format!(r#" indent="{}""#, st.indent));
+        }
+        if st.rotation != 0 {
+            al.push_str(&format!(r#" textRotation="{}""#, st.rotation));
+        }
+        let body = if al.is_empty() { String::new() } else { format!("<alignment{al}/>") };
+        xfs.push(format!(
+            r#"<xf numFmtId="{fmt_id}" fontId="{font_id}" fillId="{fill_id}" borderId="{border_id}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"{}>{body}</xf>"#,
+            if body.is_empty() { "" } else { r#" applyAlignment="1""# }
+        ));
+    }
+    let mut xml = base;
+    let fmts: Vec<String> = formats.iter().map(|(i, c)| format!(r#"<numFmt numFmtId="{i}" formatCode="{}"/>"#, escape_attr(c))).collect();
+    append_list(&mut xml, "numFmts", &fmts, &["fonts", "fills", "borders", "cellStyleXfs", "cellXfs"]);
+    append_list(&mut xml, "fonts", &fonts, &["fills", "borders", "cellStyleXfs", "cellXfs"]);
+    append_list(&mut xml, "fills", &fills, &["borders", "cellStyleXfs", "cellXfs"]);
+    append_list(&mut xml, "borders", &borders, &["cellStyleXfs", "cellXfs"]);
+    if created {
+        // 새로 만든 스타일 파일: 기본 cellXfs 1개를 모델 첫 모양으로 바꾼다
+        if let Some((s0, e0)) = find_element(&xml, "cellXfs", 0) {
+            xml = format!(r#"{}<cellXfs count="{}">{}</cellXfs>{}"#, &xml[..s0], xfs.len(), xfs.concat(), &xml[e0..]);
+        }
+    } else {
+        append_list(&mut xml, "cellXfs", &xfs, &["cellStyles"]);
+    }
+    StylesOut { xml, changed: true }
+}
+
+// ───────── 시트 ─────────
+
+fn num_text(v: f64) -> String {
+    if v == v.trunc() && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+fn cells_xml(sheet: &Sheet, sst: &mut Sst) -> String {
+    let mut out = String::with_capacity(sheet.rows.len() * 64);
+    for row in &sheet.rows {
+        let mut attrs = format!(r#" r="{}""#, row.index + 1);
+        if let Some(h) = row.height {
+            attrs.push_str(&format!(r#" ht="{h}" customHeight="1""#));
+        }
+        if row.hidden {
+            attrs.push_str(r#" hidden="1""#);
+        }
+        if let Some(s) = row.style {
+            attrs.push_str(&format!(r#" s="{s}" customFormat="1""#));
+        }
+        if row.cells.is_empty() {
+            out.push_str(&format!("<row{attrs}/>"));
+            continue;
+        }
+        out.push_str(&format!("<row{attrs}>"));
+        for c in &row.cells {
+            let r = cell_ref(row.index, c.col);
+            let s = if c.style != 0 { format!(r#" s="{}""#, c.style) } else { String::new() };
+            let f = match (&c.formula, &c.array) {
+                (Some(f), Some(rf)) => format!(r#"<f t="array" ref="{}">{}</f>"#, escape_attr(rf), escape(f)),
+                (Some(f), None) => format!("<f>{}</f>", escape(f)),
+                _ => String::new(),
+            };
+            match &c.value {
+                CellValue::Empty => {
+                    if f.is_empty() {
+                        out.push_str(&format!(r#"<c r="{r}"{s}/>"#));
+                    } else {
+                        out.push_str(&format!(r#"<c r="{r}"{s}>{f}</c>"#));
+                    }
+                }
+                CellValue::Number(v) => out.push_str(&format!(r#"<c r="{r}"{s}>{f}<v>{}</v></c>"#, num_text(*v))),
+                CellValue::Bool(b) => out.push_str(&format!(r#"<c r="{r}"{s} t="b">{f}<v>{}</v></c>"#, u8::from(*b))),
+                CellValue::Error(e) => out.push_str(&format!(r#"<c r="{r}"{s} t="e">{f}<v>{}</v></c>"#, escape(e))),
+                CellValue::Text(t) => {
+                    if c.formula.is_some() {
+                        out.push_str(&format!(r#"<c r="{r}"{s} t="str">{f}<v>{}</v></c>"#, escape(t)));
+                    } else {
+                        let i = sst.index(t, c.sst);
+                        out.push_str(&format!(r#"<c r="{r}"{s} t="s"><v>{i}</v></c>"#));
+                    }
+                }
+            }
+        }
+        out.push_str("</row>");
+    }
+    out
+}
+
+fn cols_xml(sheet: &Sheet) -> String {
+    if sheet.cols.is_empty() {
+        return String::new();
+    }
+    let items: String = sheet
+        .cols
+        .iter()
+        .map(|c| {
+            let mut a = format!(r#"<col min="{}" max="{}""#, c.min + 1, c.max + 1);
+            a.push_str(&format!(r#" width="{}""#, c.width.unwrap_or(sheet.default_col_width)));
+            if let Some(s) = c.style {
+                a.push_str(&format!(r#" style="{s}""#));
+            }
+            if c.hidden {
+                a.push_str(r#" hidden="1""#);
+            }
+            if c.width.is_some() {
+                a.push_str(r#" customWidth="1""#);
+            }
+            a.push_str("/>");
+            a
+        })
+        .collect();
+    format!("<cols>{items}</cols>")
+}
+
+fn merges_xml(sheet: &Sheet) -> String {
+    if sheet.merges.is_empty() {
+        return String::new();
+    }
+    let items: String = sheet.merges.iter().map(|m| format!(r#"<mergeCell ref="{}"/>"#, range_ref(m))).collect();
+    format!(r#"<mergeCells count="{}">{items}</mergeCells>"#, sheet.merges.len())
+}
+
+fn dimension(sheet: &Sheet) -> String {
+    let mut r2 = 0;
+    let mut c2 = 0;
+    let mut r1 = u32::MAX;
+    let mut c1 = u32::MAX;
+    for row in &sheet.rows {
+        for c in &row.cells {
+            r1 = r1.min(row.index);
+            r2 = r2.max(row.index);
+            c1 = c1.min(c.col);
+            c2 = c2.max(c.col);
+        }
+    }
+    if r1 == u32::MAX {
+        return "A1".into();
+    }
+    range_ref(&Range { r1, c1, r2, c2 })
+}
+
+/// 넣기/지우기 차례를 범위 하나에 적용 (다 지워지면 None)
+fn adjust_range(mut r: Range, ops: &[StructOp]) -> Option<Range> {
+    for op in ops {
+        let (lo, hi) = if op.rows { (r.r1, r.r2) } else { (r.c1, r.c2) };
+        let at = op.at;
+        let (nlo, nhi) = if op.count > 0 {
+            let n = op.count as u32;
+            (if lo >= at { lo + n } else { lo }, if hi >= at { hi + n } else { hi })
+        } else {
+            let n = (-op.count) as u32;
+            let end = at + n - 1;
+            if lo >= at && hi <= end {
+                return None;
+            }
+            (
+                if lo < at { lo } else if lo <= end { at } else { lo - n },
+                if hi < at { hi } else if hi <= end { at.saturating_sub(1) } else { hi - n },
+            )
+        };
+        if op.rows {
+            r.r1 = nlo.min(1_048_575);
+            r.r2 = nhi.min(1_048_575);
+        } else {
+            r.c1 = nlo.min(16_383);
+            r.c2 = nhi.min(16_383);
+        }
+    }
+    Some(r)
+}
+
+/// "A1:B2 D5" 같은 범위 목록을 옮긴다 (다 지워진 항목은 뺀다)
+fn adjust_sqref(sqref: &str, ops: &[StructOp]) -> String {
+    sqref
+        .split_whitespace()
+        .filter_map(|part| {
+            // 열 · 행 전체 범위는 그대로
+            let r = parse_range(part)?;
+            adjust_range(r, ops).map(|r| range_ref(&r))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 원본 시트 XML의 범위 속성(조건부 서식 · 데이터 유효성 · 하이퍼링크 · 자동 필터)을 넣기/지우기에 맞춘다
+fn adjust_refs(xml: &str, ops: &[StructOp]) -> String {
+    if ops.is_empty() {
+        return xml.to_string();
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut i = 0;
+    while let Some(rel) = xml[i..].find('<') {
+        let at = i + rel;
+        out.push_str(&xml[i..at]);
+        let end = at + xml[at..].find('>').map(|e| e + 1).unwrap_or(xml.len() - at);
+        let tag = &xml[at..end];
+        let name = tag[1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("");
+        let attr = match name {
+            "conditionalFormatting" | "dataValidation" | "x14:conditionalFormatting" => Some("sqref"),
+            "hyperlink" | "autoFilter" => Some("ref"),
+            _ => None,
+        };
+        let mut t = tag.to_string();
+        if let Some(a) = attr {
+            let key = format!(" {a}=\"");
+            if let Some(p) = t.find(&key) {
+                let s = p + key.len();
+                let e = s + t[s..].find('"').unwrap_or(0);
+                let v = adjust_sqref(&t[s..e], ops);
+                t = format!("{}{}{}", &t[..s], v, &t[e..]);
+            }
+        }
+        out.push_str(&t);
+        i = end;
+    }
+    out.push_str(&xml[i..]);
+    out
+}
+
+/// 틀 고정 · 눈금선 · 선택 탭을 sheetView에 반영한다
+fn patch_view(xml: &str, sheet: &Sheet, selected: bool) -> String {
+    let Some((vs, ve)) = find_element(xml, "sheetView", 0) else { return xml.to_string() };
+    let (ts, te) = open_tag(xml, vs);
+    let mut tag = xml[ts..te].to_string();
+    tag = if sheet.show_grid { remove_attr(&tag, "showGridLines") } else { set_attr(&tag, "showGridLines", "0") };
+    tag = if selected { set_attr(&tag, "tabSelected", "1") } else { remove_attr(&tag, "tabSelected") };
+    let self_closing = tag.ends_with("/>");
+    let inner = if self_closing { "" } else { &xml[te..ve - "</sheetView>".len()] };
+    // 기존 pane · selection은 빼고 새로 (행 · 열이 바뀌면 선택 위치가 틀어질 수 있다)
+    let mut rest = String::new();
+    let mut k = 0;
+    while k < inner.len() {
+        let Some(rel) = inner[k..].find('<') else {
+            rest.push_str(&inner[k..]);
+            break;
+        };
+        let at = k + rel;
+        rest.push_str(&inner[k..at]);
+        let name = inner[at + 1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("").to_string();
+        let end = find_element(inner, &name, at).map(|(_, e)| e).unwrap_or(inner.len());
+        if name != "pane" && name != "selection" {
+            rest.push_str(&inner[at..end]);
+        }
+        k = end;
+    }
+    let pane = match sheet.freeze {
+        Some([rows, cols]) if rows + cols > 0 => {
+            let active = match (rows > 0, cols > 0) {
+                (true, true) => "bottomRight",
+                (true, false) => "bottomLeft",
+                _ => "topRight",
+            };
+            let mut p = String::from("<pane");
+            if cols > 0 {
+                p.push_str(&format!(r#" xSplit="{cols}""#));
+            }
+            if rows > 0 {
+                p.push_str(&format!(r#" ySplit="{rows}""#));
+            }
+            p.push_str(&format!(r#" topLeftCell="{}" activePane="{active}" state="frozen"/><selection pane="{active}"/>"#, cell_ref(rows, cols)));
+            p
+        }
+        _ => String::new(),
+    };
+    let open = if self_closing { format!("{}>", &tag[..tag.len() - 2]) } else { tag };
+    format!("{}{open}{pane}{rest}</sheetView>{}", &xml[..ts], &xml[ve..])
+}
+
+/// 원본 시트 XML에서 셀 데이터 · 열 · 병합 · 크기 · 보기를 바꾼다
+fn rewrite_sheet(xml: &str, sheet: &Sheet, sst: &mut Sst, selected: bool) -> Result<String, String> {
+    let mut x = adjust_refs(xml, &sheet.ops);
+    // 셀 데이터
+    let data = format!("<sheetData>{}</sheetData>", cells_xml(sheet, sst));
+    let (ds, de) = find_element(&x, "sheetData", 0).ok_or("시트에 sheetData가 없습니다.")?;
+    x = format!("{}{data}{}", &x[..ds], &x[de..]);
+    // 열
+    let cols = cols_xml(sheet);
+    match find_element(&x, "cols", 0) {
+        Some((cs, ce)) => x = format!("{}{cols}{}", &x[..cs], &x[ce..]),
+        None if !cols.is_empty() => {
+            let at = find_element(&x, "sheetData", 0).map(|(s, _)| s).unwrap_or(0);
+            x.insert_str(at, &cols);
+        }
+        None => {}
+    }
+    // 병합 (sheetData 뒤 정해진 자리에)
+    if let Some((ms, me)) = find_element(&x, "mergeCells", 0) {
+        x = format!("{}{}", &x[..ms], &x[me..]);
+    }
+    let merges = merges_xml(sheet);
+    if !merges.is_empty() {
+        let mut at = find_element(&x, "sheetData", 0).map(|(_, e)| e).unwrap_or(x.len());
+        for name in ["sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews"] {
+            if let Some((_, e)) = find_element(&x, name, 0) {
+                at = at.max(e);
+            }
+        }
+        x.insert_str(at, &merges);
+    }
+    // 크기
+    if let Some((ds, _)) = find_element(&x, "dimension", 0) {
+        let (ts, te) = open_tag(&x, ds);
+        let tag = set_attr(&x[ts..te], "ref", &dimension(sheet));
+        x = format!("{}{tag}{}", &x[..ts], &x[te..]);
+    }
+    Ok(patch_view(&x, sheet, selected))
+}
+
+fn new_sheet_xml(sheet: &Sheet, sst: &mut Sst, selected: bool) -> String {
+    let view = format!(r#"<sheetViews><sheetView{}{} workbookViewId="0"/></sheetViews>"#, if selected { r#" tabSelected="1""# } else { "" }, if sheet.show_grid { "" } else { r#" showGridLines="0""# });
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{S}" xmlns:r="{R}"><dimension ref="{}"/>{view}<sheetFormatPr defaultRowHeight="{}"/>{}<sheetData>{}</sheetData>{}<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>"#,
+        dimension(sheet),
+        sheet.default_row_height,
+        cols_xml(sheet),
+        cells_xml(sheet, sst),
+        merges_xml(sheet)
+    );
+    patch_view(&xml, sheet, selected)
+}
+
+// ───────── 통합 문서 ─────────
+
+/// 시트 이름 · 숨김 · 순서, 정의된 이름, 활성 시트, 다시 계산
+fn rewrite_workbook(xml: &str, wb: &Workbook, sheet_rels: &[String], names_changed: bool, recalc: bool) -> Result<String, String> {
+    let mut x = xml.to_string();
+    // 원본 sheet 요소들 (r:id → 요소 글)
+    let (ss, se) = find_element(&x, "sheets", 0).ok_or("workbook.xml에 시트 목록이 없습니다.")?;
+    let doc = Document::parse(xml).map_err(|e| e.to_string())?;
+    let mut originals: HashMap<String, String> = HashMap::new();
+    if let Some(list) = doc.root_element().children().find(|n| n.has_tag_name((S, "sheets"))) {
+        for n in list.children().filter(|n| n.has_tag_name((S, "sheet"))) {
+            if let Some(id) = n.attribute((R, "id")) {
+                originals.insert(id.to_string(), xml[n.range()].to_string());
+            }
+        }
+    }
+    let prefix = {
+        // r: 접두어가 다른 문서도 있다
+        let tag = &x[ss..se];
+        tag.split_whitespace().find_map(|w| w.split_once(":id=\"").map(|(p, _)| p.to_string())).unwrap_or_else(|| "r".into())
+    };
+    let mut items = String::new();
+    for (sheet, rid) in wb.sheets.iter().zip(sheet_rels) {
+        let el = match originals.get(rid) {
+            Some(o) => {
+                let mut t = set_attr(o, "name", &sheet.name);
+                t = if sheet.hidden {
+                    if o.contains("state=\"veryHidden\"") { t } else { set_attr(&t, "state", "hidden") }
+                } else {
+                    remove_attr(&t, "state")
+                };
+                t
+            }
+            None => format!(r#"<sheet name="{}" sheetId="{}" {prefix}:id="{rid}"{}/>"#, escape_attr(&sheet.name), sheet.sheet_id, if sheet.hidden { r#" state="hidden""# } else { "" }),
+        };
+        items.push_str(&el);
+    }
+    let (ts, te) = open_tag(&x, ss);
+    let open = &x[ts..te];
+    let open = if open.ends_with("/>") { format!("{}>", &open[..open.len() - 2]) } else { open.to_string() };
+    x = format!("{}{open}{items}</sheets>{}", &x[..ss], &x[se..]);
+    // 정의된 이름
+    if names_changed {
+        let names: String = wb
+            .defined_names
+            .iter()
+            .map(|d| {
+                let local = d.sheet.map(|s| format!(r#" localSheetId="{s}""#)).unwrap_or_default();
+                let hidden = if d.name.starts_with("_xlnm._FilterDatabase") { r#" hidden="1""# } else { "" };
+                format!(r#"<definedName name="{}"{local}{hidden}>{}</definedName>"#, escape_attr(&d.name), escape(&d.value))
+            })
+            .collect();
+        let block = if names.is_empty() { String::new() } else { format!("<definedNames>{names}</definedNames>") };
+        match find_element(&x, "definedNames", 0) {
+            Some((ns, ne)) => x = format!("{}{block}{}", &x[..ns], &x[ne..]),
+            None if !block.is_empty() => {
+                let at = find_element(&x, "sheets", 0).map(|(_, e)| e).unwrap_or(x.len());
+                x.insert_str(at, &block);
+            }
+            None => {}
+        }
+    }
+    // 활성 시트
+    if let Some((vs, _)) = find_element(&x, "workbookView", 0) {
+        let (ts, te) = open_tag(&x, vs);
+        let mut tag = set_attr(&x[ts..te], "activeTab", &wb.active.to_string());
+        tag = remove_attr(&tag, "firstSheet");
+        x = format!("{}{tag}{}", &x[..ts], &x[te..]);
+    }
+    // 다시 계산: 수식을 고쳤으면 Excel이 열 때 모두 다시 계산하게
+    if recalc {
+        match find_element(&x, "calcPr", 0) {
+            Some((cs, _)) => {
+                let (ts, te) = open_tag(&x, cs);
+                let tag = set_attr(&x[ts..te], "fullCalcOnLoad", "1");
+                x = format!("{}{tag}{}", &x[..ts], &x[te..]);
+            }
+            None => {
+                let mut at = find_element(&x, "sheets", 0).map(|(_, e)| e).unwrap_or(x.len());
+                for name in ["functionGroups", "externalReferences", "definedNames"] {
+                    if let Some((_, e)) = find_element(&x, name, 0) {
+                        at = at.max(e);
+                    }
+                }
+                x.insert_str(at, r#"<calcPr fullCalcOnLoad="1"/>"#);
+            }
+        }
+    }
+    Ok(x)
+}
+
+/// 원본 정의된 이름 목록 (모델과 견줘 바뀌었는지)
+fn original_names(xml: &str) -> Vec<(String, String, Option<usize>)> {
+    let Ok(doc) = Document::parse(xml) else { return vec![] };
+    doc.descendants()
+        .filter(|n| n.has_tag_name((S, "definedName")))
+        .map(|n| (n.attribute("name").unwrap_or("").to_string(), n.text().unwrap_or("").to_string(), n.attribute("localSheetId").and_then(|v| v.parse().ok())))
+        .collect()
+}
+
+pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
+    let mut zip = ZipArchive::new(Cursor::new(original)).map_err(|_| "원본 XLSX를 열 수 없습니다.".to_string())?;
+    let book_path = workbook_path(&mut zip)?;
+    let book_xml = read_entry(&mut zip, &book_path)?;
+    let rels = read_rels(&mut zip, &book_path);
+    let book_rels_path = rels_path(&book_path);
+    let mut rels_xml = read_entry(&mut zip, &book_rels_path).unwrap_or_else(|_| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
+    let mut content_types = read_entry(&mut zip, "[Content_Types].xml")?;
+    let base_dir = book_path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
+
+    let kind_target = |kind: &str| rels.iter().find(|(_, r)| r.kind.ends_with(kind)).map(|(id, r)| (id.clone(), r.target.clone()));
+    let sst_part = kind_target("/sharedStrings");
+    let styles_part = kind_target("/styles");
+    let calc_chain = kind_target("/calcChain");
+    let sst_original = sst_part.as_ref().and_then(|(_, p)| read_entry(&mut zip, p).ok());
+    let mut sst = Sst::read(sst_original.as_deref());
+
+    // 시트 XML
+    let mut replaced: Vec<(String, String)> = Vec::new();
+    let mut sheet_rels: Vec<String> = Vec::new();
+    let mut next_rel = 1;
+    let mut next_part = 1;
+    let any_dirty = wb.sheets.iter().any(|s| s.dirty || s.part.is_empty());
+    let original_active = Document::parse(&book_xml).ok().and_then(|d| d.descendants().find(|n| n.has_tag_name((S, "workbookView"))).and_then(|v| v.attribute("activeTab")).and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
+    let original_order: Vec<String> = Document::parse(&book_xml)
+        .ok()
+        .map(|d| d.descendants().filter(|n| n.has_tag_name((S, "sheet"))).filter_map(|n| n.attribute((R, "id")).and_then(|id| rels.get(id)).map(|r| r.target.clone())).collect())
+        .unwrap_or_default();
+    let active_changed = original_order.get(original_active) != wb.sheets.get(wb.active).map(|s| &s.part);
+    for (k, sheet) in wb.sheets.iter().enumerate() {
+        let selected = k == wb.active;
+        if sheet.part.is_empty() {
+            // 새 시트: 부분 · 관계 · 내용 형식을 만든다
+            let path = loop {
+                let p = format!("{base_dir}/worksheets/sheet_omni{next_part}.xml");
+                next_part += 1;
+                if zip.by_name(&p).is_err() && !replaced.iter().any(|(n, _)| *n == p) {
+                    break p;
+                }
+            };
+            let rid = loop {
+                let id = format!("rIdOmni{next_rel}");
+                next_rel += 1;
+                if !rels.contains_key(&id) {
+                    break id;
+                }
+            };
+            let target = path.strip_prefix(&format!("{base_dir}/")).unwrap_or(&path).to_string();
+            let at = rels_xml.rfind("</Relationships>").ok_or("관계 파일이 이상합니다.")?;
+            rels_xml.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="{R}/worksheet" Target="{target}"/>"#));
+            let at = content_types.rfind("</Types>").ok_or("[Content_Types].xml이 이상합니다.")?;
+            content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="{WORKSHEET_TYPE}"/>"#));
+            replaced.push((path, new_sheet_xml(sheet, &mut sst, selected)));
+            sheet_rels.push(rid);
+            continue;
+        }
+        let rid = rels.iter().find(|(_, r)| r.target == sheet.part).map(|(id, _)| id.clone()).ok_or_else(|| format!("{} 시트의 원본을 찾을 수 없습니다.", sheet.name))?;
+        sheet_rels.push(rid);
+        let original_xml = read_entry(&mut zip, &sheet.part)?;
+        if sheet.dirty {
+            replaced.push((sheet.part.clone(), rewrite_sheet(&original_xml, sheet, &mut sst, selected)?));
+        } else if active_changed {
+            // 활성 시트가 바뀌면 선택 탭 표시만 고친다 (여러 시트가 함께 골라져 있지 않게)
+            replaced.push((sheet.part.clone(), patch_tab_selected(&original_xml, selected)));
+        }
+    }
+    // 공유 문자열
+    if !sst.added.is_empty() {
+        let xml = sst.write(sst_original.as_deref());
+        match &sst_part {
+            Some((_, p)) => replaced.push((p.clone(), xml)),
+            None => {
+                let path = format!("{base_dir}/sharedStrings.xml");
+                let at = rels_xml.rfind("</Relationships>").ok_or("관계 파일이 이상합니다.")?;
+                rels_xml.insert_str(at, &format!(r#"<Relationship Id="rIdOmniSst" Type="{R}/sharedStrings" Target="sharedStrings.xml"/>"#));
+                let at = content_types.rfind("</Types>").ok_or("[Content_Types].xml이 이상합니다.")?;
+                content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>"#));
+                replaced.push((path, xml));
+            }
+        }
+    }
+    // 스타일
+    let styles_original = styles_part.as_ref().and_then(|(_, p)| read_entry(&mut zip, p).ok());
+    let styles = write_styles(styles_original.as_deref(), wb);
+    if styles.changed {
+        match &styles_part {
+            Some((_, p)) => replaced.push((p.clone(), styles.xml)),
+            None => {
+                let path = format!("{base_dir}/styles.xml");
+                let at = rels_xml.rfind("</Relationships>").ok_or("관계 파일이 이상합니다.")?;
+                rels_xml.insert_str(at, &format!(r#"<Relationship Id="rIdOmniStyles" Type="{R}/styles" Target="styles.xml"/>"#));
+                let at = content_types.rfind("</Types>").ok_or("[Content_Types].xml이 이상합니다.")?;
+                content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#));
+                replaced.push((path, styles.xml));
+            }
+        }
+    }
+    // 통합 문서
+    let model_names: Vec<(String, String, Option<usize>)> = wb.defined_names.iter().map(|d| (d.name.clone(), d.value.clone(), d.sheet)).collect();
+    let names_changed = original_names(&book_xml) != model_names;
+    let order_changed = original_order != wb.sheets.iter().map(|s| s.part.clone()).collect::<Vec<_>>();
+    let book = rewrite_workbook(&book_xml, wb, &sheet_rels, names_changed || order_changed, any_dirty)?;
+    replaced.push((book_path.clone(), book));
+    // 계산 순서 파일은 지운다 (수식을 고치면 맞지 않는다)
+    let mut removed: Vec<String> = Vec::new();
+    if any_dirty {
+        if let Some((id, path)) = &calc_chain {
+            removed.push(path.clone());
+            if let Some((s, e)) = find_relationship(&rels_xml, id) {
+                rels_xml = format!("{}{}", &rels_xml[..s], &rels_xml[e..]);
+            }
+            let key = format!("PartName=\"/{path}\"");
+            if let Some(p) = content_types.find(&key) {
+                let s = content_types[..p].rfind('<').unwrap_or(p);
+                let e = p + content_types[p..].find("/>").map(|x| x + 2).unwrap_or(0);
+                content_types = format!("{}{}", &content_types[..s], &content_types[e..]);
+            }
+        }
+    }
+    replaced.push((book_rels_path, rels_xml));
+    replaced.push(("[Content_Types].xml".into(), content_types));
+
+    // 패키지 쓰기
+    let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+    let mut written: Vec<String> = Vec::new();
+    for i in 0..zip.len() {
+        let file = zip.by_index_raw(i).map_err(|e| e.to_string())?;
+        let name = file.name().to_string();
+        if removed.contains(&name) {
+            continue;
+        }
+        if let Some((_, text)) = replaced.iter().find(|(n, _)| *n == name) {
+            drop(file);
+            out.start_file(name.clone(), SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).map_err(|e| e.to_string())?;
+            out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        } else {
+            out.raw_copy_file(file).map_err(|e| e.to_string())?;
+        }
+        written.push(name);
+    }
+    for (name, text) in &replaced {
+        if written.contains(name) {
+            continue;
+        }
+        out.start_file(name.clone(), SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).map_err(|e| e.to_string())?;
+        out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        written.push(name.clone());
+    }
+    Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+fn find_relationship(xml: &str, id: &str) -> Option<(usize, usize)> {
+    let key = format!("Id=\"{id}\"");
+    let p = xml.find(&key)?;
+    let s = xml[..p].rfind('<')?;
+    let e = p + xml[p..].find('>')? + 1;
+    Some((s, e))
+}
+
+fn patch_tab_selected(xml: &str, selected: bool) -> String {
+    let Some((vs, _)) = find_element(xml, "sheetView", 0) else { return xml.to_string() };
+    let (ts, te) = open_tag(xml, vs);
+    let tag = if selected { set_attr(&xml[ts..te], "tabSelected", "1") } else { remove_attr(&xml[ts..te], "tabSelected") };
+    format!("{}{tag}{}", &xml[..ts], &xml[te..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::xlsx;
+    use super::*;
+    use std::path::Path;
+
+    fn sample() -> Vec<u8> {
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/sample.xlsx")).unwrap()
+    }
+
+    fn cell<'a>(wb: &'a Workbook, s: usize, r: u32, c: u32) -> Option<&'a Cell> {
+        wb.sheets[s].rows.iter().find(|x| x.index == r)?.cells.iter().find(|x| x.col == c)
+    }
+
+    #[test]
+    fn unchanged_round_trip() {
+        let bytes = sample();
+        let wb = xlsx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let saved = write(&bytes, &wb).unwrap();
+        let back = xlsx::read_from(Cursor::new(saved)).unwrap();
+        assert_eq!(serde_json::to_value(&back.sheets[0].rows).unwrap(), serde_json::to_value(&wb.sheets[0].rows).unwrap());
+    }
+
+    #[test]
+    fn edits_round_trip() {
+        let bytes = sample();
+        let mut wb = xlsx::read_from(Cursor::new(bytes.clone())).unwrap();
+        // 글 · 수식 · 새 모양 · 병합 · 너비 · 틀 고정 · 새 시트 · 이름 바꾸기
+        let mut style = wb.styles[0].clone();
+        style.font.bold = true;
+        style.fill = Some("#FFFF00".into());
+        style.num_fmt = "0.0%".into();
+        style.top = Some(Edge { style: "thin".into(), color: "#000000".into() });
+        wb.styles.push(style);
+        let new_style = (wb.styles.len() - 1) as u32;
+        let s0 = &mut wb.sheets[0];
+        s0.rows[0].cells[0].value = CellValue::Text("고친 <제목> & 끝".into());
+        s0.rows[0].cells[0].style = new_style;
+        s0.rows[1].cells.push(Cell { col: 7, value: CellValue::Number(3.5), formula: Some("D2/2+SUM(1,2)".into()), array: None, style: 0, sst: None, rich: None });
+        s0.merges.push(Range { r1: 20, c1: 0, r2: 21, c2: 2 });
+        s0.cols.push(ColInfo { min: 9, max: 9, width: Some(30.0), hidden: false, style: None });
+        s0.freeze = Some([1, 0]);
+        s0.dirty = true;
+        wb.sheets[1].name = "요약 표".into();
+        wb.sheets.push(Sheet { name: "새 시트".into(), part: String::new(), sheet_id: 99, rows: vec![Row { index: 0, height: Some(30.0), hidden: false, style: None, cells: vec![Cell { col: 0, value: CellValue::Text("새 글".into()), formula: None, array: None, style: new_style, sst: None, rich: None }] }], cols: vec![], default_col_width: 8.43, default_row_height: 15.0, merges: vec![], freeze: None, show_grid: false, hidden: false, tab_color: None, zoom: None, pictures: vec![], ops: vec![], dirty: true, ..Default::default() });
+        wb.active = 2;
+        let saved = write(&bytes, &wb).unwrap();
+        let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
+        assert_eq!(back.sheets.len(), 3);
+        assert_eq!(back.sheets[1].name, "요약 표");
+        assert_eq!(back.active, 2);
+        let a1 = cell(&back, 0, 0, 0).unwrap();
+        assert!(matches!(&a1.value, CellValue::Text(t) if t == "고친 <제목> & 끝"));
+        let st = &back.styles[a1.style as usize];
+        assert!(st.font.bold && st.fill.as_deref() == Some("#FFFF00") && st.num_fmt == "0.0%" && st.top.is_some());
+        assert_eq!(cell(&back, 0, 1, 7).unwrap().formula.as_deref(), Some("D2/2+SUM(1,2)"));
+        assert!(back.sheets[0].merges.contains(&Range { r1: 20, c1: 0, r2: 21, c2: 2 }));
+        assert_eq!(back.sheets[0].freeze, Some([1, 0]));
+        assert!(back.sheets[0].cols.iter().any(|c| c.min == 9 && c.width == Some(30.0)));
+        let s2 = &back.sheets[2];
+        assert_eq!(s2.name, "새 시트");
+        assert!(!s2.show_grid);
+        assert!(matches!(&cell(&back, 2, 0, 0).unwrap().value, CellValue::Text(t) if t == "새 글"));
+        // 나머지 셀은 그대로
+        let f3 = cell(&back, 0, 2, 5).unwrap();
+        assert_eq!(f3.formula.as_deref(), Some("D3*E3"));
+        // calcChain은 지웠다
+        let mut z = ZipArchive::new(Cursor::new(saved)).unwrap();
+        assert!(z.by_name("xl/calcChain.xml").is_err());
+        let ct = read_entry(&mut z, "[Content_Types].xml").unwrap();
+        assert!(!ct.contains("calcChain"));
+    }
+
+    #[test]
+    fn sqref_shifts() {
+        let ops = [StructOp { rows: true, at: 2, count: 2 }];
+        assert_eq!(adjust_sqref("A1:A5 C3", &ops), "A1:A7 C5");
+        let del = [StructOp { rows: true, at: 1, count: -2 }];
+        assert_eq!(adjust_sqref("B2:B3 A1:A5", &del), "A1:A3");
+    }
+
+    /// 프런트엔드에서 고친 통합 문서(JSON)를 원본 위에 저장한다 (OMNIDOC_XLSX_SRC · OMNIDOC_XLSX_JSON → OMNIDOC_XLSX_DST)
+    #[test]
+    #[ignore]
+    fn write_from_json() {
+        let src = std::env::var("OMNIDOC_XLSX_SRC").expect("OMNIDOC_XLSX_SRC");
+        let json = std::env::var("OMNIDOC_XLSX_JSON").expect("OMNIDOC_XLSX_JSON");
+        let dst = std::env::var("OMNIDOC_XLSX_DST").expect("OMNIDOC_XLSX_DST");
+        let wb: Workbook = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
+        let saved = write(&std::fs::read(src).unwrap(), &wb).unwrap();
+        let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
+        assert_eq!(back.sheets.len(), wb.sheets.len());
+        std::fs::write(dst, saved).unwrap();
+    }
+
+    /// 진단: 고친 사본을 만든다 (Excel로 열어 보기용). OMNIDOC_XLSX_SRC → OMNIDOC_XLSX_DST
+    /// 모든 시트를 고친 것으로 하고, 첫 시트 A1에 새 모양 · 새 글, 새 시트 하나, 둘째 시트 이름 바꾸기
+    #[test]
+    #[ignore]
+    fn export_edited() {
+        let src = std::env::var("OMNIDOC_XLSX_SRC").expect("OMNIDOC_XLSX_SRC");
+        let dst = std::env::var("OMNIDOC_XLSX_DST").expect("OMNIDOC_XLSX_DST");
+        let bytes = std::fs::read(src).unwrap();
+        let mut wb = xlsx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let mut style = wb.styles[0].clone();
+        style.font.bold = true;
+        style.fill = Some("#FFF2CC".into());
+        style.num_fmt = "#,##0.0\"원\"".into();
+        style.bottom = Some(Edge { style: "medium".into(), color: "#C00000".into() });
+        style.h_align = Some("center".into());
+        style.wrap = true;
+        wb.styles.push(style);
+        let id = (wb.styles.len() - 1) as u32;
+        for s in &mut wb.sheets {
+            s.dirty = true;
+        }
+        let s0 = &mut wb.sheets[0];
+        if s0.rows.first().is_none_or(|r| r.index != 0) {
+            s0.rows.insert(0, Row { index: 0, height: None, hidden: false, style: None, cells: vec![] });
+        }
+        let row = &mut s0.rows[0];
+        row.cells.retain(|c| c.col != 0);
+        row.cells.insert(0, Cell { col: 0, value: CellValue::Text("omnidoc 고침 <확인> & 완료".into()), formula: None, array: None, style: id, sst: None, rich: None });
+        s0.merges.retain(|m| !(m.r1 == 0 && m.c1 == 0));
+        if wb.sheets.len() > 1 {
+            wb.sheets[1].name = format!("{} 고침", wb.sheets[1].name);
+        }
+        wb.sheets.push(Sheet { name: "omnidoc 새 시트".into(), part: String::new(), sheet_id: 999, rows: vec![Row { index: 1, height: Some(25.0), hidden: false, style: None, cells: vec![Cell { col: 1, value: CellValue::Number(1234.5), formula: None, array: None, style: id, sst: None, rich: None }, Cell { col: 2, value: CellValue::Number(2469.0), formula: Some("B2*2".into()), array: None, style: 0, sst: None, rich: None }] }], cols: vec![ColInfo { min: 1, max: 2, width: Some(18.0), hidden: false, style: None }], default_col_width: 8.43, default_row_height: 15.0, merges: vec![Range { r1: 3, c1: 1, r2: 4, c2: 2 }], freeze: Some([1, 1]), show_grid: true, hidden: false, tab_color: None, zoom: None, pictures: vec![], ops: vec![], dirty: true, ..Default::default() });
+        std::fs::write(dst, write(&bytes, &wb).unwrap()).unwrap();
+    }
+
+    /// 실제 XLSX: 모든 시트를 고친 것으로 표시해 다시 써도 셀 · 모양이 같은지 (OMNIDOC_XLSX_DIR)
+    #[test]
+    #[ignore]
+    fn real_files_round_trip() {
+        let dir = std::env::var("OMNIDOC_XLSX_DIR").expect("OMNIDOC_XLSX_DIR");
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("xlsx")) {
+                continue;
+            }
+            let bytes = std::fs::read(&p).unwrap();
+            let mut wb = xlsx::read_from(Cursor::new(bytes.clone())).unwrap();
+            for s in &mut wb.sheets {
+                s.dirty = true;
+            }
+            let saved = write(&bytes, &wb).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+            let back = xlsx::read_from(Cursor::new(saved)).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+            for (a, b) in back.sheets.iter().zip(&wb.sheets) {
+                let strip = |s: &Sheet| {
+                    let mut v = serde_json::to_value(&s.rows).unwrap();
+                    // 원본 공유 문자열 번호 · 공유 수식은 다시 쓰면 달라질 수 있다
+                    for row in v.as_array_mut().unwrap() {
+                        for c in row["cells"].as_array_mut().unwrap() {
+                            c.as_object_mut().unwrap().remove("sst");
+                        }
+                    }
+                    v
+                };
+                assert_eq!(strip(a), strip(b), "{p:?} {}", a.name);
+                assert_eq!(a.merges, b.merges, "{p:?}");
+            }
+            println!("{:?}: ok", p.file_name().unwrap());
+        }
+    }
+}

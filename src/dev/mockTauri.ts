@@ -72,6 +72,7 @@ fn main() {
     ].join("\n"),
   },
   "샘플.hwpx": { format: "hwpx", size: 9_288 },
+  "매출.xlsx": { format: "xlsx", size: 11_046 },
   "사업계획서.hwp": { format: "hwp", size: 482_304 },
   "분기보고.pptx": { format: "pptx", size: 3_211_776 },
 };
@@ -121,6 +122,9 @@ export function installMockTauri() {
           // test_file/sample.hwpx 를 Rust 파서로 읽은 결과 (cargo test export_preview_fixture -- --ignored)
           // 실제 앱처럼 원본 보관 번호를 붙여 저장 흐름도 확인할 수 있게 한다
           return import("./sample-hwpx.json").then((m) => ({ ...m.default, source: 1 }));
+        case "read_xlsx_document":
+          // test_file/sample.xlsx 를 Rust 파서로 읽은 결과 (cargo test xlsx::tests::export_preview_fixture -- --ignored)
+          return import("./sample-xlsx.json").then((m) => m.default);
         case "load_image": {
           // 브라우저 미리보기: 그러데이션 그림을 만들어 돌려준다
           const canvas = document.createElement("canvas");
@@ -137,6 +141,7 @@ export function installMockTauri() {
         case "save_hwp_document":
         case "save_hwpx_document":
         case "save_docx_document":
+        case "save_xlsx_document":
           // 브라우저 미리보기에서는 파일을 쓰지 않고, 확인용으로 마지막 저장 요청만 남긴다
           (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;
           return null;

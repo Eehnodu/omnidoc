@@ -618,17 +618,17 @@ impl Styles {
 // ───────── 테마 글꼴 ─────────
 
 #[derive(Default)]
-struct Theme {
+pub(super) struct Theme {
     /// 색 구성표: dk1 · lt1 · dk2 · lt2 · accent1~6 · hlink · folHlink → #RRGGBB
-    colors: HashMap<String, String>,
-    major_latin: String,
-    minor_latin: String,
-    major_east: String,
-    minor_east: String,
+    pub(super) colors: HashMap<String, String>,
+    pub(super) major_latin: String,
+    pub(super) minor_latin: String,
+    pub(super) major_east: String,
+    pub(super) minor_east: String,
 }
 
 impl Theme {
-    fn parse(xml: Option<&str>, east_lang: &str) -> Theme {
+    pub(super) fn parse(xml: Option<&str>, east_lang: &str) -> Theme {
         let mut t = Theme::default();
         let Some(doc) = xml.and_then(|x| Document::parse(x).ok()) else { return t };
         if let Some(scheme) = doc.descendants().find(|n| n.has_tag_name((A, "clrScheme"))) {
@@ -663,7 +663,7 @@ impl Theme {
     }
 
     /// DrawingML 색 요소를 담은 요소(a:solidFill 등) → (#RRGGBB, 불투명도)
-    fn color(&self, holder: Node) -> Option<(String, f32)> {
+    pub(super) fn color(&self, holder: Node) -> Option<(String, f32)> {
         let c = holder.children().find(|n| n.is_element() && n.tag_name().namespace() == Some(A))?;
         let base = match c.tag_name().name() {
             "srgbClr" => hex_color(c.attribute("val"))?,
@@ -2825,7 +2825,7 @@ fn rotation_of(n: Node) -> f32 {
 }
 
 /// 테마가 없을 때 Office 기본 색 구성표
-fn default_scheme(name: &str) -> &'static str {
+pub(super) fn default_scheme(name: &str) -> &'static str {
     match name {
         "dk1" => "#000000",
         "lt1" => "#FFFFFF",
@@ -2843,12 +2843,12 @@ fn default_scheme(name: &str) -> &'static str {
     }
 }
 
-fn rgb(hex: &str) -> (f64, f64, f64) {
+pub(super) fn rgb(hex: &str) -> (f64, f64, f64) {
     let v = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap_or(0);
     (((v >> 16) & 255) as f64 / 255.0, ((v >> 8) & 255) as f64 / 255.0, (v & 255) as f64 / 255.0)
 }
 
-fn to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+pub(super) fn to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let l = (max + min) / 2.0;
     if (max - min).abs() < 1e-9 {
@@ -2866,7 +2866,7 @@ fn to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     (h / 6.0, s, l)
 }
 
-fn from_hsl(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
+pub(super) fn from_hsl(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
     if s == 0.0 {
         return (l, l, l);
     }

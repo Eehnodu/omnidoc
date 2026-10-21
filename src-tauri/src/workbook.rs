@@ -1,0 +1,366 @@
+//! 스프레드시트(XLSX) 문서 모델.
+//!
+//! 행 · 열 번호는 0부터. 셀 값은 파일에 저장된 값(수식이면 마지막 계산 결과)을 그대로 들고,
+//! 표시 서식(숫자 모양)과 수식 다시 계산은 프런트엔드가 한다.
+
+use serde::{Deserialize, Serialize};
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workbook {
+    pub sheets: Vec<Sheet>,
+    /// 셀 모양 (번호 = 파일의 cellXfs 순서). 편집으로 만든 모양은 뒤에 붙는다.
+    pub styles: Vec<CellStyle>,
+    /// 원본 cellXfs 개수 (이보다 뒤 번호는 저장할 때 새로 쓴다)
+    #[serde(default)]
+    pub original_styles: usize,
+    /// 1904 날짜 체계 (Mac Excel)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub date1904: bool,
+    /// 처음 보이는 시트
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defined_names: Vec<DefinedName>,
+    /// 기본 글꼴 (열 너비 계산)
+    pub default_font: Font,
+    /// 저장할 때 쓸 원본 패키지 (Rust 보관소 번호)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<u64>,
+    /// 그림 id → data URL
+    #[serde(default)]
+    pub images: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefinedName {
+    pub name: String,
+    /// 가리키는 범위 · 식 ("Sheet1!$A$1:$B$3")
+    pub value: String,
+    /// 이 시트에서만 쓰는 이름 (시트 번호)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<usize>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sheet {
+    pub name: String,
+    /// 원본 패키지 안 시트 XML 경로 (새 시트는 빈 글)
+    #[serde(default)]
+    pub part: String,
+    /// 원본 workbook.xml의 sheetId
+    #[serde(default)]
+    pub sheet_id: u32,
+    /// 행 (번호 순, 빈 행은 없다)
+    pub rows: Vec<Row>,
+    /// 열 너비 · 숨김 (Excel 글자 수 단위)
+    pub cols: Vec<ColInfo>,
+    pub default_col_width: f64,
+    /// 기본 행 높이 (pt)
+    pub default_row_height: f64,
+    pub merges: Vec<Range>,
+    /// 틀 고정: 위쪽 행 수 · 왼쪽 열 수
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze: Option<[u32; 2]>,
+    pub show_grid: bool,
+    /// 숨긴 시트
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_color: Option<String>,
+    /// 화면 배율 (%)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<u32>,
+    /// 그림 · 차트 (보기 전용)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<SheetPicture>,
+    /// 조건부 서식 · 하이퍼링크 · 메모 · 데이터 유효성 (보기 · 입력 도움용, 저장할 때는 원본 XML을 옮긴다)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditional: Vec<CondFormat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<SheetLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<SheetNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub validations: Vec<Validation>,
+    /// 편집으로 행 · 열을 넣고 지운 차례 (저장할 때 원본 XML 속 범위 참조를 옮긴다)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ops: Vec<StructOp>,
+    /// 고친 시트 (저장할 때 셀 데이터를 새로 쓴다)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dirty: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Row {
+    pub index: u32,
+    /// 행 높이 (pt). 없으면 기본 높이.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    /// 행 전체 모양
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<u32>,
+    pub cells: Vec<Cell>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cell {
+    pub col: u32,
+    pub value: CellValue,
+    /// 수식 ("=" 없이, 파일 그대로)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formula: Option<String>,
+    /// 배열 수식 범위 ("A1:B3")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array: Option<String>,
+    pub style: u32,
+    /// 원본 공유 문자열 번호 (글이 그대로면 저장할 때 다시 쓴다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sst: Option<u32>,
+    /// 글자별 서식이 있는 글 (보기용)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich: Option<Vec<RichRun>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "t", content = "v", rename_all = "camelCase")]
+pub enum CellValue {
+    Empty,
+    Number(f64),
+    Text(String),
+    Bool(bool),
+    Error(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RichRun {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<Font>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColInfo {
+    /// 첫 열 · 마지막 열 (0부터, 포함)
+    pub min: u32,
+    pub max: u32,
+    /// 너비 (Excel 글자 수 단위)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<u32>,
+}
+
+/// 셀 범위 (0부터, 포함)
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Range {
+    pub r1: u32,
+    pub c1: u32,
+    pub r2: u32,
+    pub c2: u32,
+}
+
+/// 행 · 열 넣기/지우기 (count가 음수면 지우기)
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructOp {
+    /// true면 행, false면 열
+    pub rows: bool,
+    pub at: u32,
+    pub count: i32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Font {
+    pub name: String,
+    pub size: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
+    /// single · double
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub strike: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// superscript · subscript
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vert: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Edge {
+    /// thin · medium · thick · dashed · dotted · double · hair …
+    pub style: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellStyle {
+    pub font: Font,
+    /// 배경색
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<Edge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<Edge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Edge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<Edge>,
+    /// 가로 맞춤: left · center · right · justify · fill · centerContinuous · distributed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h_align: Option<String>,
+    /// 세로 맞춤: top · center · bottom (기본 bottom)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v_align: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wrap: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shrink: bool,
+    #[serde(default)]
+    pub indent: u32,
+    /// 글자 회전 (도, 255는 세로 쓰기)
+    #[serde(default)]
+    pub rotation: i32,
+    /// 숫자 모양 ("General", "#,##0", "yyyy-mm-dd" …)
+    pub num_fmt: String,
+}
+
+/// 조건부 서식 한 묶음 (같은 범위에 걸린 규칙들)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CondFormat {
+    pub ranges: Vec<Range>,
+    pub rules: Vec<CondRule>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CondRule {
+    /// cellIs · expression · colorScale · dataBar · top10 · aboveAverage · duplicateValues · uniqueValues ·
+    /// containsText · notContainsText · beginsWith · endsWith · containsBlanks · notContainsBlanks · containsErrors · notContainsErrors
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub formulas: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<CondStyle>,
+    pub priority: i32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop: bool,
+    /// top10: 순위 · 백분율 · 아래쪽
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub percent: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bottom: bool,
+    /// aboveAverage: false면 평균 아래
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<bool>,
+    /// colorScale · dataBar 기준값 (min · max · num · percent · percentile · formula)과 색
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops: Vec<CondStop>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CondStop {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// 조건부 서식이 덧씌우는 모양
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CondStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strike: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub num_fmt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetLink {
+    pub range: Range,
+    /// 문서 밖 주소
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// 문서 안 위치 ("Sheet2!A1")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetNote {
+    pub row: u32,
+    pub col: u32,
+    pub author: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Validation {
+    pub ranges: Vec<Range>,
+    /// list · whole · decimal · date · textLength …
+    pub kind: String,
+    /// 목록 원본 ("\"가,나\"" 또는 범위 "$A$1:$A$5")
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// 시트 위 그림 · 차트 (보기 전용)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetPicture {
+    /// 그림 id (Workbook.images 열쇠)
+    pub image: String,
+    /// 왼쪽 위 칸 · 칸 안 오프셋(px)
+    pub from: [f64; 4],
+    /// 오른쪽 아래 칸 · 칸 안 오프셋(px). 없으면 크기(px)를 쓴다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f64; 2]>,
+}

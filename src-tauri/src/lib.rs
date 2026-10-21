@@ -4,6 +4,7 @@ mod images;
 mod model;
 mod packages;
 mod text;
+mod workbook;
 
 use std::path::PathBuf;
 use tauri::{Emitter, Manager};
@@ -59,6 +60,32 @@ async fn save_docx_document(doc: model::FlowDocument, path: PathBuf) -> Result<(
         let id = doc.source.ok_or("이 문서는 저장할 수 없습니다.")?;
         let original = packages::get(id).ok_or("원본 문서를 다시 열어 주세요. (열어 둔 지 오래되어 원본을 비웠습니다)")?;
         let bytes = with_big_stack(move || formats::docx_write::write(&original, &doc, &images::bytes_of))?;
+        write_atomically(&path, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn read_xlsx_document(path: PathBuf) -> Result<workbook::Workbook, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).map_err(|e| format!("파일을 열 수 없습니다: {e}"))?;
+        let keep = bytes.clone();
+        let mut wb = formats::xlsx::read_from(std::io::Cursor::new(bytes))?;
+        wb.source = Some(packages::keep(keep));
+        Ok(wb)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 고친 통합 문서를 XLSX로 저장한다. 원본에서 고치지 않은 부분은 그대로 옮긴다.
+#[tauri::command]
+async fn save_xlsx_document(workbook: workbook::Workbook, path: PathBuf) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let id = workbook.source.ok_or("이 문서는 저장할 수 없습니다.")?;
+        let original = packages::get(id).ok_or("원본 문서를 다시 열어 주세요. (열어 둔 지 오래되어 원본을 비웠습니다)")?;
+        let bytes = formats::xlsx_write::write(&original, &workbook)?;
         write_atomically(&path, &bytes)
     })
     .await
@@ -205,6 +232,8 @@ pub fn run() {
             read_hwp_document,
             save_hwpx_document,
             save_hwp_document,
+            read_xlsx_document,
+            save_xlsx_document,
             load_image
         ])
         .run(tauri::generate_context!())

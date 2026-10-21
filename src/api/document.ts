@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { DocumentInfo, SUPPORTED_EXTENSIONS, TextContent } from "../types/document";
 import { FlowDocument } from "../types/flow";
+import { Workbook } from "../types/sheet";
 
 export function inspectDocument(path: string): Promise<DocumentInfo> {
   return invoke<DocumentInfo>("inspect_document", { path });
@@ -27,6 +28,15 @@ export function readDocxDocument(path: string): Promise<FlowDocument> {
 /** 고친 DOCX를 DOCX로 저장한다. 원본에서 고치지 않은 부분은 그대로 옮긴다. */
 export function saveDocxDocument(doc: FlowDocument, path: string): Promise<void> {
   return invoke<void>("save_docx_document", { doc, path });
+}
+
+export function readXlsxDocument(path: string): Promise<Workbook> {
+  return invoke<Workbook>("read_xlsx_document", { path });
+}
+
+/** 고친 통합 문서를 XLSX로 저장한다. 원본에서 고치지 않은 부분은 그대로 옮긴다. */
+export function saveXlsxDocument(workbook: Workbook, path: string): Promise<void> {
+  return invoke<void>("save_xlsx_document", { workbook, path });
 }
 
 export function readHwpDocument(path: string): Promise<FlowDocument> {
@@ -60,7 +70,7 @@ export async function pickImagePath(): Promise<string | null> {
 
 /** 다른 이름으로 저장할 경로 고르기 (같은 형식만). 취소하면 null. */
 export async function pickSavePath(current: string, format: string): Promise<string | null> {
-  const label = format === "hwp" ? "한글 문서" : format === "hwpx" ? "한글 문서 (HWPX)" : format === "docx" ? "Word 문서" : format.toUpperCase();
+  const label = format === "hwp" ? "한글 문서" : format === "hwpx" ? "한글 문서 (HWPX)" : format === "docx" ? "Word 문서" : format === "xlsx" ? "Excel 통합 문서" : format.toUpperCase();
   const path = await save({ defaultPath: current, filters: [{ name: label, extensions: [format] }] });
   if (!path) return null;
   return path.toLowerCase().endsWith(`.${format}`) ? path : `${path}.${format}`;

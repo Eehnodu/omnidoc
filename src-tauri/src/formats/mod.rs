@@ -1,9 +1,7 @@
 //! 포맷별 파서 · 저장기.
 //!
 //! 각 포맷은 파일 → 공통 문서 모델(읽기), 공통 문서 모델 → 파일(쓰기)을 담당한다.
-//! DOCX · XLSX · PPTX · PDF · CSV · TXT · MD는 프런트엔드 JS 라이브러리로 처리하고,
-//! Rust 쪽은 직접 구현이 필요한 한글 포맷과 LibreOffice 연동을 맡는다.
-//! 한글 두 포맷(HWPX · HWP)은 같은 공통 모델(crate::model)로 변환한다.
+//! 문서(HWP · HWPX · DOCX)는 공통 문서 모델(crate::model)로, XLSX는 시트 모델(crate::workbook)로 변환한다.
 
 pub(crate) mod common;
 pub mod docx;
@@ -17,6 +15,8 @@ pub mod hwp_write;
 pub mod hwpx;
 pub mod hwpx_write;
 pub mod legacy;
+pub mod xlsx;
+pub mod xlsx_write;
 #[cfg(test)]
 mod edit_fuzz;
 
