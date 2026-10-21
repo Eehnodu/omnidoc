@@ -243,6 +243,30 @@ export interface SheetPicture {
   raw?: number;
   /** 옮기거나 크기를 바꿨다 */
   moved?: boolean;
+  /** 차트 (데이터 범위로 그린다) */
+  chart?: ChartSpec;
+}
+
+export interface ChartSpec {
+  /** column · bar · line · area · pie · doughnut · scatter */
+  kind: string;
+  /** clustered · stacked · percentStacked */
+  grouping?: string;
+  title?: string;
+  /** r · b · t · l (없으면 범례 없음) */
+  legend?: string;
+  dataLabels?: boolean;
+  series: ChartSeries[];
+  /** 고쳤다 (저장할 때 차트 XML을 새로 쓴다) */
+  edited?: boolean;
+}
+
+export interface ChartSeries {
+  nameRef?: string;
+  name?: string;
+  catRef?: string;
+  valRef: string;
+  color?: string;
 }
 
 export interface CondFormat {

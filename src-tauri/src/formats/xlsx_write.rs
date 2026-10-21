@@ -10,6 +10,7 @@
 //! - workbook.xml: 시트 목록(이름 · 순서 · 숨김) · 정의된 이름 · 활성 시트, 다시 계산 표시(fullCalcOnLoad).
 //! - 수식을 고쳤으면 calcChain.xml을 지운다 (Excel이 다시 만든다).
 
+use super::chart;
 use super::docx::{read_entry, read_rels, rels_path, REL};
 use super::xlsx::{add_xlfn, builtin_format, cell_ref, parse_range, range_ref, strip_xlfn, workbook_path, S};
 use crate::workbook::*;
@@ -859,7 +860,7 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             let x = rewrite_lists(&x, "", sheet, &mut dxfs);
             let x = patch_sheet_pr(&rewrite_page(&rewrite_protection(&x, sheet), sheet), sheet);
             let (x, rels) = rewrite_links(&mut zip, &x, &path, sheet);
-            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &path, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, true, &mut removed, &mut next_table);
+            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &path, k, &base_dir, &mut content_types, wb, &mut replaced, &mut binaries, true, &mut removed, &mut next_table);
             if let Some(r) = rels_xml {
                 replaced.push((rels_path(&path), r));
             }
@@ -875,7 +876,7 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             let x = rewrite_lists(&x, &original_xml, sheet, &mut dxfs);
             let x = patch_sheet_pr(&rewrite_page(&rewrite_protection(&x, sheet), sheet), sheet);
             let (x, rels) = rewrite_links(&mut zip, &x, &sheet.part, sheet);
-            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &sheet.part, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, false, &mut removed, &mut next_table);
+            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &sheet.part, k, &base_dir, &mut content_types, wb, &mut replaced, &mut binaries, false, &mut removed, &mut next_table);
             replaced.push((sheet.part.clone(), x));
             if let Some(r) = rels_xml {
                 replaced.push((rels_path(&sheet.part), r));
@@ -1980,7 +1981,7 @@ fn rewrite_attached<Rd: std::io::Read + std::io::Seek>(
     k: usize,
     base_dir: &str,
     content_types: &mut String,
-    images: &HashMap<String, String>,
+    wb: &Workbook,
     replaced: &mut Vec<(String, String)>,
     binaries: &mut Vec<(String, Vec<u8>)>,
     new_sheet: bool,
@@ -2002,13 +2003,67 @@ fn rewrite_attached<Rd: std::io::Read + std::io::Seek>(
         replaced.extend(parts);
     }
     if sheet.pics_edited || (new_sheet && !sheet.pictures.is_empty()) {
-        let (nx, r, texts, bins) = rewrite_pictures(zip, &x, sheet, part, k, rels_xml.take(), base_dir, content_types, images);
+        let (nx, r, texts, bins) = rewrite_pictures(zip, &x, sheet, part, k, rels_xml.take(), base_dir, content_types, wb);
         x = nx;
         rels_xml = Some(r);
         replaced.extend(texts);
         binaries.extend(bins);
     }
     (x, rels_xml)
+}
+
+/// "시트!$A$1:$A$5" → 칸 값들 (글 · 숫자) 과 모두 숫자인지
+fn ref_values(wb: &Workbook, reference: &str) -> (Vec<String>, Vec<Option<f64>>, bool) {
+    let (sheet_name, addr) = match reference.rsplit_once('!') {
+        Some((s, a)) => (s.trim_matches('\'').replace("''", "'"), a.replace('$', "")),
+        None => (String::new(), reference.replace('$', "")),
+    };
+    let Some(sheet) = wb.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&sheet_name)).or_else(|| if sheet_name.is_empty() { wb.sheets.first() } else { None }) else { return (vec![], vec![], false) };
+    let Some(rg) = parse_range(&addr) else { return (vec![], vec![], false) };
+    let mut texts = Vec::new();
+    let mut nums = Vec::new();
+    let mut all_num = true;
+    for r in rg.r1..=rg.r2.min(rg.r1 + 100000) {
+        let row = sheet.rows.iter().find(|x| x.index == r);
+        for c in rg.c1..=rg.c2.min(rg.c1 + 16383) {
+            let v = row.and_then(|x| x.cells.iter().find(|y| y.col == c)).map(|y| &y.value);
+            match v {
+                Some(CellValue::Number(n)) => {
+                    texts.push(num_text(*n));
+                    nums.push(Some(*n));
+                }
+                Some(CellValue::Text(t)) => {
+                    texts.push(t.clone());
+                    nums.push(t.trim().parse().ok());
+                    all_num = false;
+                }
+                Some(CellValue::Bool(b)) => {
+                    texts.push(if *b { "TRUE".into() } else { "FALSE".into() });
+                    nums.push(None);
+                    all_num = false;
+                }
+                _ => {
+                    texts.push(String::new());
+                    nums.push(None);
+                }
+            }
+        }
+    }
+    (texts, nums, all_num)
+}
+
+/// 차트 계열마다 (이름, 항목, 값, 항목이 숫자인지)
+fn chart_data(wb: &Workbook, spec: &ChartSpec) -> Vec<(String, Vec<String>, Vec<Option<f64>>, bool)> {
+    spec.series
+        .iter()
+        .map(|s| {
+            let name = s.name.clone().or_else(|| s.name_ref.as_ref().and_then(|r| ref_values(wb, r).0.into_iter().next())).unwrap_or_default();
+            let (cats, _, cats_num) = s.cat_ref.as_ref().map(|r| ref_values(wb, r)).unwrap_or_default();
+            let (_, vals, _) = ref_values(wb, &s.val_ref);
+            let num = cats_num && !cats.is_empty();
+            (name, cats, vals, num)
+        })
+        .collect()
 }
 
 /// 그림을 모델대로: 옮긴(moved) 그림은 위치 · 크기를 고치고, 지운 그림은 빼고, 새 그림은 붙인다.
@@ -2023,8 +2078,9 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
     rels_in: Option<String>,
     base_dir: &str,
     content_types: &mut String,
-    images: &HashMap<String, String>,
+    wb: &Workbook,
 ) -> (String, String, Vec<(String, String)>, Vec<(String, Vec<u8>)>) {
+    let images = &wb.images;
     let mut x = xml.to_string();
     let mut rels_xml = rels_in.or_else(|| read_entry(zip, &rels_path(part)).ok()).unwrap_or_else(|| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
     let existing = read_rels(zip, part);
@@ -2092,11 +2148,40 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
         out.push_str(&a);
     }
     let tail = d[last..].to_string();
+    // 고친 원본 차트: 차트 부분을 명세로 새로 쓴다
+    for p in sheet.pictures.iter().filter(|p| p.raw.is_some()) {
+        if let (Some(spec), Some(target)) = (p.chart.as_ref().filter(|c| c.edited), p.image.strip_prefix("chart:")) {
+            texts.push((target.to_string(), chart::spec_to_xml(spec, &chart_data(wb, spec))));
+        }
+    }
     // 새 그림
     let mut drawing_rels = read_entry(zip, &rels_path(&drawing_path)).unwrap_or_else(|_| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
     let mut next_shape = d.split("<xdr:cNvPr id=\"").skip(1).filter_map(|p| p.split('"').next()?.parse::<u32>().ok()).max().unwrap_or(1) + 1;
     let mut added = String::new();
     for (n, p) in sheet.pictures.iter().filter(|p| p.raw.is_none()).enumerate() {
+        // 새 차트: 차트 부분 + graphicFrame
+        if let Some(spec) = &p.chart {
+            let path = (0..).map(|k| format!("{base_dir}/charts/chart_omni{sheet_index}_{n}_{k}.xml")).find(|m| zip.by_name(m).is_err()).unwrap_or_default();
+            texts.push((path.clone(), chart::spec_to_xml(spec, &chart_data(wb, spec))));
+            if let Some(at) = content_types.rfind("</Types>") {
+                content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>"#));
+            }
+            let rid = new_id(&drawing_rels, "P");
+            let at = drawing_rels.rfind("</Relationships>").unwrap_or(drawing_rels.len());
+            drawing_rels.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="{R}/chart" Target="/{path}"/>"#));
+            let [w, h] = p.size.unwrap_or([480.0, 288.0]);
+            let (cx, cy) = ((w * EMU).round() as i64, (h * EMU).round() as i64);
+            let id = next_shape;
+            next_shape += 1;
+            let frame = format!(
+                r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{id}" name="차트 {id}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="{R}" r:id="{rid}"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/>"#
+            );
+            added.push_str(&match p.to {
+                Some(to) => format!(r#"<xdr:twoCellAnchor>{}{}{frame}</xdr:twoCellAnchor>"#, marker_xml("from", &p.from), marker_xml("to", &to)),
+                None => format!(r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{cx}" cy="{cy}"/>{frame}</xdr:oneCellAnchor>"#, marker_xml("from", &p.from)),
+            });
+            continue;
+        }
         let Some((mime, bytes)) = images.get(&p.image).and_then(|v| crate::images::bytes_of(v)) else { continue };
         let ext = match mime.as_str() {
             "image/jpeg" => "jpeg",
@@ -2145,12 +2230,19 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
 
 // ───────── 표 (ListObject) ─────────
 
-/// 표 열 이름 (모델 열 이름을 너비에 맞춘다: 모자라면 "열N")
-fn table_columns(t: &SheetTable) -> Vec<String> {
+/// 표 열 이름: 머리글이 있으면 머리글 칸 글 (Excel은 둘이 다르면 파일을 열지 못한다), 없으면 모델 이름, 그도 없으면 "열N"
+fn table_columns(sheet: &Sheet, t: &SheetTable) -> Vec<String> {
     let width = (t.range.c2 - t.range.c1 + 1) as usize;
+    let header_row = sheet.rows.iter().find(|r| r.index == t.range.r1).filter(|_| t.header);
     let mut out: Vec<String> = Vec::with_capacity(width);
     for i in 0..width {
-        let mut name = t.columns.get(i).cloned().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("열{}", i + 1));
+        let from_cell = header_row.and_then(|r| r.cells.iter().find(|c| c.col == t.range.c1 + i as u32)).and_then(|c| match &c.value {
+            CellValue::Text(v) => Some(v.clone()),
+            CellValue::Number(n) => Some(num_text(*n)),
+            CellValue::Bool(b) => Some(if *b { "TRUE".into() } else { "FALSE".into() }),
+            _ => None,
+        });
+        let mut name = from_cell.or_else(|| t.columns.get(i).cloned()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("열{}", i + 1));
         let base = name.clone();
         let mut k = 2;
         while out.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
@@ -2222,7 +2314,7 @@ fn table_filter_ref(t: &SheetTable) -> String {
 }
 
 fn new_table_xml(sheet: &Sheet, t: &SheetTable, id: u32) -> String {
-    let cols = table_columns(t);
+    let cols = table_columns(sheet, t);
     let columns: String = cols.iter().enumerate().map(|(i, n)| rebuild_column(&format!(r#"<tableColumn id="{}" name=""/>"#, i + 1), n, &totals_of(sheet, t, i))).collect();
     let header = if t.header { String::new() } else { r#" headerRowCount="0""#.to_string() };
     let totals = if t.totals { r#" totalsRowCount="1""# } else { r#" totalsRowShown="0""# };
@@ -2266,7 +2358,7 @@ fn patch_table_xml(sheet: &Sheet, xml: &str, t: &SheetTable) -> String {
         remove_all(&mut x, "sortState");
     }
     // 열 이름
-    let names = table_columns(t);
+    let names = table_columns(sheet, t);
     if let Some((cs, ce)) = find_element(&x, "tableColumns", 0) {
         let cols = all_elements(&x[cs..ce], "tableColumn");
         let block = if cols.len() == names.len() {
@@ -2532,6 +2624,55 @@ mod tests {
     }
 
     #[test]
+    fn charts_round_trip() {
+        // 새 차트 (세로 막대) · 원본 차트 고치기 (꺾은선 · 제목)
+        let mut wb = xlsx::read_from(Cursor::new(sample())).unwrap();
+        let name = wb.sheets[0].name.clone();
+        let q = |a: &str| format!("{name}!{a}");
+        let spec = ChartSpec {
+            kind: "column".into(),
+            grouping: None,
+            title: Some("월별 매출".into()),
+            legend: Some("b".into()),
+            data_labels: true,
+            series: vec![ChartSeries { name_ref: Some(q("$F$1")), name: None, cat_ref: Some(q("$A$2:$A$13")), val_ref: q("$F$2:$F$13"), color: None }],
+            edited: true,
+        };
+        wb.sheets[0].pictures.push(SheetPicture { image: "chart:new".into(), from: [8.0, 0.0, 1.0, 0.0], to: None, size: Some([480.0, 288.0]), raw: None, moved: false, chart: Some(spec) });
+        let pie = ChartSpec { kind: "pie".into(), legend: Some("r".into()), series: vec![ChartSeries { name_ref: None, name: Some("수량".into()), cat_ref: Some(q("$B$2:$B$6")), val_ref: q("$D$2:$D$6"), color: None }], ..Default::default() };
+        wb.sheets[0].pictures.push(SheetPicture { image: "chart:new2".into(), from: [8.0, 0.0, 18.0, 0.0], to: None, size: Some([360.0, 240.0]), raw: None, moved: false, chart: Some(pie) });
+        wb.sheets[0].pics_edited = true;
+        wb.sheets[0].dirty = true;
+        let bytes = sample();
+        let saved = write(&bytes, &wb).unwrap();
+        let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
+        let charts: Vec<&ChartSpec> = back.sheets[0].pictures.iter().filter_map(|p| p.chart.as_ref()).collect();
+        assert_eq!(charts.len(), 2);
+        let col = charts.iter().find(|c| c.kind == "column").unwrap();
+        assert_eq!(col.title.as_deref(), Some("월별 매출"));
+        assert_eq!(col.series[0].val_ref, q("$F$2:$F$13"));
+        assert!(col.data_labels);
+        assert!(charts.iter().any(|c| c.kind == "pie"));
+        // 원본 차트 고치기
+        let mut wb2 = back.clone();
+        let p = wb2.sheets[0].pictures.iter_mut().find(|p| p.chart.as_ref().is_some_and(|c| c.kind == "column")).unwrap();
+        let c = p.chart.as_mut().unwrap();
+        c.kind = "line".into();
+        c.title = Some("추이".into());
+        c.edited = true;
+        wb2.sheets[0].pics_edited = true;
+        wb2.sheets[0].dirty = true;
+        let saved2 = write(&saved, &wb2).unwrap();
+        let back2 = xlsx::read_from(Cursor::new(saved2.clone())).unwrap();
+        assert!(back2.sheets[0].pictures.iter().any(|p| p.chart.as_ref().is_some_and(|c| c.kind == "line" && c.title.as_deref() == Some("추이"))));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/private");
+        if dir.exists() {
+            std::fs::write(dir.join("charts_new.xlsx"), &saved).unwrap();
+            std::fs::write(dir.join("charts_edit.xlsx"), &saved2).unwrap();
+        }
+    }
+
+    #[test]
     fn pictures_round_trip() {
         // 새 그림 넣기 · 원본 그림 옮기기 · 지우기 (그림 없는 시트 · 그림 있는 시트)
         const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -2548,7 +2689,7 @@ mod tests {
                 p.from = [7.0, 4.0, 2.0, 3.0];
                 p.moved = true;
             }
-            s0.pictures.push(SheetPicture { image: "new-pic".into(), from: [1.0, 0.0, 20.0, 0.0], to: None, size: Some([120.0, 80.0]), raw: None, moved: false });
+            s0.pictures.push(SheetPicture { image: "new-pic".into(), from: [1.0, 0.0, 20.0, 0.0], to: None, size: Some([120.0, 80.0]), raw: None, moved: false, chart: None });
             s0.pics_edited = true;
             s0.dirty = true;
             let saved = write(&bytes, &wb).unwrap();

@@ -574,4 +574,44 @@ pub struct SheetPicture {
     /// 옮기거나 크기를 바꿨다
     #[serde(default, skip_serializing_if = "is_false")]
     pub moved: bool,
+    /// 차트 (데이터 범위로 그린다). 원본 차트도 읽을 수 있으면 채운다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<ChartSpec>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartSpec {
+    /// column · bar · line · area · pie · doughnut · scatter
+    pub kind: String,
+    /// clustered · stacked · percentStacked
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouping: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// r · b · t · l (없으면 범례 없음)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub data_labels: bool,
+    pub series: Vec<ChartSeries>,
+    /// 차트 종류 · 제목 등을 고쳤다 (저장할 때 차트 XML을 새로 쓴다)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edited: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartSeries {
+    /// 계열 이름 칸 ("시트!$B$1") 또는 글
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 항목(가로축) · 분산형 X 값
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cat_ref: Option<String>,
+    pub val_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }

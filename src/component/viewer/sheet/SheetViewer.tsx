@@ -73,6 +73,15 @@ import {
   StickyNote,
   ImagePlus,
   Palette,
+  ChartColumn,
+  ChartBar,
+  ChartLine,
+  ChartPie,
+  ChartArea,
+  ChartScatter,
+  ArrowLeftRight,
+  Type as TypeIcon,
+  Tag,
 } from "lucide-react";
 import { autoFillTarget, columnChoices, copySheet, deleteCells, fillBack, fillInput, insertCells, moveCells, moveSheet, pasteSpecial, PasteOptions, printName, setPage, setPrintName, sortLevels, textToColumns } from "./editing";
 import { MARGIN_PRESETS, MoveSheetDialog, PageSetupDialog, PAPERS, PasswordDialog, PasteSpecialDialog, ProtectDialog, ShiftChoice, ShiftDialog, SizeDialog, SortDialog, TableDialog, TextColumnsDialog } from "./EditDialogs";
@@ -134,6 +143,7 @@ import {
 import { formatValue } from "./numfmt";
 import SheetGrid, { fontCss, HEADER_H, useGeometry } from "./SheetGrid";
 import { CondEval } from "./conditional";
+import { buildChart, CHART_KINDS, chartRange, PALETTE } from "./chart";
 import { checkPassword, isLocked, legacyHash, PROTECT_OPTIONS, PROTECTED_MESSAGE, protectionViolation } from "./protect";
 import { collapseCols, collapseRows, groupCols, groupRows, maxColLevel, showColLevel, showRowLevel } from "./outline";
 import { createTable, filterTable, resizeTable, syncTableHeaders, TABLE_STYLES, tableAt, tableChoices, tableStyleLabel, tableToRange, toggleHeader, toggleTotals, updateTable } from "./tables";
@@ -1001,6 +1011,49 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
     refocus();
   };
 
+  // ───── 차트 ─────
+  const insertChart = (kind: string, grouping?: string) => {
+    if (editing) commit();
+    const multi = range.r1 !== range.r2 || range.c1 !== range.c2;
+    const rg = multi ? clipRange(range, sheet) : currentRegion(sheet, sel.focus.r, sel.focus.c);
+    if (rg.r1 === rg.r2 && rg.c1 === rg.c2 && !getCell(sheet, rg.r1, rg.c1)) {
+      setNotice("차트로 만들 데이터 범위를 먼저 고르세요");
+      return;
+    }
+    const chart = buildChart(wb, s, rg, kind, grouping);
+    const at = sheet.pictures?.length ?? 0;
+    ed.apply((book, sh) => {
+      const sheets = [...book.sheets];
+      const cur = sheets[sh];
+      sheets[sh] = { ...cur, pictures: [...(cur.pictures ?? []), { image: `chart:new-${Date.now()}`, from: [Math.max(rg.c2, currentRegion(cur, rg.r1, rg.c1).c2) + 2, 0, rg.r1, 0], size: [480, 288], chart }], picsEdited: true, dirty: true };
+      return { ...book, sheets };
+    });
+    setSelectedPic(at);
+  };
+  const selectedChart = selectedPic !== null ? sheet.pictures?.[selectedPic]?.chart : undefined;
+  const changeChart = (patch: Partial<NonNullable<typeof selectedChart>>) => {
+    if (selectedPic === null || !selectedChart) return;
+    const i = selectedPic;
+    ed.apply((book, sh) => {
+      const sheets = [...book.sheets];
+      const cur = sheets[sh];
+      sheets[sh] = { ...cur, pictures: cur.pictures?.map((p, k) => (k === i && p.chart ? { ...p, chart: { ...p.chart, ...patch, edited: true } } : p)), picsEdited: true, dirty: true };
+      return { ...book, sheets };
+    });
+  };
+  const [chartTitle, setChartTitle] = useState<string | null>(null);
+  const switchRowCol = () => {
+    if (!selectedChart) return;
+    const area = chartRange(wb, selectedChart);
+    if (!area) return;
+    const byRows = selectedChart.series.length > 1 ? !selectedChart.series[0].valRef.includes(":") || (() => {
+      const p = selectedChart.series[0].valRef.replace(/^.*!/, "").replace(/\$/g, "").split(":");
+      return p.length === 2 && p[0].replace(/[A-Z]+/, "") === p[1].replace(/[A-Z]+/, "");
+    })() : false;
+    const next = buildChart(wb, area.sheet, area.range, selectedChart.kind, selectedChart.grouping, !byRows);
+    changeChart({ series: next.series, legend: selectedChart.legend ?? next.legend });
+  };
+
   // ───── 시트 보호 ─────
   const setProtection = (p: Workbook["sheets"][number]["protection"]) =>
     ed.apply((book, sh) => {
@@ -1739,6 +1792,17 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
           ],
         },
         { name: "표", items: [{ label: "표", icon: <Table2 size={20} />, big: true, run: () => openTableDialog("TableStyleMedium2"), title: "표 만들기 (Ctrl+T)" }] },
+        {
+          name: "차트",
+          items: [
+            { label: "세로 막대형", icon: <ChartColumn size={20} />, big: true, run: () => insertChart("column"), menu: CHART_KINDS.filter((k) => k.kind === "column").map((k) => ({ label: k.label, run: () => insertChart(k.kind, k.grouping) })) },
+            { label: "가로 막대형", icon: <ChartBar size={20} />, big: true, run: () => insertChart("bar"), menu: CHART_KINDS.filter((k) => k.kind === "bar").map((k) => ({ label: k.label, run: () => insertChart(k.kind, k.grouping) })) },
+            { label: "꺾은선형", icon: <ChartLine size={20} />, big: true, run: () => insertChart("line"), menu: CHART_KINDS.filter((k) => k.kind === "line").map((k) => ({ label: k.label, run: () => insertChart(k.kind, k.grouping) })) },
+            { label: "원형", icon: <ChartPie size={20} />, big: true, run: () => insertChart("pie"), menu: CHART_KINDS.filter((k) => k.kind === "pie" || k.kind === "doughnut").map((k) => ({ label: k.label, run: () => insertChart(k.kind, k.grouping) })) },
+            { label: "영역형", icon: <ChartArea size={20} />, big: true, run: () => insertChart("area"), menu: CHART_KINDS.filter((k) => k.kind === "area").map((k) => ({ label: k.label, run: () => insertChart(k.kind, k.grouping) })) },
+            { label: "분산형", icon: <ChartScatter size={20} />, big: true, run: () => insertChart("scatter") },
+          ],
+        },
         { name: "일러스트레이션", items: [{ label: "그림", icon: <ImagePlus size={20} />, big: true, run: insertPicture, title: "그림 넣기 (PNG · JPG · GIF · BMP)" }] },
         { name: "링크", items: [{ label: "링크", icon: <Link2 size={20} />, big: true, run: () => setLinkDialog({ url: currentLink?.url ?? "https://" }), title: "하이퍼링크 (Ctrl+K)" }] },
         { name: "함수", items: [{ label: "함수", icon: <FunctionSquare size={20} />, big: true, run: () => setFnDialog({}), title: "함수 삽입 (Shift+F3)" }] },
@@ -1978,6 +2042,88 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       ],
     },
   ];
+  if (selectedChart) {
+    const c = selectedChart;
+    ribbonTabs.push({
+      name: "차트 디자인",
+      contextual: true,
+      groups: [
+        {
+          name: "종류",
+          items: [{ label: "차트 종류 변경", icon: <ChartColumn size={20} />, big: true, menu: CHART_KINDS.map((k) => ({ label: k.label, on: c.kind === k.kind && (c.grouping ?? undefined) === k.grouping, run: () => changeChart({ kind: k.kind, grouping: k.grouping, series: k.kind === "pie" || k.kind === "doughnut" ? c.series.slice(0, 1) : c.series }) })) }],
+        },
+        {
+          name: "데이터",
+          items: [
+            { label: "행/열 전환", icon: <ArrowLeftRight size={20} />, big: true, run: switchRowCol, disabled: c.kind === "pie" || c.kind === "doughnut" },
+            { label: "데이터 선택", icon: <Table2 size={20} />, big: true, run: () => {
+              const area = chartRange(wb, c);
+              const text = window.prompt("차트 데이터 범위 (예: A1:F13)", area ? rangeName(area.range) : "");
+              const rg = text ? parseRangeName(text.replace(/\$/g, "").replace(/^.*!/, "")) : null;
+              if (!rg) return;
+              const next = buildChart(wb, s, rg, c.kind, c.grouping);
+              changeChart({ series: next.series });
+            } },
+          ],
+        },
+        {
+          name: "차트 요소",
+          items: [
+            {
+              node: (
+                <span className="xr__row">
+                  <TypeIcon size={14} />
+                  <input
+                    className="xr__name-input"
+                    aria-label="차트 제목"
+                    placeholder="차트 제목"
+                    value={chartTitle ?? c.title ?? ""}
+                    onFocus={() => setChartTitle(c.title ?? "")}
+                    onChange={(e) => setChartTitle(e.target.value)}
+                    onBlur={() => {
+                      if (chartTitle !== null && chartTitle !== (c.title ?? "")) changeChart({ title: chartTitle.trim() || undefined });
+                      setChartTitle(null);
+                    }}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                    }}
+                  />
+                </span>
+              ),
+            },
+            {
+              label: "범례",
+              icon: <Tag size={15} />,
+              menu: [
+                { label: "없음", on: !c.legend, run: () => changeChart({ legend: undefined }) },
+                { label: "오른쪽", on: c.legend === "r", run: () => changeChart({ legend: "r" }) },
+                { label: "아래쪽", on: c.legend === "b", run: () => changeChart({ legend: "b" }) },
+                { label: "위쪽", on: c.legend === "t", run: () => changeChart({ legend: "t" }) },
+                { label: "왼쪽", on: c.legend === "l", run: () => changeChart({ legend: "l" }) },
+              ],
+            },
+            { label: `${c.dataLabels ? "☑" : "☐"} 데이터 레이블`, run: () => changeChart({ dataLabels: !c.dataLabels }) },
+          ],
+        },
+        {
+          name: "차트 스타일",
+          items: [
+            {
+              label: "색 변경",
+              icon: <Palette size={20} />,
+              big: true,
+              menu: [
+                { label: "기본 색", run: () => changeChart({ series: c.series.map((x) => ({ ...x, color: undefined })) }) },
+                ...[0, 1, 3, 5].map((k) => ({ label: `단색 ${k + 1}`, run: () => changeChart({ series: c.series.map((x, i) => ({ ...x, color: shade(PALETTE[k], i / Math.max(1, c.series.length)) })) }) })),
+                { label: "회색조", run: () => changeChart({ series: c.series.map((x, i) => ({ ...x, color: shade("#404040", i / Math.max(1, c.series.length)) })) }) },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  }
   if (focusTable) {
     const t = focusTable;
     ribbonTabs.push({
@@ -3052,6 +3198,12 @@ function formulaProblem(formula: string, table: string | undefined): string | nu
   }
   if (!table && tokenize(formula).some((t) => t.k === "struct" && !t.table)) return "[@열] 같은 표 참조는 표 안에서만 쓸 수 있습니다. 표 이름을 붙여 주세요 (예: 표1[열]).";
   return null;
+}
+
+/** 색을 t(0~1)만큼 밝게 */
+function shade(hex: string, t: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  return "#" + [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => Math.round(v + (255 - v) * t * 0.7).toString(16).padStart(2, "0")).join("").toUpperCase();
 }
 
 function clampPos(p: Pos): Pos {

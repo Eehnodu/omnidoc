@@ -2,7 +2,8 @@ import { CSSProperties, ReactNode, useCallback, useEffect, useLayoutEffect, useM
 import { Cell, CellStyle, Edge, Range, Sheet, SheetPicture, Workbook } from "../../../types/sheet";
 import { imageUrl } from "../../../lib/imageUrl";
 import { colLetters } from "./formula/parse";
-import { colPx, digitWidth, extent, getCell, getRow, MAX_COLS, MAX_ROWS, mergeAt, rowPx } from "./model";
+import { Calc, colPx, digitWidth, extent, getCell, getRow, MAX_COLS, MAX_ROWS, mergeAt, rowPx } from "./model";
+import { chartUrl } from "./chart";
 import { formatValue } from "./numfmt";
 import { CondEval, iconGlyph } from "./conditional";
 import { tableLook, withTableLook } from "./tables";
@@ -452,6 +453,8 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
   const selection = (r1: number, r2: number, c1: number, c2: number) => (
     <SelectionLayer geo={geo} sel={sel} pick={pickRange ?? null} sheet={sheet} r1={r1} r2={r2} c1={c1} c2={c2} fill={fillTarget ?? moveTarget} handle={!!onFill} />
   );
+  // 차트는 지금 칸 값으로 그린다
+  const chartCalc = useMemo(() => (sheet.pictures?.some((p) => p.chart) ? new Calc(wb) : null), [wb, sheet]);
   const pictures = (sheet.pictures ?? []).map((p, i) => {
     const left = cols[Math.min(p.from[0], cols.length - 1)] + p.from[1];
     const top = rows[Math.min(p.from[2], rows.length - 1)] + p.from[3];
@@ -461,9 +464,9 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
       w = cols[Math.min(p.to[0], cols.length - 1)] + p.to[1] - left;
       h = rows[Math.min(p.to[2], rows.length - 1)] + p.to[3] - top;
     }
-    const src = wb.images[p.image];
-    if (!src || w <= 0 || h <= 0) return null;
     const rect = picRect?.i === i ? picRect : { l: left, t: top, w, h };
+    const src = p.chart ? chartUrl(wb, p.chart, rect.w, rect.h, chartCalc ?? undefined) : wb.images[p.image];
+    if (!src || w <= 0 || h <= 0) return null;
     const start = (e: React.MouseEvent, mode: "move" | "resize") => {
       if (!onPicChange || e.button !== 0) return;
       e.stopPropagation();

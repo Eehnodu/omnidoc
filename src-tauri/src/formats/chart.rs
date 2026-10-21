@@ -3,6 +3,7 @@
 //! 파일에 함께 저장된 데이터(캐시)로 막대 · 가로 막대 · 꺾은선 · 영역 · 원 · 도넛 · 분산형을 그린다.
 //! 제목 · 범례 · 축 눈금 · 격자선을 넣고, 계열 색은 파일에 적힌 색(없으면 Office 기본 색)을 쓴다.
 
+use crate::workbook::{ChartSeries, ChartSpec};
 use roxmltree::{Document, Node};
 use std::fmt::Write as _;
 
@@ -407,4 +408,153 @@ mod tests {
         assert_eq!(svg.matches("<rect").count(), 1 + 1 + 2, "{svg}");
         assert!(svg.contains("1월") && svg.contains("매출"));
     }
+}
+
+
+/// 차트 XML → 명세 (계열이 셀 범위를 가리키는 단순한 차트만)
+pub(crate) fn to_spec(xml: &str, theme: &dyn Fn(Node) -> Option<String>) -> Option<ChartSpec> {
+    let doc = Document::parse(xml).ok()?;
+    let chart = doc.descendants().find(|n| n.has_tag_name((C, "chart")))?;
+    let plot_area = cchild(chart, "plotArea")?;
+    let plots: Vec<Node> = plot_area.children().filter(|c| c.is_element() && c.tag_name().namespace() == Some(C) && c.tag_name().name().ends_with("Chart")).collect();
+    if plots.len() != 1 {
+        return None;
+    }
+    let p = plots[0];
+    let kind = match p.tag_name().name() {
+        "barChart" => {
+            if val_attr(cchild(p, "barDir")) == Some("bar") {
+                "bar"
+            } else {
+                "column"
+            }
+        }
+        "lineChart" => "line",
+        "areaChart" => "area",
+        "pieChart" => "pie",
+        "doughnutChart" => "doughnut",
+        "scatterChart" => "scatter",
+        _ => return None,
+    };
+    let fref = |n: Option<Node>| n.and_then(|n| n.descendants().find(|c| c.has_tag_name((C, "f")))).and_then(|f| f.text()).map(String::from);
+    let mut series = Vec::new();
+    for ser in p.children().filter(|c| c.has_tag_name((C, "ser"))) {
+        let val_ref = fref(cchild(ser, "val").or_else(|| cchild(ser, "yVal")))?;
+        let tx = cchild(ser, "tx");
+        series.push(ChartSeries {
+            name_ref: fref(tx),
+            name: tx.map(|t| text_of(Some(t))).filter(|t| !t.is_empty()),
+            cat_ref: fref(cchild(ser, "cat").or_else(|| cchild(ser, "xVal"))),
+            val_ref,
+            color: series_color(ser, theme),
+        });
+    }
+    if series.is_empty() {
+        return None;
+    }
+    let title = cchild(chart, "title").map(|t| text_of(cchild(t, "tx").or(Some(t)))).filter(|t| !t.is_empty());
+    let grouping = val_attr(cchild(p, "grouping")).filter(|g| *g == "stacked" || *g == "percentStacked").map(String::from);
+    Some(ChartSpec {
+        kind: kind.into(),
+        grouping,
+        title,
+        legend: cchild(chart, "legend").map(|l| val_attr(cchild(l, "legendPos")).unwrap_or("r").to_string()),
+        data_labels: cchild(p, "dLbls").is_some_and(|d| val_attr(cchild(d, "showVal")) == Some("1")),
+        series,
+        edited: false,
+    })
+}
+
+/// 차트 XML 글 지키기
+fn xesc(s: &str) -> String {
+    esc(s).replace('"', "&quot;")
+}
+
+/// 명세 + 계열 값(이름 · 항목 · 값) → 차트 XML (c:chartSpace)
+pub(crate) fn spec_to_xml(spec: &ChartSpec, data: &[(String, Vec<String>, Vec<Option<f64>>, bool)]) -> String {
+    let mut ser_xml = String::new();
+    let pie = matches!(spec.kind.as_str(), "pie" | "doughnut");
+    for (i, (s, (name, cats, vals, cats_num))) in spec.series.iter().zip(data).enumerate() {
+        let tx = match &s.name_ref {
+            Some(f) => format!(r#"<c:tx><c:strRef><c:f>{}</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>{}</c:v></c:pt></c:strCache></c:strRef></c:tx>"#, esc(f), esc(name)),
+            None if !name.is_empty() => format!(r#"<c:tx><c:v>{}</c:v></c:tx>"#, esc(name)),
+            None => String::new(),
+        };
+        let color = s.color.clone().unwrap_or_else(|| PALETTE[i % PALETTE.len()].to_string()).trim_start_matches('#').to_uppercase();
+        let sppr = match spec.kind.as_str() {
+            "line" | "scatter" => format!(r#"<c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:round/></a:ln></c:spPr>"#),
+            _ if pie => String::new(),
+            _ => format!(r#"<c:spPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></c:spPr>"#),
+        };
+        let str_cache = |list: &Vec<String>| {
+            let pts: String = list.iter().enumerate().map(|(k, v)| format!(r#"<c:pt idx="{k}"><c:v>{}</c:v></c:pt>"#, esc(v))).collect();
+            format!(r#"<c:ptCount val="{}"/>{pts}"#, list.len())
+        };
+        let num_cache = |list: &Vec<Option<f64>>| {
+            let pts: String = list.iter().enumerate().filter_map(|(k, v)| v.map(|v| format!(r#"<c:pt idx="{k}"><c:v>{v}</c:v></c:pt>"#))).collect();
+            format!(r#"<c:formatCode>General</c:formatCode><c:ptCount val="{}"/>{pts}"#, list.len())
+        };
+        let cat = match &s.cat_ref {
+            Some(f) if *cats_num => {
+                let nums: Vec<Option<f64>> = cats.iter().map(|c| c.parse().ok()).collect();
+                format!(r#"<c:numRef><c:f>{}</c:f><c:numCache>{}</c:numCache></c:numRef>"#, esc(f), num_cache(&nums))
+            }
+            Some(f) => format!(r#"<c:strRef><c:f>{}</c:f><c:strCache>{}</c:strCache></c:strRef>"#, esc(f), str_cache(cats)),
+            None => String::new(),
+        };
+        let val = format!(r#"<c:numRef><c:f>{}</c:f><c:numCache>{}</c:numCache></c:numRef>"#, esc(&s.val_ref), num_cache(vals));
+        let head = format!(r#"<c:idx val="{i}"/><c:order val="{i}"/>{tx}{sppr}"#);
+        ser_xml.push_str(&match spec.kind.as_str() {
+            "scatter" => format!(r#"<c:ser>{head}<c:marker><c:symbol val="circle"/><c:size val="5"/></c:marker>{}<c:yVal>{val}</c:yVal><c:smooth val="0"/></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:xVal>{cat}</c:xVal>") }),
+            "line" => format!(r#"<c:ser>{head}<c:marker><c:symbol val="none"/></c:marker>{}<c:val>{val}</c:val><c:smooth val="0"/></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:cat>{cat}</c:cat>") }),
+            "column" | "bar" => format!(r#"<c:ser>{head}<c:invertIfNegative val="0"/>{}<c:val>{val}</c:val></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:cat>{cat}</c:cat>") }),
+            _ => format!(r#"<c:ser>{head}{}<c:val>{val}</c:val></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:cat>{cat}</c:cat>") }),
+        });
+    }
+    let labels = if spec.data_labels {
+        r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#.to_string()
+    } else {
+        String::new()
+    };
+    let grouping = spec.grouping.clone().unwrap_or_else(|| if matches!(spec.kind.as_str(), "line" | "area") { "standard".into() } else { "clustered".into() });
+    let axes_ids = r#"<c:axId val="500000001"/><c:axId val="500000002"/>"#;
+    let plot = match spec.kind.as_str() {
+        "column" | "bar" => format!(
+            r#"<c:barChart><c:barDir val="{}"/><c:grouping val="{grouping}"/><c:varyColors val="0"/>{ser_xml}{labels}<c:gapWidth val="150"/>{}{axes_ids}</c:barChart>"#,
+            if spec.kind == "bar" { "bar" } else { "col" },
+            if grouping == "clustered" { "" } else { r#"<c:overlap val="100"/>"# }
+        ),
+        "line" => format!(r#"<c:lineChart><c:grouping val="{grouping}"/><c:varyColors val="0"/>{ser_xml}{labels}<c:marker val="1"/>{axes_ids}</c:lineChart>"#),
+        "area" => format!(r#"<c:areaChart><c:grouping val="{grouping}"/><c:varyColors val="0"/>{ser_xml}{labels}{axes_ids}</c:areaChart>"#),
+        "pie" => format!(r#"<c:pieChart><c:varyColors val="1"/>{ser_xml}{labels}<c:firstSliceAng val="0"/></c:pieChart>"#),
+        "doughnut" => format!(r#"<c:doughnutChart><c:varyColors val="1"/>{ser_xml}{labels}<c:firstSliceAng val="0"/><c:holeSize val="50"/></c:doughnutChart>"#),
+        _ => format!(r#"<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>{ser_xml}{labels}{axes_ids}</c:scatterChart>"#),
+    };
+    let axis = |id: &str, cross: &str, pos: &str, kind: &str, grid: bool| {
+        let grid = if grid { "<c:majorGridlines/>" } else { "" };
+        let tail = if kind == "catAx" { r#"<c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/>"# } else { r#"<c:crossBetween val="between"/>"# };
+        format!(
+            r#"<c:{kind}><c:axId val="{id}"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="{pos}"/>{grid}<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="{cross}"/><c:crosses val="autoZero"/>{tail}</c:{kind}>"#
+        )
+    };
+    let axes = match spec.kind.as_str() {
+        "pie" | "doughnut" => String::new(),
+        "scatter" => format!("{}{}", axis("500000001", "500000002", "b", "valAx", false), axis("500000002", "500000001", "l", "valAx", true)),
+        "bar" => format!("{}{}", axis("500000001", "500000002", "l", "catAx", false), axis("500000002", "500000001", "b", "valAx", true)),
+        _ => format!("{}{}", axis("500000001", "500000002", "b", "catAx", false), axis("500000002", "500000001", "l", "valAx", true)),
+    };
+    let title = match &spec.title {
+        Some(t) if !t.is_empty() => format!(
+            r#"<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1400" b="0"/></a:pPr><a:r><a:rPr lang="ko-KR" sz="1400" b="0"/><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>"#,
+            esc(t)
+        ),
+        _ => r#"<c:autoTitleDeleted val="1"/>"#.to_string(),
+    };
+    let legend = match &spec.legend {
+        Some(p) => format!(r#"<c:legend><c:legendPos val="{}"/><c:overlay val="0"/></c:legend>"#, xesc(p)),
+        None => String::new(),
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="{C}" xmlns:a="{A}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/><c:chart>{title}<c:plotArea><c:layout/>{plot}{axes}</c:plotArea>{legend}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart><c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:chartSpace>"#
+    )
 }

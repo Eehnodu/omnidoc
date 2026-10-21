@@ -1044,7 +1044,8 @@ fn read_drawing<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, path: &str, theme: &T
         } else {
             continue;
         };
-        sheet.pictures.push(SheetPicture { image: key, from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), moved: false });
+        let chart = key.strip_prefix("chart:").and_then(|t| read_entry(zip, t).ok()).and_then(|cx| chart::to_spec(&cx, &|holder| theme.color(holder).map(|(c, _)| c)));
+        sheet.pictures.push(SheetPicture { image: key, from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), moved: false, chart });
     }
 }
 
