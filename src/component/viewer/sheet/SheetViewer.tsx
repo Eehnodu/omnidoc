@@ -74,7 +74,7 @@ import {
   ImagePlus,
 } from "lucide-react";
 import { autoFillTarget, columnChoices, copySheet, deleteCells, fillBack, fillInput, insertCells, moveCells, moveSheet, pasteSpecial, PasteOptions, printName, setPage, setPrintName, sortLevels, textToColumns } from "./editing";
-import { MARGIN_PRESETS, MoveSheetDialog, PageSetupDialog, PAPERS, PasteSpecialDialog, ShiftChoice, ShiftDialog, SizeDialog, SortDialog, TextColumnsDialog } from "./EditDialogs";
+import { MARGIN_PRESETS, MoveSheetDialog, PageSetupDialog, PAPERS, PasteSpecialDialog, ShiftChoice, ShiftDialog, SizeDialog, SortDialog, TableDialog, TextColumnsDialog } from "./EditDialogs";
 import { addConditional, applyFilter, clearConditional, filterChoices, noteAt, refilter, removeDuplicates, setAutoFilter, setNote, setValidation, shownText, validationAt } from "./data";
 import { CondDialog, CondKind, DuplicatesDialog, FilterMenu, NameManager, NoteDialog, ValidationDialog } from "./DataDialogs";
 import Papa from "papaparse";
@@ -133,7 +133,8 @@ import {
 import { formatValue } from "./numfmt";
 import SheetGrid, { fontCss, HEADER_H, useGeometry } from "./SheetGrid";
 import { CondEval } from "./conditional";
-import { tokenize } from "./formula/parse";
+import { createTable, filterTable, resizeTable, syncTableHeaders, TABLE_STYLES, tableAt, tableChoices, tableStyleLabel, tableToRange, toggleHeader, toggleTotals, updateTable } from "./tables";
+import { parse, tokenize } from "./formula/parse";
 import { Pos, SheetSel, selRange, useSheetEditor } from "./useSheetEditor";
 import "../../../styles/sheet.css";
 import "../../../styles/sheet-ribbon.css";
@@ -172,7 +173,7 @@ const ZOOMS = [50, 75, 90, 100, 125, 150, 200];
 const NOTE_AUTHOR = "omnidoc";
 
 function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props & { initial: Workbook }) {
-  const ed = useSheetEditor(initial);
+  const ed = useSheetEditor(initial, syncTableHeaders);
   const { wb, sheet: s, sel } = ed;
   const sheet = wb.sheets[s];
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -198,6 +199,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const [moveDialog, setMoveDialog] = useState<number | null>(null);
   const [colorDialog, setColorDialog] = useState<number | null>(null);
   const [pageDialog, setPageDialog] = useState(false);
+  /** 표 만들기 (스타일) · 표 크기 바꾸기 */
+  const [tableDialog, setTableDialog] = useState<{ style: string; resize?: string } | null>(null);
+  /** 표 필터 메뉴 */
+  const [tableFilter, setTableFilter] = useState<{ table: string; col: number; left: number; top: number } | null>(null);
   /** 셀 삽입 · 삭제 (밀 방향 고르기) */
   const [shiftDialog, setShiftDialog] = useState<"insert" | "delete" | null>(null);
   /** 서식 복사: 고른 칸 모양을 다음에 고르는 범위에 (sticky면 Esc까지 계속) */
@@ -621,6 +626,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       if (k === "s") return stop(() => (e.shiftKey ? saveAs() : save()));
       if (key === "1") return stop(() => setFormatDialog(true));
       if (k === "l" && e.shiftKey) return stop(toggleFilter);
+      if ((k === "t" || k === "l") && !e.shiftKey) return stop(() => openTableDialog("TableStyleMedium2"));
       if (key === "F3") return stop(() => setNameDialog(true));
       if (k === "p") return stop(() => setPrinting(true));
       if (k === "z") return stop(ed.undo);
@@ -937,6 +943,32 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const currentFmt = focusStyle?.numFmt ?? "General";
   const fmtOption = NUMBER_FORMATS.find((f) => f.code === currentFmt);
 
+  // ───── 표 ─────
+  const focusTable = tableAt(sheet, sel.focus.r, sel.focus.c);
+  const openTableDialog = (style: string) => {
+    if (editing) commit();
+    if (focusTable) {
+      ed.apply((book, sh) => updateTable(book, sh, focusTable.name, { style }));
+      return;
+    }
+    setTableDialog({ style });
+  };
+  const tableDefaultRange = () => {
+    const multi = range.r1 !== range.r2 || range.c1 !== range.c2;
+    return multi ? clipRange(range, sheet) : currentRegion(sheet, sel.focus.r, sel.focus.c);
+  };
+  const tableOpt = (patch: Partial<NonNullable<typeof focusTable>>) => focusTable && ed.apply((book, sh) => updateTable(book, sh, focusTable.name, patch));
+  const [tableName, setTableName] = useState<string | null>(null);
+  const finishTableName = () => {
+    if (!focusTable || tableName === null) return;
+    const n = tableName.trim();
+    setTableName(null);
+    if (!n || n === focusTable.name) return;
+    if (!/^[A-Za-z_\\가-힣][\w.가-힣]*$/.test(n) || /^[A-Za-z]{1,3}\d+$/.test(n) || /^[RrCc]$/.test(n)) return setNotice("표 이름은 글자나 _로 시작하고 빈칸 없이, 셀 주소처럼 보이지 않게 써 주세요");
+    if (wb.sheets.some((x) => x.tables?.some((t) => t !== focusTable && t.name.toLowerCase() === n.toLowerCase())) || wb.definedNames?.some((d) => d.name.toLowerCase() === n.toLowerCase())) return setNotice("같은 이름이 이미 있습니다");
+    ed.apply((book, sh) => updateTable(book, sh, focusTable.name, { name: n }));
+  };
+
   // ───── 그림 ─────
   const changePictures = (fn: (sh: Workbook["sheets"][number]) => Partial<Workbook["sheets"][number]>) =>
     ed.apply((book, k) => {
@@ -1047,6 +1079,14 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
 
   // ───── 데이터 유효성 검사 ─────
   validateRef.current = (r, c, t) => {
+    // 수식: 문법이 틀렸거나 어느 표인지 모를 [@열]이 있으면 넣지 않는다 (Excel처럼)
+    if (t.startsWith("=") && t.length > 1) {
+      const problem = formulaProblem(t.slice(1), tableAt(sheet, r, c)?.name);
+      if (problem) {
+        window.alert(problem);
+        return false;
+      }
+    }
     const v = validationAt(sheet, r, c);
     if (!v || ["none", "any", "custom"].includes(v.kind) || t === "" || t.startsWith("=")) return true;
     const num = (f?: string) => {
@@ -1503,7 +1543,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
         },
         {
           name: "스타일",
-          items: [{ label: "조건부 서식", icon: <Highlighter size={20} />, big: true, menu: condMenu }],
+          items: [
+            { label: "조건부 서식", icon: <Highlighter size={20} />, big: true, menu: condMenu },
+            { label: "표 서식", icon: <Table2 size={20} />, big: true, menu: TABLE_STYLES.map((st) => ({ label: tableStyleLabel(st), on: focusTable?.style === st, run: () => openTableDialog(st) })) },
+          ],
         },
         {
           name: "셀",
@@ -1623,6 +1666,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             }, title: "새 시트" },
           ],
         },
+        { name: "표", items: [{ label: "표", icon: <Table2 size={20} />, big: true, run: () => openTableDialog("TableStyleMedium2"), title: "표 만들기 (Ctrl+T)" }] },
         { name: "일러스트레이션", items: [{ label: "그림", icon: <ImagePlus size={20} />, big: true, run: insertPicture, title: "그림 넣기 (PNG · JPG · GIF · BMP)" }] },
         { name: "링크", items: [{ label: "링크", icon: <Link2 size={20} />, big: true, run: () => setLinkDialog({ url: currentLink?.url ?? "https://" }), title: "하이퍼링크 (Ctrl+K)" }] },
         { name: "함수", items: [{ label: "함수", icon: <FunctionSquare size={20} />, big: true, run: () => setFnDialog({}), title: "함수 삽입 (Shift+F3)" }] },
@@ -1818,6 +1862,75 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       ],
     },
   ];
+  if (focusTable) {
+    const t = focusTable;
+    ribbonTabs.push({
+      name: "표 디자인",
+      contextual: true,
+      groups: [
+        {
+          name: "속성",
+          items: [
+            {
+              node: (
+                <span className="xr__row">
+                  표 이름:
+                  <input
+                    className="xr__name-input"
+                    aria-label="표 이름"
+                    value={tableName ?? t.name}
+                    onFocus={() => setTableName(t.name)}
+                    onChange={(e) => setTableName(e.target.value)}
+                    onBlur={finishTableName}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        finishTableName();
+                        refocus();
+                      }
+                      if (e.key === "Escape") {
+                        setTableName(null);
+                        refocus();
+                      }
+                    }}
+                  />
+                </span>
+              ),
+            },
+            { label: "표 크기 조정", icon: <Scaling size={20} />, big: true, run: () => setTableDialog({ style: t.style ?? "TableStyleMedium2", resize: rangeName(t.range) }) },
+          ],
+        },
+        {
+          name: "도구",
+          items: [
+            { label: "범위로 변환", icon: <Table2 size={20} />, big: true, run: () => {
+              if (window.confirm("표를 보통 범위로 바꿀까요? 표를 가리키던 수식은 셀 주소로 바뀝니다.")) ed.apply((book, sh) => tableToRange(book, sh, t.name));
+            } },
+            { label: "중복된 항목 제거", icon: <CopyMinus size={20} />, big: true, run: () => {
+              ed.setSel({ anchor: { r: t.range.r1, c: t.range.c1 }, focus: { r: t.range.r2, c: t.range.c2 } });
+              setDupDialog(true);
+            } },
+          ],
+        },
+        {
+          name: "표 스타일 옵션",
+          items: [
+            { label: `${t.header ? "☑" : "☐"} 머리글 행`, run: () => ed.apply((book, sh) => toggleHeader(book, sh, t.name)), on: t.header },
+            { label: `${t.totals ? "☑" : "☐"} 요약 행`, run: () => ed.apply((book, sh) => toggleTotals(book, sh, t.name)), on: !!t.totals },
+            { label: `${t.bandedRows ? "☑" : "☐"} 줄무늬 행`, run: () => tableOpt({ bandedRows: !t.bandedRows }), on: !!t.bandedRows },
+            { label: `${t.firstCol ? "☑" : "☐"} 첫째 열`, run: () => tableOpt({ firstCol: !t.firstCol }), on: !!t.firstCol },
+            { label: `${t.lastCol ? "☑" : "☐"} 마지막 열`, run: () => tableOpt({ lastCol: !t.lastCol }), on: !!t.lastCol },
+            { label: `${t.bandedCols ? "☑" : "☐"} 줄무늬 열`, run: () => tableOpt({ bandedCols: !t.bandedCols }), on: !!t.bandedCols },
+            { label: `${t.filter ? "☑" : "☐"} 필터 단추`, run: () => tableOpt({ filter: !t.filter }), on: !!t.filter, disabled: !t.header },
+          ],
+        },
+        {
+          name: "표 스타일",
+          items: [{ label: "표 스타일", icon: <Paintbrush size={20} />, big: true, menu: TABLE_STYLES.map((st) => ({ label: tableStyleLabel(st), on: t.style === st, run: () => tableOpt({ style: st }) })) }],
+        },
+      ],
+    });
+  }
 
   return (
     <ViewerShell
@@ -2059,6 +2172,35 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
                 </button>
               );
             })}
+          {sheet.tables
+            ?.filter((t) => t.filter && t.header)
+            .flatMap((t) =>
+              Array.from({ length: t.range.c2 - t.range.c1 + 1 }, (_, i) => t.range.c1 + i).map((c) => {
+                const { rows, cols, headerW, fr, fc } = geo;
+                if (c + 1 >= cols.length || t.range.r1 + 1 >= rows.length) return null;
+                const left = (headerW + cols[c + 1] - (c >= fc ? view.left : 0)) * zoom - 17;
+                const top = (HEADER_H + rows[t.range.r1 + 1] - (t.range.r1 >= fr ? view.top : 0)) * zoom - 17;
+                if (left < headerW * zoom || top < HEADER_H * zoom - 2) return null;
+                const on = t.filterColumns?.some((x) => x.col === c - t.range.c1);
+                return (
+                  <button
+                    key={`${t.name}:${c}`}
+                    className={`sheet-filter-btn${on ? " is-on" : ""}`}
+                    style={{ left, top }}
+                    title={on ? "필터 적용됨" : "필터"}
+                    aria-label={`${t.name} ${t.columns[c - t.range.c1] ?? ""} 필터`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={(e) => {
+                      if (editing) commit();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setTableFilter({ table: t.name, col: c, left: Math.min(rect.left, window.innerWidth - 260), top: rect.bottom + 2 });
+                    }}
+                  >
+                    {on ? <Filter size={10} /> : "▾"}
+                  </button>
+                );
+              }),
+            )}
           {pickList && !editing && (
             <div className="sheet-list" style={{ left: editBox.left as number, top: (editBox.top as number) + (editBox.minHeight as number) }}>
               <div className="sheet-list__menu sheet-list__menu--open" role="listbox" aria-label="열 값 목록">
@@ -2246,6 +2388,76 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
           </div>
         )}
         {printing && <PrintSheet wb={wb} sheet={sheet} sheetIndex={s} onDone={() => setPrinting(false)} />}
+        {tableDialog && (
+          <TableDialog
+            initialRange={tableDialog.resize ?? rangeName(tableDefaultRange())}
+            initialHeader={tableDialog.resize ? true : looksLikeHeader(wb, s, tableDefaultRange(), tableDefaultRange().c1)}
+            styles={TABLE_STYLES}
+            initialStyle={tableDialog.style}
+            styleLabel={tableStyleLabel}
+            onClose={() => {
+              setTableDialog(null);
+              refocus();
+            }}
+            onApply={(text, header, style) => {
+              const rg = parseRangeName(text.replace(/\$/g, ""));
+              if (!rg) {
+                setNotice("범위를 A1:D10처럼 써 주세요");
+                return;
+              }
+              const resize = tableDialog.resize && focusTable;
+              if (!resize && wb.sheets[s].tables?.some((t) => !(t.range.r2 < rg.r1 || t.range.r1 > rg.r2 || t.range.c2 < rg.c1 || t.range.c1 > rg.c2))) {
+                setNotice("이미 표가 있는 범위와 겹칩니다");
+                return;
+              }
+              setTableDialog(null);
+              if (resize) {
+                if (rg.r1 !== focusTable.range.r1) {
+                  setNotice("머리글 행은 그대로 두고 크기를 바꿔 주세요");
+                  return;
+                }
+                ed.apply((book, sh) => updateTable(resizeTable(book, sh, focusTable.name, rg), sh, focusTable.name, { style }));
+              } else ed.apply((book, sh) => createTable(book, sh, rg, header, style), { anchor: { r: rg.r1, c: rg.c1 }, focus: { r: rg.r1, c: rg.c1 } });
+              refocus();
+            }}
+          />
+        )}
+        {tableFilter && (() => {
+          const t = sheet.tables?.find((x) => x.name === tableFilter.table);
+          if (!t) return null;
+          const fc = t.filterColumns?.find((x) => x.col === tableFilter.col - t.range.c1);
+          return (
+            <FilterMenu
+              left={tableFilter.left}
+              top={tableFilter.top}
+              choices={tableChoices(wb, s, t, tableFilter.col)}
+              current={fc ? [...fc.values, ...(fc.blank ? [""] : [])] : null}
+              onClose={() => {
+                setTableFilter(null);
+                refocus();
+              }}
+              onSort={(desc) => {
+                const col = tableFilter.col;
+                setTableFilter(null);
+                const data = { ...t.range, r2: t.totals ? t.range.r2 - 1 : t.range.r2 };
+                ed.apply((book, sh) => sortRange(book, sh, data, col, desc, t.header));
+                refocus();
+              }}
+              onClear={() => {
+                const col = tableFilter.col;
+                setTableFilter(null);
+                ed.apply((book, sh) => filterTable(book, sh, t.name, col, null));
+                refocus();
+              }}
+              onApply={(values) => {
+                const col = tableFilter.col;
+                setTableFilter(null);
+                ed.apply((book, sh) => filterTable(book, sh, t.name, col, values));
+                refocus();
+              }}
+            />
+          );
+        })()}
         {shiftDialog && (
           <ShiftDialog
             insert={shiftDialog === "insert"}
@@ -2668,6 +2880,17 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       </div>
     </ViewerShell>
   );
+}
+
+/** 넣을 수 없는 수식이면 까닭 */
+function formulaProblem(formula: string, table: string | undefined): string | null {
+  try {
+    parse(formula);
+  } catch {
+    return "이 수식에 문제가 있습니다. 괄호 · 따옴표 · 연산자를 확인해 주세요.";
+  }
+  if (!table && tokenize(formula).some((t) => t.k === "struct" && !t.table)) return "[@열] 같은 표 참조는 표 안에서만 쓸 수 있습니다. 표 이름을 붙여 주세요 (예: 표1[열]).";
+  return null;
 }
 
 function clampPos(p: Pos): Pos {

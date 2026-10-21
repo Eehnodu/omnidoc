@@ -12,6 +12,8 @@ export type Tok =
   /** 참조 하나 (시트 붙음, 범위 한쪽): A1 · $A$1 · A · 1 (열만 · 행만은 범위에서만) */
   | { k: "ref"; sheet?: string; col?: number; row?: number; absC: boolean; absR: boolean; s: number; e: number }
   | { k: "name"; v: string; s: number; e: number }
+  /** 표 구조적 참조: 표1[열] · [@열] (표 이름이 없으면 수식이 놓인 표) */
+  | { k: "struct"; table?: string; spec: string; s: number; e: number }
   | { k: "func"; v: string; s: number; e: number }
   | { k: "op"; v: string; s: number; e: number }
   | { k: "("; s: number; e: number }
@@ -31,6 +33,7 @@ export type Node =
   | { k: "ref"; ref: RefTok }
   | { k: "range"; a: RefTok; b: RefTok }
   | { k: "name"; v: string }
+  | { k: "struct"; table?: string; spec: string }
   | { k: "call"; name: string; args: Node[] }
   | { k: "unary"; op: string; x: Node }
   | { k: "pct"; x: Node }
@@ -62,6 +65,23 @@ const CELL = /^(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})(?![\w(])/;
 const COLUMN = /^(\$?)([A-Za-z]{1,3})(?=:)/;
 const ROW = /^(\$?)(\d{1,7})(?=:)/;
 
+/** src[i]가 "["일 때 짝 맞는 "]" 다음 자리 ('는 다음 글자를 막는다) */
+function bracketEnd(src: string, i: number): number {
+  let depth = 0;
+  for (let j = i; j < src.length; j++) {
+    if (src[j] === "'") {
+      j++;
+      continue;
+    }
+    if (src[j] === "[") depth++;
+    else if (src[j] === "]") {
+      depth--;
+      if (depth === 0) return j + 1;
+    }
+  }
+  return src.length;
+}
+
 export function tokenize(src: string): Tok[] {
   const out: Tok[] = [];
   let i = 0;
@@ -76,6 +96,13 @@ export function tokenize(src: string): Tok[] {
       continue;
     }
     const start = i;
+    // 표 이름 없는 구조적 참조 ([@열] · [열])
+    if (ch === "[") {
+      const end = bracketEnd(src, i);
+      out.push({ k: "struct", spec: src.slice(i, end), s: start, e: end });
+      i = end;
+      continue;
+    }
     if (ch === '"') {
       let v = "";
       i++;
@@ -173,6 +200,12 @@ export function tokenize(src: string): Tok[] {
     if (word) {
       const w = word[0];
       i += w.length;
+      if (src[i] === "[") {
+        const end = bracketEnd(src, i);
+        out.push({ k: "struct", table: w, spec: src.slice(i, end), s: start, e: end });
+        i = end;
+        continue;
+      }
       if (src[i] === "(") out.push({ k: "func", v: w.toUpperCase().replace(/^_XLFN\./, "").replace(/^_XLWS\./, ""), s: start, e: i });
       else if (/^(TRUE|FALSE)$/i.test(w)) out.push({ k: "bool", v: w.toUpperCase() === "TRUE", s: start, e: i });
       else out.push({ k: "name", v: w, s: start, e: i });
@@ -234,6 +267,8 @@ export function parse(src: string): Node {
       }
       case "name":
         return { k: "name", v: t.v };
+      case "struct":
+        return { k: "struct", table: t.table, spec: t.spec };
       case "func": {
         if (next()?.k !== "(") throw new ParseError("( 가 필요합니다");
         const args: Node[] = [];

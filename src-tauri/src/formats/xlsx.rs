@@ -97,6 +97,91 @@ pub(crate) fn range_ref(r: &Range) -> String {
 }
 
 /// 수식 안 상대 참조를 dr행 · dc열만큼 옮긴다 (공유 수식 풀기). 문자열 · 함수 이름 · $ 고정은 건드리지 않는다.
+// ───────── 새 함수 접두어 (_xlfn.) ─────────
+
+/// Excel 2010 뒤에 생긴 함수: 파일에는 "_xlfn."을 붙여 쓴다 (없으면 Excel이 #NAME?으로 본다)
+const FUTURE_FNS: &[&str] = &[
+    "ACOT", "ACOTH", "AGGREGATE", "ARABIC", "ARRAYTOTEXT", "BASE", "BETA.DIST", "BETA.INV", "BINOM.DIST", "BINOM.DIST.RANGE", "BINOM.INV", "BITAND", "BITLSHIFT", "BITOR", "BITRSHIFT", "BITXOR", "BYCOL", "BYROW", "CEILING.MATH", "CEILING.PRECISE", "CHISQ.DIST", "CHISQ.DIST.RT", "CHISQ.INV", "CHISQ.INV.RT", "CHISQ.TEST", "CHOOSECOLS", "CHOOSEROWS", "COMBINA", "CONCAT", "CONFIDENCE.NORM", "CONFIDENCE.T", "COT", "COTH", "COVARIANCE.P", "COVARIANCE.S", "CSC", "CSCH", "DAYS", "DECIMAL", "DROP", "ERF.PRECISE", "ERFC.PRECISE", "EXPAND", "EXPON.DIST", "F.DIST", "F.DIST.RT", "F.INV", "F.INV.RT", "F.TEST", "FLOOR.MATH", "FLOOR.PRECISE", "FORECAST.ETS", "FORECAST.ETS.CONFINT", "FORECAST.ETS.SEASONALITY", "FORECAST.ETS.STAT", "FORECAST.LINEAR", "FORMULATEXT", "GAMMA", "GAMMA.DIST", "GAMMA.INV", "GAMMALN.PRECISE", "GAUSS", "HSTACK", "IFNA", "IFS", "IMAGE", "ISFORMULA", "ISO.CEILING", "ISOMITTED", "ISOWEEKNUM", "LAMBDA", "LET", "LOGNORM.DIST", "LOGNORM.INV", "MAKEARRAY", "MAP", "MAXIFS", "MINIFS", "MODE.MULT", "MODE.SNGL", "MUNIT", "NEGBINOM.DIST", "NETWORKDAYS.INTL", "NORM.DIST", "NORM.INV", "NORM.S.DIST", "NORM.S.INV", "NUMBERVALUE", "PDURATION", "PERCENTILE.EXC", "PERCENTILE.INC", "PERCENTRANK.EXC", "PERCENTRANK.INC", "PERMUTATIONA", "PHI", "POISSON.DIST", "QUARTILE.EXC", "QUARTILE.INC", "RANDARRAY", "RANK.AVG", "RANK.EQ", "REDUCE", "RRI", "SCAN", "SEC", "SECH", "SEQUENCE", "SHEET", "SHEETS", "SKEW.P", "SORTBY", "STDEV.P", "STDEV.S", "SWITCH", "T.DIST", "T.DIST.2T", "T.DIST.RT", "T.INV", "T.INV.2T", "T.TEST", "TAKE", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TEXTSPLIT", "TOCOL", "TOROW", "UNICHAR", "UNICODE", "UNIQUE", "VALUETOTEXT", "VAR.P", "VAR.S", "VSTACK", "WEIBULL.DIST", "WORKDAY.INTL", "WRAPCOLS", "WRAPROWS", "XLOOKUP", "XMATCH", "XOR", "Z.TEST",
+];
+/// "_xlfn._xlws."를 붙이는 함수
+const XLWS_FNS: &[&str] = &["FILTER", "SORT"];
+
+/// 따옴표(글 · 시트 이름) 밖에서 "이름(" 꼴 함수 이름마다 f를 적용한다
+fn map_function_names(formula: &str, f: impl Fn(&str) -> Option<String>) -> String {
+    let chars: Vec<char> = formula.chars().collect();
+    let mut out = String::with_capacity(formula.len() + 16);
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '"' || ch == '\'' {
+            // 같은 따옴표 두 개는 글 속 따옴표
+            out.push(ch);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == ch {
+                    if chars.get(i + 1) == Some(&ch) {
+                        out.push(ch);
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '.') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            // 앞이 시트 이름 끝(!) · 숫자 등에 붙은 조각은 함수가 아니다
+            let prev_ok = start == 0 || !(chars[start - 1].is_ascii_alphanumeric() || chars[start - 1] == '!' || chars[start - 1] == '$');
+            if prev_ok && chars.get(i) == Some(&'(') {
+                if let Some(rep) = f(&word) {
+                    out.push_str(&rep);
+                    continue;
+                }
+            }
+            out.push_str(&word);
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+/// 파일에서 읽은 수식: 아는 새 함수의 _xlfn. 접두어를 뗀다 (화면 · 계산용)
+pub(crate) fn strip_xlfn(formula: &str) -> String {
+    if !formula.contains("_xlfn.") && !formula.contains("_XLFN.") {
+        return formula.to_string();
+    }
+    map_function_names(formula, |w| {
+        let upper = w.to_ascii_uppercase();
+        let rest = upper.strip_prefix("_XLFN.")?;
+        let rest = rest.strip_prefix("_XLWS.").unwrap_or(rest);
+        (FUTURE_FNS.contains(&rest) || XLWS_FNS.contains(&rest)).then(|| w[w.len() - rest.len()..].to_string())
+    })
+}
+
+/// 파일에 쓸 수식: 새 함수에 _xlfn. 접두어를 붙인다
+pub(crate) fn add_xlfn(formula: &str) -> String {
+    map_function_names(formula, |w| {
+        let upper = w.to_ascii_uppercase();
+        if XLWS_FNS.contains(&upper.as_str()) {
+            Some(format!("_xlfn._xlws.{w}"))
+        } else if FUTURE_FNS.contains(&upper.as_str()) {
+            Some(format!("_xlfn.{w}"))
+        } else {
+            None
+        }
+    })
+}
+
 pub(crate) fn shift_formula(f: &str, dr: i64, dc: i64) -> String {
     let chars: Vec<char> = f.chars().collect();
     let mut out = String::with_capacity(f.len());
@@ -481,8 +566,12 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
     if let Some(names) = child(root, "definedNames") {
         for n in children(names, "definedName") {
             let Some(name) = n.attribute("name") else { continue };
-            wb.defined_names.push(DefinedName { name: name.to_string(), value: n.text().unwrap_or("").to_string(), sheet: attr_u32(n, "localSheetId").map(|v| v as usize) });
+            wb.defined_names.push(DefinedName { name: name.to_string(), value: strip_xlfn(n.text().unwrap_or("")), sheet: attr_u32(n, "localSheetId").map(|v| v as usize) });
         }
+    }
+    wb.theme = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6"].iter().map(|k| theme.colors.get(*k).cloned().unwrap_or_default()).collect();
+    if wb.theme.iter().all(|c| c.is_empty()) {
+        wb.theme.clear();
     }
     let dxfs = parse_dxfs(styles_xml.as_deref(), &theme);
     let sheets = child(root, "sheets").ok_or("시트 목록이 없는 통합 문서입니다.")?;
@@ -511,6 +600,16 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
             if let Some(d) = child(doc.root_element(), "drawing").and_then(|d| d.attribute((R, "id"))) {
                 if let Some(drawing) = sheet_rels.get(d).map(|r| r.target.clone()) {
                     read_drawing(&mut zip, &drawing, &theme, &mut sheet, &mut wb.images);
+                }
+            }
+        }
+        // 표
+        let mut table_parts: Vec<&super::docx::Rel> = sheet_rels.values().filter(|r| r.kind.ends_with("/table")).collect();
+        table_parts.sort_by(|a, b| a.target.cmp(&b.target));
+        for rel in table_parts {
+            if let Ok(tx) = read_entry(&mut zip, &rel.target) {
+                if let Some(t) = parse_table(&tx, &rel.target) {
+                    sheet.tables.push(t);
                 }
             }
         }
@@ -677,6 +776,7 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
                         }
                     }
                 }
+                let formula = formula.map(|f| strip_xlfn(&f));
                 if matches!(value, CellValue::Empty) && formula.is_none() && style == 0 {
                     continue;
                 }
@@ -812,6 +912,30 @@ fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[Con
             sheet.auto_filter = Some(AutoFilter { range, columns });
         }
     }
+}
+
+/// tableN.xml → 표
+fn parse_table(xml: &str, part: &str) -> Option<SheetTable> {
+    let doc = Document::parse(xml).ok()?;
+    let t = doc.root_element();
+    let range = parse_range(t.attribute("ref")?)?;
+    let info = child(t, "tableStyleInfo");
+    let flag = |n: &str| info.is_some_and(|i| on(i, n));
+    Some(SheetTable {
+        name: t.attribute("displayName").or_else(|| t.attribute("name")).unwrap_or("").to_string(),
+        id: attr_u32(t, "id").unwrap_or(0),
+        range,
+        header: t.attribute("headerRowCount") != Some("0"),
+        totals: attr_u32(t, "totalsRowCount").unwrap_or(0) > 0,
+        style: info.and_then(|i| i.attribute("name")).map(String::from),
+        banded_rows: flag("showRowStripes"),
+        banded_cols: flag("showColumnStripes"),
+        first_col: flag("showFirstColumn"),
+        last_col: flag("showLastColumn"),
+        columns: child(t, "tableColumns").map(|c| children(c, "tableColumn").map(|x| x.attribute("name").unwrap_or("").to_string()).collect()).unwrap_or_default(),
+        filter: child(t, "autoFilter").is_some(),
+        raw: Some(part.to_string()),
+    })
 }
 
 /// comments.xml → 메모들

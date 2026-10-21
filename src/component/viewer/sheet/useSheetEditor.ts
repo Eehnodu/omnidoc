@@ -27,7 +27,7 @@ interface Snapshot {
 const LIMIT = 100;
 
 /** 통합 문서 편집 상태: 고칠 때마다 되돌리기 기록을 남긴다 */
-export function useSheetEditor(initial: Workbook) {
+export function useSheetEditor(initial: Workbook, normalize?: (wb: Workbook) => Workbook) {
   const [wb, setWb] = useState(initial);
   const [sheet, setSheet] = useState(Math.min(initial.active, initial.sheets.length - 1));
   const [sel, setSel] = useState<SheetSel>({ anchor: { r: 0, c: 0 }, focus: { r: 0, c: 0 } });
@@ -41,7 +41,8 @@ export function useSheetEditor(initial: Workbook) {
   /** 고치기: fn이 같은 통합 문서를 돌려주면 기록하지 않는다 */
   const apply = useCallback((fn: (wb: Workbook, sheet: number) => Workbook, nextSel?: SheetSel) => {
     const { wb: cur, sheet: s, sel: curSel } = state.current;
-    const next = fn(cur, s);
+    const raw = fn(cur, s);
+    const next = normalize && raw !== cur ? normalize(raw) : raw;
     if (next === cur) {
       if (nextSel) setSel(nextSel);
       return;

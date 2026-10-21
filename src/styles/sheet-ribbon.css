@@ -1022,3 +1022,19 @@ button.sheet-formula__fx:hover {
   cursor: nwse-resize;
   pointer-events: auto;
 }
+
+.xr__tab.is-contextual {
+  color: #217346;
+  font-weight: 600;
+}
+
+.xr__name-input {
+  width: 110px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text);
+  font-size: 12px;
+}

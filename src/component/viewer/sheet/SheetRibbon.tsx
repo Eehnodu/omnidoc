@@ -29,6 +29,8 @@ export interface RibbonGroup {
 export interface RibbonTab {
   name: string;
   groups: RibbonGroup[];
+  /** 상황에 따라 나타나는 탭 (표 디자인 등) */
+  contextual?: boolean;
 }
 
 const isItem = (e: RibbonEntry): e is RibbonItem => "label" in e;
@@ -42,7 +44,7 @@ export default function SheetRibbon({ tabs, quick, right, initial = "홈" }: { t
       return initial;
     }
   });
-  const tab = tabs.find((t) => t.name === active) ?? tabs[0];
+  const tab = tabs.find((t) => t.name === active) ?? tabs.find((t) => t.name === initial) ?? tabs[0];
   const choose = (name: string) => {
     setActive(name);
     try {
@@ -56,7 +58,7 @@ export default function SheetRibbon({ tabs, quick, right, initial = "홈" }: { t
       <div className="xr__tabs" role="tablist">
         <div className="xr__quick">{quick}</div>
         {tabs.map((t) => (
-          <button key={t.name} role="tab" aria-selected={t === tab} className={`xr__tab${t === tab ? " is-active" : ""}`} onClick={() => choose(t.name)}>
+          <button key={t.name} role="tab" aria-selected={t === tab} className={`xr__tab${t === tab ? " is-active" : ""}${t.contextual ? " is-contextual" : ""}`} onClick={() => choose(t.name)}>
             {t.name}
           </button>
         ))}

@@ -11,7 +11,7 @@
 //! - 수식을 고쳤으면 calcChain.xml을 지운다 (Excel이 다시 만든다).
 
 use super::docx::{read_entry, read_rels, rels_path, REL};
-use super::xlsx::{builtin_format, cell_ref, parse_range, range_ref, workbook_path, S};
+use super::xlsx::{add_xlfn, builtin_format, cell_ref, parse_range, range_ref, strip_xlfn, workbook_path, S};
 use crate::workbook::*;
 use roxmltree::Document;
 use std::collections::HashMap;
@@ -385,8 +385,8 @@ fn cells_xml(sheet: &Sheet, sst: &mut Sst) -> String {
             let r = cell_ref(row.index, c.col);
             let s = if c.style != 0 { format!(r#" s="{}""#, c.style) } else { String::new() };
             let f = match (&c.formula, &c.array) {
-                (Some(f), Some(rf)) => format!(r#"<f t="array" ref="{}">{}</f>"#, escape_attr(rf), escape(f)),
-                (Some(f), None) => format!("<f>{}</f>", escape(f)),
+                (Some(f), Some(rf)) => format!(r#"<f t="array" ref="{}">{}</f>"#, escape_attr(rf), escape(&add_xlfn(f))),
+                (Some(f), None) => format!("<f>{}</f>", escape(&add_xlfn(f))),
                 _ => String::new(),
             };
             match &c.value {
@@ -715,7 +715,7 @@ fn rewrite_workbook(xml: &str, wb: &Workbook, sheet_rels: &[String], names_chang
             .map(|d| {
                 let local = d.sheet.map(|s| format!(r#" localSheetId="{s}""#)).unwrap_or_default();
                 let hidden = if d.name.starts_with("_xlnm._FilterDatabase") { r#" hidden="1""# } else { "" };
-                format!(r#"<definedName name="{}"{local}{hidden}>{}</definedName>"#, escape_attr(&d.name), escape(&d.value))
+                format!(r#"<definedName name="{}"{local}{hidden}>{}</definedName>"#, escape_attr(&d.name), escape(&add_xlfn(&d.value)))
             })
             .collect();
         let block = if names.is_empty() { String::new() } else { format!("<definedNames>{names}</definedNames>") };
@@ -762,7 +762,7 @@ fn original_names(xml: &str) -> Vec<(String, String, Option<usize>)> {
     let Ok(doc) = Document::parse(xml) else { return vec![] };
     doc.descendants()
         .filter(|n| n.has_tag_name((S, "definedName")))
-        .map(|n| (n.attribute("name").unwrap_or("").to_string(), n.text().unwrap_or("").to_string(), n.attribute("localSheetId").and_then(|v| v.parse().ok())))
+        .map(|n| (n.attribute("name").unwrap_or("").to_string(), strip_xlfn(n.text().unwrap_or("")), n.attribute("localSheetId").and_then(|v| v.parse().ok())))
         .collect()
 }
 
@@ -788,6 +788,8 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
     // 시트 XML
     let mut replaced: Vec<(String, String)> = Vec::new();
     let mut binaries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    let mut next_table = wb.sheets.iter().flat_map(|s| s.tables.iter().map(|t| t.id)).max().unwrap_or(0) + 1;
     let mut sheet_rels: Vec<String> = Vec::new();
     let mut next_rel = 1;
     let mut next_part = 1;
@@ -825,7 +827,7 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             let x = rewrite_lists(&x, "", sheet, &mut dxfs);
             let x = patch_sheet_pr(&rewrite_page(&x, sheet), sheet);
             let (x, rels) = rewrite_links(&mut zip, &x, &path, sheet);
-            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &path, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, true);
+            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &path, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, true, &mut removed, &mut next_table);
             if let Some(r) = rels_xml {
                 replaced.push((rels_path(&path), r));
             }
@@ -841,7 +843,7 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             let x = rewrite_lists(&x, &original_xml, sheet, &mut dxfs);
             let x = patch_sheet_pr(&rewrite_page(&x, sheet), sheet);
             let (x, rels) = rewrite_links(&mut zip, &x, &sheet.part, sheet);
-            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &sheet.part, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, false);
+            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &sheet.part, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, false, &mut removed, &mut next_table);
             replaced.push((sheet.part.clone(), x));
             if let Some(r) = rels_xml {
                 replaced.push((rels_path(&sheet.part), r));
@@ -932,7 +934,6 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
     let book = rewrite_workbook(&book_xml, wb, &sheet_rels, names_changed || order_changed, any_dirty)?;
     replaced.push((book_path.clone(), book));
     // 계산 순서 파일은 지운다 (수식을 고치면 맞지 않는다)
-    let mut removed: Vec<String> = Vec::new();
     if any_dirty {
         if let Some((id, path)) = &calc_chain {
             removed.push(path.clone());
@@ -1029,6 +1030,7 @@ fn shift_numbers(xml: &str, tag: &str, rows: bool, ops: &[StructOp]) -> String {
 }
 
 /// 속성 값(셀 · 범위)을 옮긴다: ref="B2" · sqref 등
+#[cfg(test)]
 fn shift_attr_refs(xml: &str, attr: &str, ops: &[StructOp]) -> String {
     let key = format!(" {attr}=\"");
     let mut out = String::with_capacity(xml.len());
@@ -1189,7 +1191,8 @@ fn shift_sheet_parts<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>
                 let x = shift_numbers(&xml, "xdr:row", true, &sheet.ops);
                 shift_numbers(&x, "xdr:col", false, &sheet.ops)
             }
-            "table" => shift_attr_refs(&xml, "ref", &sheet.ops),
+            // 표는 모델 범위로 새로 쓴다 (rewrite_tables)
+            "table" => continue,
             _ => continue,
         };
         if next != xml {
@@ -1462,7 +1465,7 @@ fn cf_rule_xml(r: &CondRule, priority: i32, dxfs: &mut Dxfs) -> String {
         _ => {}
     }
     for f in &r.formulas {
-        a.push_str(&format!("<formula>{}</formula>", escape(f)));
+        a.push_str(&format!("<formula>{}</formula>", escape(&add_xlfn(f))));
     }
     a.push_str("</cfRule>");
     a
@@ -1490,10 +1493,10 @@ fn validation_xml(v: &Validation, sqref: &str) -> String {
     }
     a.push_str(&format!(r#" sqref="{sqref}">"#));
     if let Some(f) = &v.source {
-        a.push_str(&format!("<formula1>{}</formula1>", escape(f)));
+        a.push_str(&format!("<formula1>{}</formula1>", escape(&add_xlfn(f))));
     }
     if let Some(f) = &v.formula2 {
-        a.push_str(&format!("<formula2>{}</formula2>", escape(f)));
+        a.push_str(&format!("<formula2>{}</formula2>", escape(&add_xlfn(f))));
     }
     a.push_str("</dataValidation>");
     a
@@ -1907,9 +1910,17 @@ fn rewrite_attached<Rd: std::io::Read + std::io::Seek>(
     replaced: &mut Vec<(String, String)>,
     binaries: &mut Vec<(String, Vec<u8>)>,
     new_sheet: bool,
+    removed: &mut Vec<String>,
+    next_table: &mut u32,
 ) -> (String, Option<String>) {
     let mut x = xml;
     let mut rels_xml = rels;
+    if !sheet.tables.is_empty() || !sheet.removed_tables.is_empty() {
+        let (nx, r, texts) = rewrite_tables(zip, &x, sheet, part, rels_xml.take(), base_dir, content_types, removed, next_table);
+        x = nx;
+        rels_xml = Some(r);
+        replaced.extend(texts);
+    }
     if sheet.notes_edited || (new_sheet && !sheet.notes.is_empty()) {
         let (nx, r, parts) = rewrite_notes(zip, &x, sheet, part, k, rels_xml.take(), base_dir, content_types);
         x = nx;
@@ -2058,6 +2069,217 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
     (x, rels_xml, texts, bins)
 }
 
+// ───────── 표 (ListObject) ─────────
+
+/// 표 열 이름 (모델 열 이름을 너비에 맞춘다: 모자라면 "열N")
+fn table_columns(t: &SheetTable) -> Vec<String> {
+    let width = (t.range.c2 - t.range.c1 + 1) as usize;
+    let mut out: Vec<String> = Vec::with_capacity(width);
+    for i in 0..width {
+        let mut name = t.columns.get(i).cloned().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("열{}", i + 1));
+        let base = name.clone();
+        let mut k = 2;
+        while out.iter().any(|x| x.eq_ignore_ascii_case(&name)) {
+            name = format!("{base}{k}");
+            k += 1;
+        }
+        out.push(name);
+    }
+    out
+}
+
+/// 요약 행 칸 → tableColumn 속성 · 자식 (글은 totalsRowLabel, 수식은 custom + totalsRowFormula)
+fn totals_of(sheet: &Sheet, t: &SheetTable, i: usize) -> (String, String) {
+    if !t.totals {
+        return (String::new(), String::new());
+    }
+    let c = t.range.c1 + i as u32;
+    let cell = sheet.rows.iter().find(|r| r.index == t.range.r2).and_then(|r| r.cells.iter().find(|x| x.col == c));
+    match cell {
+        Some(Cell { formula: Some(f), .. }) => (r#" totalsRowFunction="custom""#.to_string(), format!("<totalsRowFormula>{}</totalsRowFormula>", escape(&add_xlfn(f)))),
+        Some(Cell { value: CellValue::Text(v), .. }) if !v.is_empty() => (format!(r#" totalsRowLabel="{}""#, escape_attr(v)), String::new()),
+        _ => (String::new(), String::new()),
+    }
+}
+
+/// 원본 tableColumn 요소에 이름 · 요약 행 정보를 다시 넣는다 (계산 열 수식 등은 둔다)
+fn rebuild_column(el: &str, name: &str, totals: &(String, String)) -> String {
+    let mut e = set_element_attr(el, "name", name);
+    for a in ["totalsRowFunction", "totalsRowLabel"] {
+        let (ts, te) = open_tag(&e, 0);
+        e = format!("{}{}", remove_attr(&e[ts..te], a), &e[te..]);
+    }
+    remove_all(&mut e, "totalsRowFormula");
+    if !totals.0.is_empty() {
+        let (ts, te) = open_tag(&e, 0);
+        let tag = &e[ts..te];
+        let close = if tag.ends_with("/>") { tag.len() - 2 } else { tag.len() - 1 };
+        e = format!("{}{}{}{}", &tag[..close], totals.0, &tag[close..], &e[te..]);
+    }
+    if !totals.1.is_empty() {
+        if e.ends_with("/>") {
+            e = format!("{}>{}</tableColumn>", &e[..e.len() - 2], totals.1);
+        } else if let Some(at) = e.rfind("</tableColumn>") {
+            e.insert_str(at, &totals.1);
+        }
+    }
+    e
+}
+
+fn table_style_xml(t: &SheetTable) -> String {
+    let b = |v: bool| if v { "1" } else { "0" };
+    format!(
+        r#"<tableStyleInfo name="{}" showFirstColumn="{}" showLastColumn="{}" showRowStripes="{}" showColumnStripes="{}"/>"#,
+        escape_attr(t.style.as_deref().unwrap_or("TableStyleMedium2")),
+        b(t.first_col),
+        b(t.last_col),
+        b(t.banded_rows),
+        b(t.banded_cols)
+    )
+}
+
+/// 필터를 걸 범위 (요약 행 빼고)
+fn table_filter_ref(t: &SheetTable) -> String {
+    let mut r = t.range;
+    if t.totals && r.r2 > r.r1 {
+        r.r2 -= 1;
+    }
+    range_ref(&r)
+}
+
+fn new_table_xml(sheet: &Sheet, t: &SheetTable, id: u32) -> String {
+    let cols = table_columns(t);
+    let columns: String = cols.iter().enumerate().map(|(i, n)| rebuild_column(&format!(r#"<tableColumn id="{}" name=""/>"#, i + 1), n, &totals_of(sheet, t, i))).collect();
+    let header = if t.header { String::new() } else { r#" headerRowCount="0""#.to_string() };
+    let totals = if t.totals { r#" totalsRowCount="1""# } else { r#" totalsRowShown="0""# };
+    let filter = if t.filter && t.header { format!(r#"<autoFilter ref="{}"/>"#, table_filter_ref(t)) } else { String::new() };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><table xmlns="{S}" id="{id}" name="{}" displayName="{}" ref="{}"{header}{totals}>{filter}<tableColumns count="{}">{columns}</tableColumns>{}</table>"#,
+        escape_attr(&t.name),
+        escape_attr(&t.name),
+        range_ref(&t.range),
+        cols.len(),
+        table_style_xml(t)
+    )
+}
+
+/// 원본 표 XML을 모델대로 고친다 (범위 · 이름 · 머리글/요약 행 · 필터 · 열 이름 · 스타일)
+fn patch_table_xml(sheet: &Sheet, xml: &str, t: &SheetTable) -> String {
+    let mut x = xml.to_string();
+    let Some((ts_, _)) = find_element(&x, "table", 0) else { return x };
+    let (ts, te) = open_tag(&x, ts_);
+    let mut tag = set_attr(&x[ts..te], "ref", &range_ref(&t.range));
+    tag = set_attr(&tag, "name", &t.name);
+    tag = set_attr(&tag, "displayName", &t.name);
+    tag = if t.header { remove_attr(&tag, "headerRowCount") } else { set_attr(&tag, "headerRowCount", "0") };
+    tag = if t.totals { set_attr(&remove_attr(&tag, "totalsRowShown"), "totalsRowCount", "1") } else { remove_attr(&tag, "totalsRowCount") };
+    x = format!("{}{tag}{}", &x[..ts], &x[te..]);
+    // 필터
+    if t.filter && t.header {
+        match find_element(&x, "autoFilter", 0) {
+            Some((fs, _)) => {
+                let (a, b) = open_tag(&x, fs);
+                let ft = set_attr(&x[a..b], "ref", &table_filter_ref(t));
+                x = format!("{}{ft}{}", &x[..a], &x[b..]);
+            }
+            None => {
+                let (_, te2) = open_tag(&x, find_element(&x, "table", 0).map(|(s, _)| s).unwrap_or(0));
+                x.insert_str(te2, &format!(r#"<autoFilter ref="{}"/>"#, table_filter_ref(t)));
+            }
+        }
+    } else {
+        remove_all(&mut x, "autoFilter");
+        remove_all(&mut x, "sortState");
+    }
+    // 열 이름
+    let names = table_columns(t);
+    if let Some((cs, ce)) = find_element(&x, "tableColumns", 0) {
+        let cols = all_elements(&x[cs..ce], "tableColumn");
+        let block = if cols.len() == names.len() {
+            let items: String = cols.iter().zip(&names).enumerate().map(|(i, (el, n))| rebuild_column(el, n, &totals_of(sheet, t, i))).collect();
+            format!(r#"<tableColumns count="{}">{items}</tableColumns>"#, names.len())
+        } else {
+            let items: String = names.iter().enumerate().map(|(i, n)| rebuild_column(&format!(r#"<tableColumn id="{}" name=""/>"#, i + 1), n, &totals_of(sheet, t, i))).collect();
+            format!(r#"<tableColumns count="{}">{items}</tableColumns>"#, names.len())
+        };
+        x = format!("{}{block}{}", &x[..cs], &x[ce..]);
+    }
+    // 스타일
+    remove_all(&mut x, "tableStyleInfo");
+    let at = find_element(&x, "extLst", 0).map(|(s, _)| s).or_else(|| x.rfind("</table>")).unwrap_or(x.len());
+    x.insert_str(at, &table_style_xml(t));
+    x
+}
+
+/// 표를 모델대로 쓴다: 원본 표는 고치고, 새 표는 부분을 만들고, 지운 표는 뺀다. tableParts도 새로.
+#[allow(clippy::too_many_arguments)]
+fn rewrite_tables<Rd: std::io::Read + std::io::Seek>(
+    zip: &mut ZipArchive<Rd>,
+    xml: &str,
+    sheet: &Sheet,
+    part: &str,
+    rels_in: Option<String>,
+    base_dir: &str,
+    content_types: &mut String,
+    removed: &mut Vec<String>,
+    next_id: &mut u32,
+) -> (String, String, Vec<(String, String)>) {
+    let mut x = xml.to_string();
+    let mut rels_xml = rels_in.or_else(|| read_entry(zip, &rels_path(part)).ok()).unwrap_or_else(|| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
+    let existing = read_rels(zip, part);
+    let mut texts = Vec::new();
+    // 지운 표: 관계 · 내용 형식 · 부분
+    for path in &sheet.removed_tables {
+        if let Some(id) = existing.iter().find(|(_, r)| r.target == *path).map(|(id, _)| id.clone()) {
+            if let Some((s, e)) = find_relationship(&rels_xml, &id) {
+                rels_xml = format!("{}{}", &rels_xml[..s], &rels_xml[e..]);
+            }
+        }
+        let key = format!("PartName=\"/{path}\"");
+        if let Some(p) = content_types.find(&key) {
+            let s = content_types[..p].rfind('<').unwrap_or(p);
+            let e = p + content_types[p..].find("/>").map(|v| v + 2).unwrap_or(0);
+            *content_types = format!("{}{}", &content_types[..s], &content_types[e..]);
+        }
+        removed.push(path.clone());
+        let rels_name = rels_path(path);
+        if zip.by_name(&rels_name).is_ok() {
+            removed.push(rels_name);
+        }
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for t in &sheet.tables {
+        match t.raw.as_ref().and_then(|p| read_entry(zip, p).ok().map(|v| (p.clone(), v))) {
+            Some((path, orig)) => {
+                texts.push((path.clone(), patch_table_xml(sheet, &orig, t)));
+                if let Some(id) = existing.iter().find(|(_, r)| r.target == path).map(|(id, _)| id.clone()) {
+                    ids.push(id);
+                }
+            }
+            None => {
+                let id = *next_id;
+                *next_id += 1;
+                let path = (0..).map(|k| if k == 0 { format!("{base_dir}/tables/table_omni{id}.xml") } else { format!("{base_dir}/tables/table_omni{id}_{k}.xml") }).find(|p| zip.by_name(p).is_err()).unwrap_or_default();
+                texts.push((path.clone(), new_table_xml(sheet, t, id)));
+                let rid = (1..).map(|n| format!("rIdOmniT{n}")).find(|r| !rels_xml.contains(&format!("Id=\"{r}\""))).unwrap_or_default();
+                let at = rels_xml.rfind("</Relationships>").unwrap_or(rels_xml.len());
+                rels_xml.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="{R}/table" Target="/{path}"/>"#));
+                if let Some(at) = content_types.rfind("</Types>") {
+                    content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>"#));
+                }
+                ids.push(rid);
+            }
+        }
+    }
+    remove_all(&mut x, "tableParts");
+    if !ids.is_empty() {
+        let parts: String = ids.iter().map(|id| format!(r#"<tablePart r:id="{id}"/>"#)).collect();
+        insert_ordered(&mut x, "tableParts", &format!(r#"<tableParts count="{}">{parts}</tableParts>"#, ids.len()));
+        ensure_r_namespace(&mut x);
+    }
+    (x, rels_xml, texts)
+}
+
 fn find_relationship(xml: &str, id: &str) -> Option<(usize, usize)> {
     let key = format!("Id=\"{id}\"");
     let p = xml.find(&key)?;
@@ -2166,6 +2388,73 @@ mod tests {
                 std::fs::write(dir.join(format!("lists_cleared{k}.xlsx")), &saved2).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn tables_round_trip() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/private/external/xlsx/excel_table.xlsx");
+        let Ok(bytes) = std::fs::read(&path) else { return };
+        let mut wb = xlsx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let t = wb.sheets[0].tables[0].clone();
+        assert_eq!(t.name, "판매표");
+        assert_eq!(t.range, Range { r1: 0, c1: 0, r2: 4, c2: 3 });
+        assert_eq!(t.columns, vec!["지역", "제품", "수량", "단가"]);
+        assert_eq!(t.style.as_deref(), Some("TableStyleMedium9"));
+        assert!(t.header && t.filter && t.banded_rows);
+        // 고치기: 범위 한 행 늘리기 · 스타일 · 머리글 이름, 새 표 하나
+        let s0 = &mut wb.sheets[0];
+        s0.rows.push(Row { index: 5, height: None, hidden: false, style: None, cells: vec![Cell { col: 0, value: CellValue::Text("광주".into()), formula: None, array: None, style: 0, sst: None, rich: None }] });
+        s0.rows.sort_by_key(|r| r.index);
+        s0.rows[0].cells[2].value = CellValue::Text("개수".into());
+        s0.rows[0].cells[2].sst = None;
+        let tt = &mut s0.tables[0];
+        tt.range.r2 = 5;
+        tt.style = Some("TableStyleLight9".into());
+        tt.columns[2] = "개수".into();
+        tt.banded_cols = true;
+        s0.rows.push(Row { index: 9, height: None, hidden: false, style: None, cells: vec![Cell { col: 5, value: CellValue::Text("이름".into()), formula: None, array: None, style: 0, sst: None, rich: None }, Cell { col: 6, value: CellValue::Text("점수".into()), formula: None, array: None, style: 0, sst: None, rich: None }] });
+        s0.rows.push(Row { index: 10, height: None, hidden: false, style: None, cells: vec![Cell { col: 5, value: CellValue::Text("가".into()), formula: None, array: None, style: 0, sst: None, rich: None }, Cell { col: 6, value: CellValue::Number(90.0), formula: None, array: None, style: 0, sst: None, rich: None }] });
+        s0.rows.sort_by_key(|r| r.index);
+        s0.tables.push(SheetTable { name: "표2".into(), id: 0, range: Range { r1: 9, c1: 5, r2: 10, c2: 6 }, header: true, totals: false, style: Some("TableStyleMedium2".into()), banded_rows: true, banded_cols: false, first_col: false, last_col: false, columns: vec!["이름".into(), "점수".into()], filter: true, raw: None });
+        s0.tables_edited = true;
+        s0.dirty = true;
+        let saved = write(&bytes, &wb).unwrap();
+        let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
+        let b = &back.sheets[0].tables;
+        assert_eq!(b.len(), 2);
+        let first = b.iter().find(|t| t.name == "판매표").unwrap();
+        assert_eq!(first.range.r2, 5);
+        assert_eq!(first.columns[2], "개수");
+        assert_eq!(first.style.as_deref(), Some("TableStyleLight9"));
+        assert!(first.banded_cols);
+        let second = b.iter().find(|t| t.name == "표2").unwrap();
+        assert_eq!(second.range, Range { r1: 9, c1: 5, r2: 10, c2: 6 });
+        assert!(second.id > first.id);
+        // 원본 표 지우기 (범위로 바꾸기)
+        let mut wb2 = back.clone();
+        let raw = wb2.sheets[0].tables.iter().find(|t| t.name == "판매표").and_then(|t| t.raw.clone()).unwrap();
+        wb2.sheets[0].tables.retain(|t| t.name != "판매표");
+        wb2.sheets[0].removed_tables.push(raw.clone());
+        wb2.sheets[0].tables_edited = true;
+        wb2.sheets[0].dirty = true;
+        let saved2 = write(&saved, &wb2).unwrap();
+        let back2 = xlsx::read_from(Cursor::new(saved2.clone())).unwrap();
+        assert_eq!(back2.sheets[0].tables.len(), 1);
+        let mut z = ZipArchive::new(Cursor::new(saved2.clone())).unwrap();
+        assert!(z.by_name(&raw).is_err());
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/private");
+        std::fs::write(dir.join("tables_edit.xlsx"), &saved).unwrap();
+        std::fs::write(dir.join("tables_removed.xlsx"), &saved2).unwrap();
+    }
+
+    #[test]
+    fn xlfn_prefixes() {
+        assert_eq!(add_xlfn("XLOOKUP(A1,B:B,C:C)+SUM(1)"), "_xlfn.XLOOKUP(A1,B:B,C:C)+SUM(1)");
+        assert_eq!(add_xlfn("SORT(FILTER(A1:A9,B1:B9>0))&\"IFS(\""), "_xlfn._xlws.SORT(_xlfn._xlws.FILTER(A1:A9,B1:B9>0))&\"IFS(\"");
+        assert_eq!(add_xlfn("'TEXTJOIN(x'!A1+textjoin(\",\",1,A1:A3)"), "'TEXTJOIN(x'!A1+_xlfn.textjoin(\",\",1,A1:A3)");
+        assert_eq!(strip_xlfn("_xlfn._xlws.SORT(_xlfn.UNIQUE(A:A))+_xlfn.SINGLE(B1:B3)"), "SORT(UNIQUE(A:A))+_xlfn.SINGLE(B1:B3)");
+        let f = "_xlfn.IFS(A1>1,_xlfn.CONCAT(\"a\",\"b\"),TRUE,\"c\")";
+        assert_eq!(add_xlfn(&strip_xlfn(f)), f);
     }
 
     #[test]

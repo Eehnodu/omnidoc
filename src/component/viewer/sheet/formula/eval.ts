@@ -4,6 +4,7 @@
  */
 import { dateToSerial, formatNumber, serialToParts } from "../numfmt";
 import { Node, parse, RefTok } from "./parse";
+import { parseSpec, resolveSpec, TableArea } from "./structured";
 
 export interface Err {
   e: string;
@@ -38,10 +39,12 @@ export interface EvalHost {
   date1904: boolean;
   /** 지금 (날짜 일련번호) */
   now(): number;
+  /** 표 (이름으로, 이름이 없으면 그 칸이 든 표) */
+  table?(name: string | undefined, sheet: number, row: number, col: number): TableArea | null;
 }
 
 export const isErr = (v: unknown): v is Err => typeof v === "object" && v !== null && "e" in v;
-const isMatrix = (v: unknown): v is Matrix => typeof v === "object" && v !== null && "m" in v;
+export const isMatrix = (v: unknown): v is Matrix => typeof v === "object" && v !== null && "m" in v;
 
 /** 참조가 가리키는 [시트, 행1, 열1, 행2, 열2] */
 export interface Area {
@@ -53,6 +56,9 @@ export interface Area {
 }
 
 class Ctx {
+  /** LET으로 정한 이름들 */
+  locals: Map<string, Val> | null = null;
+
   constructor(
     public host: EvalHost,
     public sheet: number,
@@ -86,9 +92,23 @@ class Ctx {
       const def = this.host.name(n.v, this.sheet);
       if (def) return this.area(def);
     }
+    if (n.k === "struct") {
+      const t = this.host.table?.(n.table, this.sheet, this.row, this.col);
+      const spec = parseSpec(n.spec);
+      const rg = t && spec ? resolveSpec(t, spec, this.row) : null;
+      if (!t || !rg) return ERR.ref;
+      return { sheet: t.sheet, ...rg };
+    }
     if (n.k === "call" && (n.name === "INDEX" || n.name === "OFFSET")) {
       const v = this.refCall(n);
       if (v) return v;
+    }
+    if (n.k === "call" && n.name === "INDIRECT") {
+      try {
+        return this.area(parse(toText(this.scalar(n.args[0])).trim()));
+      } catch {
+        return ERR.ref;
+      }
     }
     return ERR.value;
   }
@@ -156,11 +176,16 @@ class Ctx {
         if (sheet < 0) return ERR.ref;
         return this.host.cell(sheet, n.ref.row!, n.ref.col!);
       }
-      case "range": {
+      case "range":
+      case "struct": {
         const a = this.area(n);
-        return isErr(a) ? a : this.matrix(a);
+        if (isErr(a)) return a;
+        if (a.r1 === a.r2 && a.c1 === a.c2) return this.host.cell(a.sheet, a.r1, a.c1);
+        return this.matrix(a);
       }
       case "name": {
+        const local = this.locals?.get(n.v.toLowerCase());
+        if (local !== undefined) return local;
         const def = this.host.name(n.v, this.sheet);
         if (!def) return ERR.name;
         return this.eval(def);
@@ -258,7 +283,7 @@ class Ctx {
     for (const a of args) {
       if (a.k === "missing") continue;
       const v = this.eval(a);
-      const fromRef = a.k === "ref" || a.k === "range" || a.k === "name" || (a.k === "call" && (a.name === "INDEX" || a.name === "OFFSET"));
+      const fromRef = a.k === "ref" || a.k === "range" || a.k === "name" || a.k === "struct" || (a.k === "call" && (a.name === "INDEX" || a.name === "OFFSET"));
       if (isMatrix(v)) for (const row of v.m) for (const x of row) out.push({ v: x, fromRef: true });
       else out.push({ v, fromRef });
     }
@@ -291,7 +316,7 @@ class Ctx {
 
 function implicit(v: Matrix, n: Node, ctx: Ctx): Scalar {
   if (v.m.length === 1 && v.m[0].length === 1) return v.m[0][0];
-  if (n.k === "range") {
+  if (n.k === "range" || n.k === "struct") {
     const a = ctx.area(n);
     if (!isErr(a)) {
       if (a.c1 === a.c2 && ctx.row >= a.r1 && ctx.row <= a.r2 && a.sheet === ctx.sheet) return v.m[ctx.row - a.r1]?.[0] ?? ERR.value;
@@ -516,7 +541,7 @@ function dateParts(ctx: Ctx, n: Node): number[] | Err {
   return serialToParts(v, ctx.host.date1904);
 }
 
-const KNOWN_UNSUPPORTED = new Set(["INDIRECT", "GETPIVOTDATA", "CELL", "INFO", "HYPERLINK_DUMMY"]);
+const KNOWN_UNSUPPORTED = new Set(["GETPIVOTDATA", "CELL", "INFO", "HYPERLINK_DUMMY"]);
 
 export const FUNCTIONS: Record<string, Fn> = {
   SUM: agg("SUM"),
@@ -1224,6 +1249,1212 @@ FUNCTIONS.CHAR = (args, ctx) => {
   return isErr(x) ? x : x < 1 || x > 65535 ? ERR.value : String.fromCharCode(Math.trunc(x));
 };
 
+
+// ───────── 더 많은 함수: 수학 · 통계 · 글 · 날짜 · 찾기 · 재무 · 동적 배열 ─────────
+
+const numsOf = (ctx: Ctx, n: Node): number[] | Err => ctx.numbers([n]);
+const argNum = (ctx: Ctx, n: Node | undefined): number | Err => (n ? toNum(ctx.scalar(n)) : ERR.value);
+const firstErr = (...xs: (number | Err)[]): Err | null => (xs.find(isErr) as Err | undefined) ?? null;
+const gcd2 = (a: number, b: number): number => (b === 0 ? a : gcd2(b, a % b));
+
+function percentileInc(nums: number[], k: number): number | Err {
+  if (!nums.length || k < 0 || k > 1) return ERR.num;
+  const s = [...nums].sort((a, b) => a - b);
+  const pos = k * (s.length - 1);
+  const lo = Math.floor(pos);
+  return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (pos - lo);
+}
+
+function percentileExc(nums: number[], k: number): number | Err {
+  const n = nums.length;
+  if (!n || k <= 0 || k >= 1) return ERR.num;
+  const pos = k * (n + 1) - 1;
+  if (pos < 0 || pos > n - 1) return ERR.num;
+  const s = [...nums].sort((a, b) => a - b);
+  const lo = Math.floor(pos);
+  return s[lo] + (s[Math.min(lo + 1, n - 1)] - s[lo]) * (pos - lo);
+}
+
+/** 두 범위의 짝지은 숫자 (둘 다 숫자인 칸만) */
+function pairs(ctx: Ctx, a: Node, b: Node): [number[], number[]] | Err {
+  const ga = ctx.grid(a);
+  const gb = ctx.grid(b);
+  if (isErr(ga)) return ga;
+  if (isErr(gb)) return gb;
+  const fa = ga.flat();
+  const fb = gb.flat();
+  if (fa.length !== fb.length) return ERR.na;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  fa.forEach((x, i) => {
+    const y = fb[i];
+    if (typeof x === "number" && typeof y === "number") {
+      xs.push(x);
+      ys.push(y);
+    }
+  });
+  return [xs, ys];
+}
+
+const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+function regression(xs: number[], ys: number[]) {
+  const mx = mean(xs);
+  const my = mean(ys);
+  let sxy = 0;
+  let sxx = 0;
+  let syy = 0;
+  xs.forEach((x, i) => {
+    sxy += (x - mx) * (ys[i] - my);
+    sxx += (x - mx) ** 2;
+    syy += (ys[i] - my) ** 2;
+  });
+  return { mx, my, sxy, sxx, syy };
+}
+
+/** 표준 정규 누적 분포 */
+function normCdf(z: number): number {
+  // Abramowitz-Stegun 7.1.26보다 정확한 erf 근사 (W. J. Cody)
+  const t = 1 / (1 + 0.5 * Math.abs(z) / Math.SQRT2);
+  const y = t * Math.exp(-((z * z) / 2) - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
+  return z >= 0 ? 1 - y / 2 : y / 2;
+}
+
+/** 표준 정규 분포 역함수 (Acklam) */
+function normInv(p: number): number {
+  const a = [-39.69683028665376, 220.9460984245205, -275.9285104469687, 138.357751867269, -30.66479806614716, 2.506628277459239];
+  const b = [-54.47609879822406, 161.5858368580409, -155.6989798598866, 66.80131188771972, -13.28068155288572];
+  const c = [-0.007784894002430293, -0.3223964580411365, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [0.007784695709041462, 0.3224671290700398, 2.445134137142996, 3.754408661907416];
+  const lo = 0.02425;
+  if (p < lo) {
+    const q = Math.sqrt(-2 * Math.log(p));
+    return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  }
+  if (p > 1 - lo) {
+    const q = Math.sqrt(-2 * Math.log(1 - p));
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+  }
+  const q = p - 0.5;
+  const r = q * q;
+  return ((((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q) / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+
+/** 근 찾기 (뉴턴 → 실패하면 이분) */
+function solve(f: (x: number) => number, guess: number): number | Err {
+  let x = guess;
+  for (let i = 0; i < 100; i++) {
+    const y = f(x);
+    if (Math.abs(y) < 1e-10) return x;
+    const h = 1e-7 * Math.max(1, Math.abs(x));
+    const d = (f(x + h) - y) / h;
+    if (!d || !Number.isFinite(d)) break;
+    const nx = x - y / d;
+    if (!Number.isFinite(nx)) break;
+    if (Math.abs(nx - x) < 1e-12) return nx;
+    x = nx;
+  }
+  let a = -0.9999;
+  let b = 10;
+  let fa = f(a);
+  if (fa * f(b) > 0) return ERR.num;
+  for (let i = 0; i < 300; i++) {
+    const m = (a + b) / 2;
+    const fm = f(m);
+    if (Math.abs(fm) < 1e-10) return m;
+    if (fa * fm < 0) b = m;
+    else {
+      a = m;
+      fa = fm;
+    }
+  }
+  return (a + b) / 2;
+}
+
+function fvOf(rate: number, n: number, pmt: number, pv: number, type: number): number {
+  if (rate === 0) return -(pv + pmt * n);
+  const pow = (1 + rate) ** n;
+  return -(pv * pow + (pmt * (1 + rate * type) * (pow - 1)) / rate);
+}
+
+function pmtOf(rate: number, n: number, pv: number, fv: number, type: number): number {
+  if (rate === 0) return -(pv + fv) / n;
+  const pow = (1 + rate) ** n;
+  return -(rate * (pv * pow + fv)) / ((1 + rate * type) * (pow - 1));
+}
+
+
+/** 요일 주말 규칙 (WORKDAY.INTL · NETWORKDAYS.INTL): 0=월 … 6=일 주말 여부 */
+function weekendMask(ctx: Ctx, n: Node | undefined): boolean[] | Err {
+  if (!n || n.k === "missing") return [false, false, false, false, false, true, true];
+  const v = ctx.scalar(n);
+  if (typeof v === "string" && /^[01]{7}$/.test(v)) return v.split("").map((c) => c === "1");
+  const code = toNum(v);
+  if (isErr(code)) return code;
+  const two: Record<number, [number, number]> = { 1: [5, 6], 2: [6, 0], 3: [0, 1], 4: [1, 2], 5: [2, 3], 6: [3, 4], 7: [4, 5] };
+  const m = [false, false, false, false, false, false, false];
+  if (two[code]) two[code].forEach((d) => (m[d] = true));
+  else if (code >= 11 && code <= 17) m[code - 11] = true;
+  else return ERR.num;
+  return m;
+}
+
+/** 일련번호 → 월요일=0 요일 */
+const monFirst = (ctx: Ctx, serial: number) => (serialToParts(Math.floor(serial), ctx.host.date1904)[3] + 6) % 7;
+
+function workday(ctx: Ctx, start: number, days: number, weekend: boolean[], holidays: Set<number>): number {
+  let d = Math.floor(start);
+  const step = days >= 0 ? 1 : -1;
+  let left = Math.abs(Math.trunc(days));
+  while (left > 0) {
+    d += step;
+    if (!weekend[monFirst(ctx, d)] && !holidays.has(d)) left--;
+  }
+  return d;
+}
+
+function netdays(ctx: Ctx, a: number, b: number, weekend: boolean[], holidays: Set<number>): number {
+  const [s, e, sign] = a <= b ? [Math.floor(a), Math.floor(b), 1] : [Math.floor(b), Math.floor(a), -1];
+  let n = 0;
+  for (let d = s; d <= e; d++) if (!weekend[monFirst(ctx, d)] && !holidays.has(d)) n++;
+  return n * sign;
+}
+
+const holidaysOf = (ctx: Ctx, n: Node | undefined): Set<number> => {
+  if (!n || n.k === "missing") return new Set();
+  const nums = ctx.numbers([n]);
+  return new Set(isErr(nums) ? [] : nums.map(Math.floor));
+};
+
+/** 값을 행렬로 */
+const toMatrix = (rows: Scalar[][]): Val => (rows.length && rows[0].length ? { m: rows } : ERR.value);
+
+function colName(c: number): string {
+  let s = "";
+  for (let x = c + 1; x > 0; x = Math.floor((x - 1) / 26)) s = String.fromCharCode(65 + ((x - 1) % 26)) + s;
+  return s;
+}
+
+/** 정렬 비교 (숫자 < 글 < 논리, 빈 값은 뒤) */
+const sortCmp = (a: Scalar, b: Scalar) => {
+  if (a === null || a === "") return b === null || b === "" ? 0 : 1;
+  if (b === null || b === "") return -1;
+  return compare(a, b);
+};
+
+Object.assign(FUNCTIONS, {
+  // ── 수학 ──
+  MROUND: (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const m = argNum(ctx, args[1]);
+    const e = firstErr(x, m);
+    if (e) return e;
+    if (m === 0) return 0;
+    if ((x as number) * (m as number) < 0) return ERR.num;
+    return roundTo((x as number) / (m as number), 0, "round") * (m as number);
+  },
+  QUOTIENT: (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const d = argNum(ctx, args[1]);
+    const e = firstErr(x, d);
+    if (e) return e;
+    return d === 0 ? ERR.div0 : Math.trunc((x as number) / (d as number));
+  },
+  GCD: (args, ctx) => {
+    const nums = ctx.numbers(args);
+    if (isErr(nums)) return nums;
+    if (nums.some((x) => x < 0)) return ERR.num;
+    return nums.map(Math.trunc).reduce((a, b) => gcd2(a, b), 0);
+  },
+  LCM: (args, ctx) => {
+    const nums = ctx.numbers(args);
+    if (isErr(nums)) return nums;
+    if (nums.some((x) => x < 0)) return ERR.num;
+    return nums.map(Math.trunc).reduce((a, b) => (a === 0 || b === 0 ? 0 : (a * b) / gcd2(a, b)), 1);
+  },
+  COMBIN: (args, ctx) => {
+    const n = argNum(ctx, args[0]);
+    const k = argNum(ctx, args[1]);
+    const e = firstErr(n, k);
+    if (e) return e;
+    const nn = Math.trunc(n as number);
+    const kk = Math.trunc(k as number);
+    if (nn < 0 || kk < 0 || kk > nn) return ERR.num;
+    let r = 1;
+    for (let i = 1; i <= kk; i++) r = (r * (nn - kk + i)) / i;
+    return Math.round(r);
+  },
+  PERMUT: (args, ctx) => {
+    const n = argNum(ctx, args[0]);
+    const k = argNum(ctx, args[1]);
+    const e = firstErr(n, k);
+    if (e) return e;
+    const nn = Math.trunc(n as number);
+    const kk = Math.trunc(k as number);
+    if (nn < 0 || kk < 0 || kk > nn) return ERR.num;
+    let r = 1;
+    for (let i = 0; i < kk; i++) r *= nn - i;
+    return r;
+  },
+  RADIANS: num1((x) => (x * Math.PI) / 180),
+  DEGREES: num1((x) => (x * 180) / Math.PI),
+  SIN: num1(Math.sin),
+  COS: num1(Math.cos),
+  TAN: num1(Math.tan),
+  ASIN: num1((x) => (Math.abs(x) > 1 ? ERR.num : Math.asin(x))),
+  ACOS: num1((x) => (Math.abs(x) > 1 ? ERR.num : Math.acos(x))),
+  ATAN: num1(Math.atan),
+  SINH: num1(Math.sinh),
+  COSH: num1(Math.cosh),
+  TANH: num1(Math.tanh),
+  ATAN2: (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const y = argNum(ctx, args[1]);
+    const e = firstErr(x, y);
+    if (e) return e;
+    return x === 0 && y === 0 ? ERR.div0 : Math.atan2(y as number, x as number);
+  },
+  SQRTPI: num1((x) => (x < 0 ? ERR.num : Math.sqrt(x * Math.PI))),
+  SUMSQ: (args, ctx) => {
+    const nums = ctx.numbers(args);
+    return isErr(nums) ? nums : nums.reduce((a, b) => a + b * b, 0);
+  },
+  "CEILING.PRECISE": (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const s = optNum(ctx, args[1], 1);
+    const e = firstErr(x, s);
+    if (e) return e;
+    const m = Math.abs(s as number) || 1;
+    return Math.ceil((x as number) / m) * m;
+  },
+  "ISO.CEILING": (args, ctx) => FUNCTIONS["CEILING.PRECISE"](args, ctx),
+  "FLOOR.PRECISE": (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const s = optNum(ctx, args[1], 1);
+    const e = firstErr(x, s);
+    if (e) return e;
+    const m = Math.abs(s as number) || 1;
+    return Math.floor((x as number) / m) * m;
+  },
+  ROMAN: num1((x) => {
+    let n = Math.trunc(x);
+    if (n < 0 || n > 3999) return ERR.value;
+    const map: [number, string][] = [[1000, "M"], [900, "CM"], [500, "D"], [400, "CD"], [100, "C"], [90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]];
+    let s = "";
+    for (const [v, r] of map) while (n >= v) {
+      s += r;
+      n -= v;
+    }
+    return s as unknown as number;
+  }),
+  ARABIC: (args, ctx) => {
+    const s = toText(ctx.scalar(args[0])).trim().toUpperCase();
+    const val: Record<string, number> = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+    let n = 0;
+    for (let i = 0; i < s.length; i++) {
+      const v = val[s[i]];
+      if (!v) return ERR.value;
+      n += v < (val[s[i + 1]] ?? 0) ? -v : v;
+    }
+    return n;
+  },
+  BASE: (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const r = argNum(ctx, args[1]);
+    const len = optNum(ctx, args[2], 0);
+    const e = firstErr(x, r, len);
+    if (e) return e;
+    if ((r as number) < 2 || (r as number) > 36 || (x as number) < 0) return ERR.num;
+    return Math.trunc(x as number).toString(Math.trunc(r as number)).toUpperCase().padStart(Math.trunc(len as number), "0");
+  },
+  DECIMAL: (args, ctx) => {
+    const s = toText(ctx.scalar(args[0])).trim();
+    const r = argNum(ctx, args[1]);
+    if (isErr(r)) return r;
+    const v = parseInt(s, Math.trunc(r));
+    return Number.isNaN(v) ? ERR.num : v;
+  },
+  MMULT: (args, ctx) => {
+    const a = ctx.grid(args[0]);
+    const b = ctx.grid(args[1]);
+    if (isErr(a)) return a;
+    if (isErr(b)) return b;
+    if ((a[0]?.length ?? 0) !== b.length) return ERR.value;
+    const out: Scalar[][] = a.map((row) => (b[0] ?? []).map((_, j) => row.reduce<number>((s, x, k) => s + (typeof x === "number" ? x : 0) * (typeof b[k][j] === "number" ? (b[k][j] as number) : 0), 0)));
+    return toMatrix(out);
+  },
+  AGGREGATE: (args, ctx) => {
+    const code = argNum(ctx, args[0]);
+    if (isErr(code)) return code;
+    // 오류 값은 건너뛴다 (옵션 6 등 대부분의 쓰임)
+    const nums: number[] = [];
+    for (const { v } of ctx.values(args.slice(2, 3))) if (typeof v === "number") nums.push(v);
+    const kinds: Record<number, string> = { 1: "AVERAGE", 2: "COUNT", 3: "COUNTA", 4: "MAX", 5: "MIN", 6: "PRODUCT", 7: "STDEV", 8: "STDEVP", 9: "SUM", 10: "VAR", 11: "VARP", 12: "MEDIAN" };
+    const k = Math.trunc(code);
+    if (k === 3) return ctx.values(args.slice(2, 3)).filter(({ v }) => v !== null && v !== "" && !isErr(v)).length;
+    if (kinds[k]) return aggregate(nums, kinds[k]);
+    const kk = args[3] ? argNum(ctx, args[3]) : ERR.value;
+    if (isErr(kk)) return kk;
+    if (k === 14) return [...nums].sort((a, b) => b - a)[Math.ceil(kk) - 1] ?? ERR.num;
+    if (k === 15) return [...nums].sort((a, b) => a - b)[Math.ceil(kk) - 1] ?? ERR.num;
+    if (k === 16) return percentileInc(nums, kk);
+    if (k === 17) return percentileInc(nums, kk / 4);
+    if (k === 18) return percentileExc(nums, kk);
+    if (k === 19) return percentileExc(nums, kk / 4);
+    return ERR.value;
+  },
+  // ── 통계 ──
+  MODE: (args, ctx) => FUNCTIONS["MODE.SNGL"](args, ctx),
+  "MODE.SNGL": (args, ctx) => {
+    const nums = ctx.numbers(args);
+    if (isErr(nums)) return nums;
+    const counts = new Map<number, number>();
+    let best: number | null = null;
+    let bestN = 1;
+    for (const x of nums) {
+      const c = (counts.get(x) ?? 0) + 1;
+      counts.set(x, c);
+      if (c > bestN) {
+        bestN = c;
+        best = x;
+      }
+    }
+    return best === null ? ERR.na : best;
+  },
+  PERCENTILE: (args, ctx) => FUNCTIONS["PERCENTILE.INC"](args, ctx),
+  "PERCENTILE.INC": (args, ctx) => {
+    const nums = numsOf(ctx, args[0]);
+    const k = argNum(ctx, args[1]);
+    if (isErr(nums)) return nums;
+    return isErr(k) ? k : percentileInc(nums, k);
+  },
+  "PERCENTILE.EXC": (args, ctx) => {
+    const nums = numsOf(ctx, args[0]);
+    const k = argNum(ctx, args[1]);
+    if (isErr(nums)) return nums;
+    return isErr(k) ? k : percentileExc(nums, k);
+  },
+  QUARTILE: (args, ctx) => FUNCTIONS["QUARTILE.INC"](args, ctx),
+  "QUARTILE.INC": (args, ctx) => {
+    const nums = numsOf(ctx, args[0]);
+    const q = argNum(ctx, args[1]);
+    if (isErr(nums)) return nums;
+    if (isErr(q)) return q;
+    const qq = Math.trunc(q);
+    return qq < 0 || qq > 4 ? ERR.num : percentileInc(nums, qq / 4);
+  },
+  "QUARTILE.EXC": (args, ctx) => {
+    const nums = numsOf(ctx, args[0]);
+    const q = argNum(ctx, args[1]);
+    if (isErr(nums)) return nums;
+    if (isErr(q)) return q;
+    const qq = Math.trunc(q);
+    return qq < 1 || qq > 3 ? ERR.num : percentileExc(nums, qq / 4);
+  },
+  PERCENTRANK: (args, ctx) => FUNCTIONS["PERCENTRANK.INC"](args, ctx),
+  "PERCENTRANK.INC": (args, ctx) => {
+    const nums = numsOf(ctx, args[0]);
+    const x = argNum(ctx, args[1]);
+    const sig = optNum(ctx, args[2], 3);
+    if (isErr(nums)) return nums;
+    const e = firstErr(x, sig);
+    if (e) return e;
+    const s = [...nums].sort((a, b) => a - b);
+    const xv = x as number;
+    if (!s.length || xv < s[0] || xv > s[s.length - 1]) return ERR.na;
+    let r: number;
+    const i = s.findIndex((v) => v >= xv);
+    if (s[i] === xv) r = s.filter((v) => v < xv).length / (s.length - 1);
+    else r = (i - 1 + (xv - s[i - 1]) / (s[i] - s[i - 1])) / (s.length - 1);
+    const f = 10 ** Math.trunc(sig as number);
+    return Math.floor(r * f) / f;
+  },
+  "RANK.AVG": (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const nums = numsOf(ctx, args[1]);
+    const order = optNum(ctx, args[2], 0);
+    if (isErr(nums)) return nums;
+    const e = firstErr(x, order);
+    if (e) return e;
+    if (!nums.includes(x as number)) return ERR.na;
+    const before = nums.filter((v) => (order ? v < (x as number) : v > (x as number))).length;
+    const same = nums.filter((v) => v === x).length;
+    return before + (same + 1) / 2;
+  },
+  GEOMEAN: (args, ctx) => {
+    const nums = ctx.numbers(args);
+    if (isErr(nums)) return nums;
+    if (!nums.length || nums.some((x) => x <= 0)) return ERR.num;
+    return Math.exp(nums.reduce((a, b) => a + Math.log(b), 0) / nums.length);
+  },
+  HARMEAN: (args, ctx) => {
+    const nums = ctx.numbers(args);
+    if (isErr(nums)) return nums;
+    if (!nums.length || nums.some((x) => x <= 0)) return ERR.num;
+    return nums.length / nums.reduce((a, b) => a + 1 / b, 0);
+  },
+  AVEDEV: (args, ctx) => {
+    const nums = ctx.numbers(args);
+    if (isErr(nums)) return nums;
+    if (!nums.length) return ERR.num;
+    const m = mean(nums);
+    return nums.reduce((a, b) => a + Math.abs(b - m), 0) / nums.length;
+  },
+  DEVSQ: (args, ctx) => {
+    const nums = ctx.numbers(args);
+    if (isErr(nums)) return nums;
+    if (!nums.length) return ERR.num;
+    const m = mean(nums);
+    return nums.reduce((a, b) => a + (b - m) ** 2, 0);
+  },
+  TRIMMEAN: (args, ctx) => {
+    const nums = numsOf(ctx, args[0]);
+    const p = argNum(ctx, args[1]);
+    if (isErr(nums)) return nums;
+    if (isErr(p)) return p;
+    if (p < 0 || p >= 1) return ERR.num;
+    const cut = Math.floor((nums.length * p) / 2);
+    const s = [...nums].sort((a, b) => a - b).slice(cut, nums.length - cut);
+    return s.length ? mean(s) : ERR.num;
+  },
+  MAXA: (args, ctx) => {
+    const vs = ctx.values(args).filter(({ v }) => v !== null);
+    const nums = vs.map(({ v }) => (typeof v === "number" ? v : typeof v === "boolean" ? Number(v) : 0));
+    return nums.length ? Math.max(...nums) : 0;
+  },
+  MINA: (args, ctx) => {
+    const vs = ctx.values(args).filter(({ v }) => v !== null);
+    const nums = vs.map(({ v }) => (typeof v === "number" ? v : typeof v === "boolean" ? Number(v) : 0));
+    return nums.length ? Math.min(...nums) : 0;
+  },
+  CORREL: (args, ctx) => {
+    const p = pairs(ctx, args[0], args[1]);
+    if (isErr(p)) return p;
+    if (p[0].length < 2) return ERR.div0;
+    const r = regression(p[0], p[1]);
+    return r.sxx && r.syy ? r.sxy / Math.sqrt(r.sxx * r.syy) : ERR.div0;
+  },
+  PEARSON: (args, ctx) => FUNCTIONS.CORREL(args, ctx),
+  RSQ: (args, ctx) => {
+    const c = FUNCTIONS.CORREL(args, ctx);
+    return typeof c === "number" ? c * c : c;
+  },
+  COVAR: (args, ctx) => FUNCTIONS["COVARIANCE.P"](args, ctx),
+  "COVARIANCE.P": (args, ctx) => {
+    const p = pairs(ctx, args[0], args[1]);
+    if (isErr(p)) return p;
+    if (!p[0].length) return ERR.div0;
+    return regression(p[0], p[1]).sxy / p[0].length;
+  },
+  "COVARIANCE.S": (args, ctx) => {
+    const p = pairs(ctx, args[0], args[1]);
+    if (isErr(p)) return p;
+    if (p[0].length < 2) return ERR.div0;
+    return regression(p[0], p[1]).sxy / (p[0].length - 1);
+  },
+  SLOPE: (args, ctx) => {
+    const p = pairs(ctx, args[1], args[0]);
+    if (isErr(p)) return p;
+    const r = regression(p[0], p[1]);
+    return r.sxx ? r.sxy / r.sxx : ERR.div0;
+  },
+  INTERCEPT: (args, ctx) => {
+    const p = pairs(ctx, args[1], args[0]);
+    if (isErr(p)) return p;
+    const r = regression(p[0], p[1]);
+    return r.sxx ? r.my - (r.sxy / r.sxx) * r.mx : ERR.div0;
+  },
+  FORECAST: (args, ctx) => FUNCTIONS["FORECAST.LINEAR"](args, ctx),
+  "FORECAST.LINEAR": (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    if (isErr(x)) return x;
+    const p = pairs(ctx, args[2], args[1]);
+    if (isErr(p)) return p;
+    const r = regression(p[0], p[1]);
+    return r.sxx ? r.my + (r.sxy / r.sxx) * (x - r.mx) : ERR.div0;
+  },
+  STANDARDIZE: (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const m = argNum(ctx, args[1]);
+    const sd = argNum(ctx, args[2]);
+    const e = firstErr(x, m, sd);
+    if (e) return e;
+    return (sd as number) <= 0 ? ERR.num : ((x as number) - (m as number)) / (sd as number);
+  },
+  "NORM.S.DIST": (args, ctx) => {
+    const z = argNum(ctx, args[0]);
+    if (isErr(z)) return z;
+    const cum = args[1] ? toBool(ctx.scalar(args[1])) : true;
+    if (isErr(cum)) return cum;
+    return cum ? normCdf(z) : Math.exp((-z * z) / 2) / Math.sqrt(2 * Math.PI);
+  },
+  NORMSDIST: (args, ctx) => normCdf(argNum(ctx, args[0]) as number),
+  "NORM.DIST": (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const m = argNum(ctx, args[1]);
+    const sd = argNum(ctx, args[2]);
+    const e = firstErr(x, m, sd);
+    if (e) return e;
+    if ((sd as number) <= 0) return ERR.num;
+    const cum = toBool(ctx.scalar(args[3]));
+    if (isErr(cum)) return cum;
+    const z = ((x as number) - (m as number)) / (sd as number);
+    return cum ? normCdf(z) : Math.exp((-z * z) / 2) / ((sd as number) * Math.sqrt(2 * Math.PI));
+  },
+  NORMDIST: (args, ctx) => FUNCTIONS["NORM.DIST"](args, ctx),
+  "NORM.S.INV": num1((p) => (p <= 0 || p >= 1 ? ERR.num : normInv(p))),
+  NORMSINV: num1((p) => (p <= 0 || p >= 1 ? ERR.num : normInv(p))),
+  "NORM.INV": (args, ctx) => {
+    const p = argNum(ctx, args[0]);
+    const m = argNum(ctx, args[1]);
+    const sd = argNum(ctx, args[2]);
+    const e = firstErr(p, m, sd);
+    if (e) return e;
+    if ((p as number) <= 0 || (p as number) >= 1 || (sd as number) <= 0) return ERR.num;
+    return (m as number) + (sd as number) * normInv(p as number);
+  },
+  NORMINV: (args, ctx) => FUNCTIONS["NORM.INV"](args, ctx),
+  "CONFIDENCE.NORM": (args, ctx) => {
+    const a = argNum(ctx, args[0]);
+    const sd = argNum(ctx, args[1]);
+    const n = argNum(ctx, args[2]);
+    const e = firstErr(a, sd, n);
+    if (e) return e;
+    return normInv(1 - (a as number) / 2) * ((sd as number) / Math.sqrt(n as number));
+  },
+  CONFIDENCE: (args, ctx) => FUNCTIONS["CONFIDENCE.NORM"](args, ctx),
+  FREQUENCY: (args, ctx) => {
+    const data = numsOf(ctx, args[0]);
+    const bins = numsOf(ctx, args[1]);
+    if (isErr(data)) return data;
+    if (isErr(bins)) return bins;
+    const b = [...bins].sort((x, y) => x - y);
+    const out = new Array(b.length + 1).fill(0);
+    for (const x of data) {
+      const i = b.findIndex((v) => x <= v);
+      out[i < 0 ? b.length : i]++;
+    }
+    return toMatrix(out.map((n) => [n]));
+  },
+  // ── 글 ──
+  TEXTBEFORE: (args, ctx) => textSplitAt(args, ctx, true),
+  TEXTAFTER: (args, ctx) => textSplitAt(args, ctx, false),
+  TEXTSPLIT: (args, ctx) => {
+    const t = toText(ctx.scalar(args[0]));
+    const col = args[1] && args[1].k !== "missing" ? toText(ctx.scalar(args[1])) : "";
+    const row = args[2] && args[2].k !== "missing" ? toText(ctx.scalar(args[2])) : "";
+    const ignore = args[3] ? toBool(ctx.scalar(args[3])) === true : false;
+    const rows = (row ? t.split(row) : [t]).map((r) => (col ? r.split(col) : [r]).filter((x) => !ignore || x !== ""));
+    const w = Math.max(...rows.map((r) => r.length));
+    return toMatrix(rows.map((r) => Array.from({ length: w }, (_, i) => (r[i] ?? ERR.na) as Scalar)));
+  },
+  UNICHAR: num1((x) => (x < 1 ? ERR.value : (String.fromCodePoint(Math.trunc(x)) as unknown as number))),
+  UNICODE: (args, ctx) => {
+    const s = toText(ctx.scalar(args[0]));
+    return s ? (s.codePointAt(0) ?? ERR.value) : ERR.value;
+  },
+  CLEAN: (args, ctx) => toText(ctx.scalar(args[0])).replace(/[\x00-\x1f]/g, ""),
+  NUMBERVALUE: (args, ctx) => {
+    let s = toText(ctx.scalar(args[0])).replace(/\s/g, "");
+    const dec = args[1] ? toText(ctx.scalar(args[1])) : ".";
+    const grp = args[2] ? toText(ctx.scalar(args[2])) : ",";
+    s = s.split(grp).join("").replace(dec, ".");
+    const pct = (s.match(/%/g) ?? []).length;
+    const n = Number(s.replace(/%/g, ""));
+    return Number.isFinite(n) ? n / 100 ** pct : ERR.value;
+  },
+  DOLLAR: (args, ctx) => {
+    const x = argNum(ctx, args[0]);
+    const d = optNum(ctx, args[1], 2);
+    const e = firstErr(x, d);
+    if (e) return e;
+    const dd = Math.max(0, Math.trunc(d as number));
+    return formatNumber(roundTo(x as number, Math.trunc(d as number), "round"), `"₩"#,##0${dd ? "." + "0".repeat(dd) : ""}`).text;
+  },
+  LENB: (args, ctx) => [...toText(ctx.scalar(args[0]))].reduce((a, ch) => a + (ch.charCodeAt(0) > 255 ? 2 : 1), 0),
+  VALUETOTEXT: (args, ctx) => toText(ctx.scalar(args[0])),
+  // ── 날짜 ──
+  WEEKNUM: (args, ctx) => {
+    const d = argNum(ctx, args[0]);
+    const type = optNum(ctx, args[1], 1);
+    const e = firstErr(d, type);
+    if (e) return e;
+    if (type === 21) return FUNCTIONS.ISOWEEKNUM(args.slice(0, 1), ctx);
+    const tp = type as number;
+    const startDay = tp === 2 || tp === 11 ? 1 : tp >= 12 && tp <= 17 ? tp - 10 : 0; // 0=일 1=월 …
+    const [y] = serialToParts(Math.floor(d as number), ctx.host.date1904);
+    const jan1 = dateToSerial(y, 1, 1, ctx.host.date1904);
+    const wdJan1 = serialToParts(jan1, ctx.host.date1904)[3];
+    const offset = (wdJan1 - startDay + 7) % 7;
+    return Math.floor((Math.floor(d as number) - jan1 + offset) / 7) + 1;
+  },
+  ISOWEEKNUM: (args, ctx) => {
+    const d = argNum(ctx, args[0]);
+    if (isErr(d)) return d;
+    const serial = Math.floor(d);
+    const wd = monFirst(ctx, serial); // 월=0
+    const thursday = serial - wd + 3;
+    const [y] = serialToParts(thursday, ctx.host.date1904);
+    const jan1 = dateToSerial(y, 1, 1, ctx.host.date1904);
+    return Math.floor((thursday - jan1) / 7) + 1;
+  },
+  WORKDAY: (args, ctx) => {
+    const s = argNum(ctx, args[0]);
+    const n = argNum(ctx, args[1]);
+    const e = firstErr(s, n);
+    if (e) return e;
+    return workday(ctx, s as number, n as number, [false, false, false, false, false, true, true], holidaysOf(ctx, args[2]));
+  },
+  "WORKDAY.INTL": (args, ctx) => {
+    const s = argNum(ctx, args[0]);
+    const n = argNum(ctx, args[1]);
+    const e = firstErr(s, n);
+    if (e) return e;
+    const w = weekendMask(ctx, args[2]);
+    if (isErr(w)) return w;
+    if (w.every(Boolean)) return ERR.value;
+    return workday(ctx, s as number, n as number, w, holidaysOf(ctx, args[3]));
+  },
+  "NETWORKDAYS.INTL": (args, ctx) => {
+    const a = argNum(ctx, args[0]);
+    const b = argNum(ctx, args[1]);
+    const e = firstErr(a, b);
+    if (e) return e;
+    const w = weekendMask(ctx, args[2]);
+    if (isErr(w)) return w;
+    return netdays(ctx, a as number, b as number, w, holidaysOf(ctx, args[3]));
+  },
+  DAYS360: (args, ctx) => {
+    const a = dateParts(ctx, args[0]);
+    const b = dateParts(ctx, args[1]);
+    if (isErr(a)) return a;
+    if (isErr(b)) return b;
+    const eu = args[2] ? toBool(ctx.scalar(args[2])) === true : false;
+    let [y1, m1, d1] = a;
+    let [y2, m2, d2] = b;
+    if (eu) {
+      if (d1 === 31) d1 = 30;
+      if (d2 === 31) d2 = 30;
+    } else {
+      if (d1 === 31) d1 = 30;
+      if (d2 === 31 && d1 >= 30) d2 = 30;
+    }
+    void y1;
+    void y2;
+    return (b[0] - a[0]) * 360 + (m2 - m1) * 30 + (d2 - d1);
+  },
+  YEARFRAC: (args, ctx) => {
+    const a = argNum(ctx, args[0]);
+    const b = argNum(ctx, args[1]);
+    const basis = optNum(ctx, args[2], 0);
+    const e = firstErr(a, b, basis);
+    if (e) return e;
+    const [s, t] = (a as number) <= (b as number) ? [a as number, b as number] : [b as number, a as number];
+    switch (Math.trunc(basis as number)) {
+      case 1: {
+        const ys = serialToParts(s, ctx.host.date1904)[0];
+        const ye = serialToParts(t, ctx.host.date1904)[0];
+        let days = 0;
+        for (let y = ys; y <= ye; y++) days += y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0) ? 366 : 365;
+        return (t - s) / (days / (ye - ys + 1));
+      }
+      case 2:
+        return (t - s) / 360;
+      case 3:
+        return (t - s) / 365;
+      case 4:
+      case 0: {
+        const d = FUNCTIONS.DAYS360([{ k: "num", v: s } as Node, { k: "num", v: t } as Node, { k: "bool", v: basis === 4 } as Node], ctx);
+        return typeof d === "number" ? d / 360 : d;
+      }
+    }
+    return ERR.num;
+  },
+  TIMEVALUE: (args, ctx) => {
+    const s = toText(ctx.scalar(args[0])).trim();
+    const m = /(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|오전|오후)?/i.exec(s);
+    if (!m) return ERR.value;
+    let h = Number(m[1]);
+    const ap = m[4]?.toUpperCase();
+    if ((ap === "PM" || ap === "오후") && h < 12) h += 12;
+    if ((ap === "AM" || ap === "오전") && h === 12) h = 0;
+    return (h * 3600 + Number(m[2]) * 60 + Number(m[3] ?? 0)) / 86400;
+  },
+  // ── 찾기 · 참조 ──
+  INDIRECT: (args, ctx) => {
+    const t = toText(ctx.scalar(args[0])).trim();
+    try {
+      return ctx.eval(parse(t));
+    } catch {
+      return ERR.ref;
+    }
+  },
+  ADDRESS: (args, ctx) => {
+    const r = argNum(ctx, args[0]);
+    const c = argNum(ctx, args[1]);
+    const abs = optNum(ctx, args[2], 1);
+    const e = firstErr(r, c, abs);
+    if (e) return e;
+    const a1 = args[3] && args[3].k !== "missing" ? toBool(ctx.scalar(args[3])) !== false : true;
+    const sheet = args[4] && args[4].k !== "missing" ? toText(ctx.scalar(args[4])) : "";
+    const ab = Math.trunc(abs as number);
+    const rr = Math.trunc(r as number);
+    const cc = Math.trunc(c as number);
+    if (rr < 1 || cc < 1) return ERR.value;
+    const absR = ab === 1 || ab === 2;
+    const absC = ab === 1 || ab === 3;
+    const ref = a1 ? `${absC ? "$" : ""}${colName(cc - 1)}${absR ? "$" : ""}${rr}` : `R${absR ? rr : `[${rr}]`}C${absC ? cc : `[${cc}]`}`;
+    return sheet ? `${/^[A-Za-z_][\w.]*$/.test(sheet) ? sheet : `'${sheet}'`}!${ref}` : ref;
+  },
+  HYPERLINK: (args, ctx) => {
+    const v = args[1] && args[1].k !== "missing" ? ctx.scalar(args[1]) : ctx.scalar(args[0]);
+    return v;
+  },
+  XMATCH: (args, ctx) => {
+    const key = ctx.scalar(args[0]);
+    const g = ctx.grid(args[1]);
+    if (isErr(g)) return g;
+    const mode = optNum(ctx, args[2], 0);
+    const dir = optNum(ctx, args[3], 1);
+    const e = firstErr(mode, dir);
+    if (e) return e;
+    const list = g.length === 1 ? g[0] : g.map((r) => r[0]);
+    const idx = list.map((_, i) => i);
+    if ((dir as number) < 0) idx.reverse();
+    let best = -1;
+    for (const i of idx) {
+      const v = list[i];
+      const c = compare(v, key);
+      if (mode === 2 ? typeof key === "string" && criteria(key)(v) : c === 0 && v !== null) {
+        best = i;
+        break;
+      }
+      if (mode === -1 && c < 0 && v !== null && (best < 0 || compare(v, list[best]) > 0)) best = i;
+      if (mode === 1 && c > 0 && v !== null && (best < 0 || compare(v, list[best]) < 0)) best = i;
+    }
+    return best < 0 ? ERR.na : best + 1;
+  },
+  TRANSPOSE: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    return toMatrix((g[0] ?? []).map((_, c) => g.map((row) => row[c])));
+  },
+  // ── 동적 배열 ──
+  SEQUENCE: (args, ctx) => {
+    const rows = optNum(ctx, args[0], 1);
+    const cols = optNum(ctx, args[1], 1);
+    const start = optNum(ctx, args[2], 1);
+    const step = optNum(ctx, args[3], 1);
+    const e = firstErr(rows, cols, start, step);
+    if (e) return e;
+    const R = Math.trunc(rows as number);
+    const C = Math.trunc(cols as number);
+    if (R < 1 || C < 1 || R * C > 100000) return ERR.value;
+    return toMatrix(Array.from({ length: R }, (_, r) => Array.from({ length: C }, (_, c) => (start as number) + (r * C + c) * (step as number))));
+  },
+  RANDARRAY: (args, ctx) => {
+    const rows = optNum(ctx, args[0], 1);
+    const cols = optNum(ctx, args[1], 1);
+    const lo = optNum(ctx, args[2], 0);
+    const hi = optNum(ctx, args[3], 1);
+    const e = firstErr(rows, cols, lo, hi);
+    if (e) return e;
+    const whole = args[4] ? toBool(ctx.scalar(args[4])) === true : false;
+    const R = Math.trunc(rows as number);
+    const C = Math.trunc(cols as number);
+    if (R < 1 || C < 1 || R * C > 100000) return ERR.value;
+    const one = () => (whole ? Math.floor((lo as number) + Math.random() * ((hi as number) - (lo as number) + 1)) : (lo as number) + Math.random() * ((hi as number) - (lo as number)));
+    return toMatrix(Array.from({ length: R }, () => Array.from({ length: C }, one)));
+  },
+  FILTER: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    const inc = ctx.grid(args[1]);
+    if (isErr(g)) return g;
+    if (isErr(inc)) return inc;
+    const keep = (v: Scalar) => (typeof v === "boolean" ? v : typeof v === "number" ? v !== 0 : false);
+    let out: Scalar[][];
+    if (inc.length === g.length && (inc[0]?.length ?? 0) === 1) out = g.filter((_, r) => keep(inc[r][0]));
+    else if (inc.length === 1 && inc[0].length === (g[0]?.length ?? 0)) out = g.map((row) => row.filter((_, c) => keep(inc[0][c])));
+    else return ERR.value;
+    if (!out.length || !out[0].length) return args[2] && args[2].k !== "missing" ? ctx.eval(args[2]) : { e: "#CALC!" };
+    return toMatrix(out);
+  },
+  UNIQUE: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const byCol = args[1] ? toBool(ctx.scalar(args[1])) === true : false;
+    const once = args[2] ? toBool(ctx.scalar(args[2])) === true : false;
+    const lines = byCol ? (g[0] ?? []).map((_, c) => g.map((r) => r[c])) : g;
+    const key = (l: Scalar[]) => l.map((v) => (typeof v === "string" ? v.toLowerCase() : JSON.stringify(v))).join("\u0001");
+    const counts = new Map<string, number>();
+    for (const l of lines) counts.set(key(l), (counts.get(key(l)) ?? 0) + 1);
+    const seen = new Set<string>();
+    const out = lines.filter((l) => {
+      const k = key(l);
+      if (once) return counts.get(k) === 1;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    if (!out.length) return { e: "#CALC!" };
+    return toMatrix(byCol ? (out[0] ?? []).map((_, r) => out.map((l) => l[r])) : out);
+  },
+  SORT: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const idx = optNum(ctx, args[1], 1);
+    const order = optNum(ctx, args[2], 1);
+    const e = firstErr(idx, order);
+    if (e) return e;
+    const byCol = args[3] ? toBool(ctx.scalar(args[3])) === true : false;
+    const k = Math.trunc(idx as number) - 1;
+    const sign = (order as number) < 0 ? -1 : 1;
+    if (byCol) {
+      const cols = (g[0] ?? []).map((_, c) => g.map((r) => r[c]));
+      cols.sort((a, b) => sign * sortCmp(a[k], b[k]));
+      return toMatrix(g.map((_, r) => cols.map((col) => col[r])));
+    }
+    return toMatrix([...g].sort((a, b) => sign * sortCmp(a[k], b[k])));
+  },
+  SORTBY: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const keys: { g: Scalar[][]; sign: number }[] = [];
+    for (let i = 1; i < args.length; i += 2) {
+      const kg = ctx.grid(args[i]);
+      if (isErr(kg)) return kg;
+      const o = optNum(ctx, args[i + 1], 1);
+      if (isErr(o)) return o;
+      keys.push({ g: kg, sign: o < 0 ? -1 : 1 });
+    }
+    const order = g.map((_, r) => r);
+    order.sort((a, b) => {
+      for (const k of keys) {
+        const c = sortCmp(k.g[a]?.[0] ?? null, k.g[b]?.[0] ?? null);
+        if (c) return k.sign * c;
+      }
+      return a - b;
+    });
+    return toMatrix(order.map((r) => g[r]));
+  },
+  CHOOSECOLS: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const w = g[0]?.length ?? 0;
+    const cols: number[] = [];
+    for (const a of args.slice(1)) {
+      const n = argNum(ctx, a);
+      if (isErr(n)) return n;
+      const c = n < 0 ? w + n : n - 1;
+      if (c < 0 || c >= w) return ERR.value;
+      cols.push(c);
+    }
+    return toMatrix(g.map((row) => cols.map((c) => row[c])));
+  },
+  CHOOSEROWS: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const rows: Scalar[][] = [];
+    for (const a of args.slice(1)) {
+      const n = argNum(ctx, a);
+      if (isErr(n)) return n;
+      const r = n < 0 ? g.length + n : n - 1;
+      if (r < 0 || r >= g.length) return ERR.value;
+      rows.push(g[r]);
+    }
+    return toMatrix(rows);
+  },
+  TAKE: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const r = optNum(ctx, args[1], g.length);
+    const c = optNum(ctx, args[2], g[0]?.length ?? 0);
+    const e = firstErr(r, c);
+    if (e) return e;
+    const rows = (r as number) >= 0 ? g.slice(0, r as number) : g.slice(r as number);
+    return toMatrix(rows.map((row) => ((c as number) >= 0 ? row.slice(0, c as number) : row.slice(c as number))));
+  },
+  DROP: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const r = optNum(ctx, args[1], 0);
+    const c = optNum(ctx, args[2], 0);
+    const e = firstErr(r, c);
+    if (e) return e;
+    const rows = (r as number) >= 0 ? g.slice(r as number) : g.slice(0, r as number);
+    return toMatrix(rows.map((row) => ((c as number) >= 0 ? row.slice(c as number) : row.slice(0, c as number))));
+  },
+  VSTACK: (args, ctx) => {
+    const gs: Scalar[][][] = [];
+    for (const a of args) {
+      const g = ctx.grid(a);
+      if (isErr(g)) return g;
+      gs.push(g);
+    }
+    const w = Math.max(...gs.map((g) => g[0]?.length ?? 0));
+    return toMatrix(gs.flatMap((g) => g.map((row) => Array.from({ length: w }, (_, i) => (i < row.length ? row[i] : ERR.na)))));
+  },
+  HSTACK: (args, ctx) => {
+    const gs: Scalar[][][] = [];
+    for (const a of args) {
+      const g = ctx.grid(a);
+      if (isErr(g)) return g;
+      gs.push(g);
+    }
+    const h = Math.max(...gs.map((g) => g.length));
+    return toMatrix(Array.from({ length: h }, (_, r) => gs.flatMap((g) => (g[r] ? g[r] : Array.from({ length: g[0]?.length ?? 0 }, () => ERR.na as Scalar)))));
+  },
+  TOCOL: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const ignore = optNum(ctx, args[1], 0);
+    const flat = g.flat().filter((v) => !((ignore === 1 || ignore === 3) && v === null) && !((ignore === 2 || ignore === 3) && isErr(v)));
+    return toMatrix(flat.map((v) => [v]));
+  },
+  TOROW: (args, ctx) => {
+    const g = ctx.grid(args[0]);
+    if (isErr(g)) return g;
+    const ignore = optNum(ctx, args[1], 0);
+    const flat = g.flat().filter((v) => !((ignore === 1 || ignore === 3) && v === null) && !((ignore === 2 || ignore === 3) && isErr(v)));
+    return toMatrix([flat]);
+  },
+  // ── 정보 ──
+  ISREF: (args) => ["ref", "range"].includes(args[0]?.k ?? ""),
+  TYPE: (args, ctx) => {
+    const v = ctx.eval(args[0]);
+    if (isMatrix(v)) return 64;
+    if (typeof v === "number") return 1;
+    if (typeof v === "string") return 2;
+    if (typeof v === "boolean") return 4;
+    if (isErr(v)) return 16;
+    return 1;
+  },
+  "ERROR.TYPE": (args, ctx) => {
+    const v = ctx.scalar(args[0]);
+    const codes: Record<string, number> = { "#NULL!": 1, "#DIV/0!": 2, "#VALUE!": 3, "#REF!": 4, "#NAME?": 5, "#NUM!": 6, "#N/A": 7, "#GETTING_DATA": 8, "#SPILL!": 9, "#CALC!": 14 };
+    return isErr(v) ? (codes[v.e] ?? ERR.na) : ERR.na;
+  },
+  SHEET: (args, ctx) => {
+    if (!args[0]) return ctx.sheet + 1;
+    if (args[0].k === "ref" || args[0].k === "range") {
+      const a = ctx.area(args[0]);
+      return isErr(a) ? a : a.sheet + 1;
+    }
+    const i = ctx.host.sheetIndex(toText(ctx.scalar(args[0])));
+    return i < 0 ? ERR.na : i + 1;
+  },
+  // ── 재무 ──
+  FV: (args, ctx) => {
+    const [r, n, p, pv, t] = [argNum(ctx, args[0]), argNum(ctx, args[1]), argNum(ctx, args[2]), optNum(ctx, args[3], 0), optNum(ctx, args[4], 0)];
+    const e = firstErr(r, n, p, pv, t);
+    if (e) return e;
+    return fvOf(r as number, n as number, p as number, pv as number, t as number);
+  },
+  PV: (args, ctx) => {
+    const [r, n, p, fv, t] = [argNum(ctx, args[0]), argNum(ctx, args[1]), argNum(ctx, args[2]), optNum(ctx, args[3], 0), optNum(ctx, args[4], 0)];
+    const e = firstErr(r, n, p, fv, t);
+    if (e) return e;
+    const rr = r as number;
+    if (rr === 0) return -((p as number) * (n as number) + (fv as number));
+    const pow = (1 + rr) ** (n as number);
+    return -((fv as number) + ((p as number) * (1 + rr * (t as number)) * (pow - 1)) / rr) / pow;
+  },
+  NPER: (args, ctx) => {
+    const [r, p, pv, fv, t] = [argNum(ctx, args[0]), argNum(ctx, args[1]), argNum(ctx, args[2]), optNum(ctx, args[3], 0), optNum(ctx, args[4], 0)];
+    const e = firstErr(r, p, pv, fv, t);
+    if (e) return e;
+    const rr = r as number;
+    if (rr === 0) return (p as number) === 0 ? ERR.num : -((pv as number) + (fv as number)) / (p as number);
+    const a = (p as number) * (1 + rr * (t as number));
+    const v = Math.log((a - (fv as number) * rr) / (a + (pv as number) * rr)) / Math.log(1 + rr);
+    return Number.isFinite(v) ? v : ERR.num;
+  },
+  RATE: (args, ctx) => {
+    const [n, p, pv, fv, t, g] = [argNum(ctx, args[0]), argNum(ctx, args[1]), argNum(ctx, args[2]), optNum(ctx, args[3], 0), optNum(ctx, args[4], 0), optNum(ctx, args[5], 0.1)];
+    const e = firstErr(n, p, pv, fv, t, g);
+    if (e) return e;
+    return solve((r) => (Math.abs(r) < 1e-12 ? (pv as number) + (p as number) * (n as number) + (fv as number) : (pv as number) * (1 + r) ** (n as number) + ((p as number) * (1 + r * (t as number)) * ((1 + r) ** (n as number) - 1)) / r + (fv as number)), g as number);
+  },
+  NPV: (args, ctx) => {
+    const r = argNum(ctx, args[0]);
+    if (isErr(r)) return r;
+    const nums = ctx.numbers(args.slice(1));
+    if (isErr(nums)) return nums;
+    return nums.reduce((a, v, i) => a + v / (1 + r) ** (i + 1), 0);
+  },
+  IRR: (args, ctx) => {
+    const nums = numsOf(ctx, args[0]);
+    const g = optNum(ctx, args[1], 0.1);
+    if (isErr(nums)) return nums;
+    if (isErr(g)) return g;
+    if (!nums.some((x) => x > 0) || !nums.some((x) => x < 0)) return ERR.num;
+    return solve((r) => nums.reduce((a, v, i) => a + v / (1 + r) ** i, 0), g);
+  },
+  XNPV: (args, ctx) => {
+    const r = argNum(ctx, args[0]);
+    const v = numsOf(ctx, args[1]);
+    const d = numsOf(ctx, args[2]);
+    if (isErr(r)) return r;
+    if (isErr(v)) return v;
+    if (isErr(d)) return d;
+    if (v.length !== d.length) return ERR.num;
+    return v.reduce((a, x, i) => a + x / (1 + r) ** ((d[i] - d[0]) / 365), 0);
+  },
+  XIRR: (args, ctx) => {
+    const v = numsOf(ctx, args[0]);
+    const d = numsOf(ctx, args[1]);
+    const g = optNum(ctx, args[2], 0.1);
+    if (isErr(v)) return v;
+    if (isErr(d)) return d;
+    if (isErr(g)) return g;
+    if (v.length !== d.length) return ERR.num;
+    return solve((r) => v.reduce((a, x, i) => a + x / (1 + r) ** ((d[i] - d[0]) / 365), 0), g);
+  },
+  IPMT: (args, ctx) => {
+    const [r, per, n, pv, fv, t] = [argNum(ctx, args[0]), argNum(ctx, args[1]), argNum(ctx, args[2]), argNum(ctx, args[3]), optNum(ctx, args[4], 0), optNum(ctx, args[5], 0)];
+    const e = firstErr(r, per, n, pv, fv, t);
+    if (e) return e;
+    if ((per as number) < 1 || (per as number) > (n as number)) return ERR.num;
+    const rr = r as number;
+    const pmt = pmtOf(rr, n as number, pv as number, fv as number, t as number);
+    let ip = fvOf(rr, (per as number) - 1, pmt, pv as number, t as number) * rr;
+    if (t === 1) ip = (per as number) === 1 ? 0 : (fvOf(rr, (per as number) - 2, pmt, pv as number, 1) - pmt) * rr;
+    return ip;
+  },
+  PPMT: (args, ctx) => {
+    const ip = FUNCTIONS.IPMT(args, ctx);
+    const pm = FUNCTIONS.PMT([args[0], args[2], args[3], args[4], args[5]].filter(Boolean) as Node[], ctx);
+    return typeof ip === "number" && typeof pm === "number" ? pm - ip : isErr(ip) ? ip : pm;
+  },
+  CUMIPMT: (args, ctx) => {
+    const [r, n, pv, s, e2, t] = args.map((a) => argNum(ctx, a));
+    const e = firstErr(r, n, pv, s, e2, t);
+    if (e) return e;
+    let total = 0;
+    for (let per = s as number; per <= (e2 as number); per++) {
+      const v = FUNCTIONS.IPMT([{ k: "num", v: r } as Node, { k: "num", v: per } as Node, { k: "num", v: n } as Node, { k: "num", v: pv } as Node, { k: "num", v: 0 } as Node, { k: "num", v: t } as Node], ctx);
+      if (typeof v !== "number") return v;
+      total += v;
+    }
+    return total;
+  },
+  CUMPRINC: (args, ctx) => {
+    const [r, n, pv, s, e2, t] = args.map((a) => argNum(ctx, a));
+    const e = firstErr(r, n, pv, s, e2, t);
+    if (e) return e;
+    const pmt = pmtOf(r as number, n as number, pv as number, 0, t as number);
+    let total = 0;
+    for (let per = s as number; per <= (e2 as number); per++) {
+      const v = FUNCTIONS.IPMT([{ k: "num", v: r } as Node, { k: "num", v: per } as Node, { k: "num", v: n } as Node, { k: "num", v: pv } as Node, { k: "num", v: 0 } as Node, { k: "num", v: t } as Node], ctx);
+      if (typeof v !== "number") return v;
+      total += pmt - v;
+    }
+    return total;
+  },
+  SLN: (args, ctx) => {
+    const [c, s, l] = args.map((a) => argNum(ctx, a));
+    const e = firstErr(c, s, l);
+    if (e) return e;
+    return l === 0 ? ERR.div0 : ((c as number) - (s as number)) / (l as number);
+  },
+  SYD: (args, ctx) => {
+    const [c, s, l, p] = args.map((a) => argNum(ctx, a));
+    const e = firstErr(c, s, l, p);
+    if (e) return e;
+    const L = l as number;
+    return (((c as number) - (s as number)) * (L - (p as number) + 1) * 2) / (L * (L + 1));
+  },
+  DDB: (args, ctx) => {
+    const [c, s, l, p] = args.slice(0, 4).map((a) => argNum(ctx, a));
+    const f = optNum(ctx, args[4], 2);
+    const e = firstErr(c, s, l, p, f);
+    if (e) return e;
+    let value = c as number;
+    let dep = 0;
+    for (let i = 1; i <= (p as number); i++) {
+      dep = Math.min(value * ((f as number) / (l as number)), Math.max(0, value - (s as number)));
+      value -= dep;
+    }
+    return dep;
+  },
+  DB: (args, ctx) => {
+    const [c, s, l, p] = args.slice(0, 4).map((a) => argNum(ctx, a));
+    const m = optNum(ctx, args[4], 12);
+    const e = firstErr(c, s, l, p, m);
+    if (e) return e;
+    const rate = roundTo(1 - ((s as number) / (c as number)) ** (1 / (l as number)), 3, "round");
+    let value = c as number;
+    let dep = 0;
+    for (let i = 1; i <= (p as number); i++) {
+      dep = i === 1 ? (value * rate * (m as number)) / 12 : i === (l as number) + 1 ? (value * rate * (12 - (m as number))) / 12 : value * rate;
+      value -= dep;
+    }
+    return dep;
+  },
+  EFFECT: (args, ctx) => {
+    const [r, n] = args.map((a) => argNum(ctx, a));
+    const e = firstErr(r, n);
+    if (e) return e;
+    const N = Math.trunc(n as number);
+    return N < 1 || (r as number) <= 0 ? ERR.num : (1 + (r as number) / N) ** N - 1;
+  },
+  NOMINAL: (args, ctx) => {
+    const [r, n] = args.map((a) => argNum(ctx, a));
+    const e = firstErr(r, n);
+    if (e) return e;
+    const N = Math.trunc(n as number);
+    return N < 1 || (r as number) <= 0 ? ERR.num : N * ((1 + (r as number)) ** (1 / N) - 1);
+  },
+} as Record<string, Fn>);
+
+function textSplitAt(args: Node[], ctx: Ctx, before: boolean): Val {
+  const t = toText(ctx.scalar(args[0]));
+  const d = toText(ctx.scalar(args[1]));
+  const n = optNum(ctx, args[2], 1);
+  if (isErr(n)) return n;
+  const nocase = args[3] ? toNum(ctx.scalar(args[3])) === 1 : false;
+  if (!d) return before ? "" : t;
+  const hay = nocase ? t.toLowerCase() : t;
+  const needle = nocase ? d.toLowerCase() : d;
+  const k = Math.trunc(n);
+  let at = -1;
+  if (k > 0) {
+    let from = 0;
+    for (let i = 0; i < k; i++) {
+      at = hay.indexOf(needle, from);
+      if (at < 0) break;
+      from = at + needle.length;
+    }
+  } else if (k < 0) {
+    let from = hay.length;
+    for (let i = 0; i < -k; i++) {
+      at = hay.lastIndexOf(needle, from);
+      if (at < 0) break;
+      from = at - 1;
+    }
+  } else return ERR.value;
+  if (at < 0) return args[5] && args[5].k !== "missing" ? ctx.scalar(args[5]) : ERR.na;
+  return before ? t.slice(0, at) : t.slice(at + d.length);
+}
+
+// LET: 이름 = 값 쌍들을 두고 마지막 식을 계산한다
+FUNCTIONS.LET = (args, ctx) => {
+  if (args.length < 3 || args.length % 2 === 0) return ERR.value;
+  const saved = ctx.locals;
+  const locals = new Map(saved ?? []);
+  ctx.locals = locals;
+  try {
+    for (let i = 0; i + 1 < args.length; i += 2) {
+      const n = args[i];
+      if (n.k !== "name") return ERR.value;
+      locals.set(n.v.toLowerCase(), ctx.eval(args[i + 1]));
+    }
+    return ctx.eval(args[args.length - 1]);
+  } finally {
+    ctx.locals = saved;
+  }
+};
+
 function lookupTable(args: Node[], ctx: Ctx, horizontal: boolean): Val {
   const key = ctx.scalar(args[0]);
   if (isErr(key)) return key;
@@ -1260,6 +2491,15 @@ export function parseFormula(src: string): Node {
   }
   if (n instanceof Error) throw n;
   return n;
+}
+
+/** 수식 하나를 계산한다 (배열 결과는 그대로: 동적 배열 넘침용) */
+export function evaluateVal(formula: string, host: EvalHost, sheet: number, row: number, col: number): Val {
+  const node = parseFormula(formula);
+  const ctx = new Ctx(host, sheet, row, col);
+  const v = ctx.eval(node);
+  // 범위 하나만 쓴 수식(=A1:A3)은 넘치게, 그 밖의 범위 참조 결과도 행렬 그대로
+  return v;
 }
 
 /** 수식 하나를 계산한다. 배열 결과는 첫 값. */

@@ -2,10 +2,11 @@
  * 통합 문서 편집 · 계산. 모델은 바꾸지 않고 새로 만든다 (되돌리기를 위해).
  */
 import { Cell, CellStyle, CellValue, ColInfo, Font, Range, Row, Sheet, Workbook } from "../../../types/sheet";
-import { evaluate, EvalHost, isErr, Scalar, Unsupported } from "./formula/eval";
+import { evaluate, evaluateVal, EvalHost, isErr, isMatrix, Scalar, Unsupported } from "./formula/eval";
 import { colIndex, colLetters, Node, parse, quoteSheet, tokenize } from "./formula/parse";
 import { adjustFormula, adjustRange, moveFormula, renameInFormula, StructChange } from "./formula/shift";
 import { dateToSerial, isDateFormat } from "./numfmt";
+import { qualifyStructRefs, TableArea } from "./formula/structured";
 
 export const MAX_ROWS = 1048576;
 export const MAX_COLS = 16384;
@@ -124,9 +125,26 @@ const sameValue = (a: CellValue, b: CellValue) => a.t === b.t && ("v" in a ? (a 
 
 // ───────── 계산 ─────────
 
+/** 결과가 여러 칸으로 넘칠 수 있는 수식 (동적 배열 함수) */
+const DYNAMIC = /\b(FILTER|SORT|SORTBY|UNIQUE|SEQUENCE|RANDARRAY|TRANSPOSE|TEXTSPLIT|VSTACK|HSTACK|TAKE|DROP|CHOOSECOLS|CHOOSEROWS|TOCOL|TOROW|FREQUENCY|MMULT)\s*\(/i;
+
+interface Anchor {
+  r: number;
+  c: number;
+  /** 지난번 넘친 범위 (셀의 array) */
+  old?: Range;
+}
+
+const inRange = (rg: Range, r: number, c: number) => r >= rg.r1 && r <= rg.r2 && c >= rg.c1 && c <= rg.c2;
+
 /** 통합 문서 계산기: 수식 셀을 필요할 때 계산하고 한 번 계산한 값은 기억한다 */
 export class Calc implements EvalHost {
   private cache = new Map<string, Scalar>();
+  /** 넘친 값 ("시트:행:열") */
+  private spillVals = new Map<string, Scalar>();
+  /** 넘침 앵커 → 넘친 범위 (막혀서 못 넘치면 null) */
+  readonly spills = new Map<string, Range | null>();
+  private anchorList = new Map<number, Anchor[]>();
   private busy = new Set<string>();
   private names = new Map<string, Node | null>();
   readonly date1904: boolean;
@@ -143,10 +161,45 @@ export class Calc implements EvalHost {
     return this.wb.sheets.findIndex((s) => s.name.toLowerCase() === n);
   }
 
+  /** 시트의 넘침 앵커 (동적 배열 수식 · 배열 수식) */
+  anchors(sheet: number): Anchor[] {
+    let list = this.anchorList.get(sheet);
+    if (list) return list;
+    list = [];
+    for (const row of this.wb.sheets[sheet]?.rows ?? [])
+      for (const cell of row.cells)
+        if (cell.formula && (cell.array || DYNAMIC.test(cell.formula))) list.push({ r: row.index, c: cell.col, old: cell.array ? parseRangeName(cell.array) ?? undefined : undefined });
+    this.anchorList.set(sheet, list);
+    return list;
+  }
+
+  /** 넘친 값이 있으면 그 값, 지난번 넘침 자리인데 이번엔 비면 null, 상관없으면 undefined */
+  private spilled(sheet: number, r: number, c: number, cell: Cell | undefined): Scalar | undefined {
+    const list = this.anchors(sheet);
+    if (!list.length || cell?.pinned) return undefined;
+    for (const a of list) {
+      if (a.r > r || a.c > c || (a.r === r && a.c === c)) continue;
+      this.cell(sheet, a.r, a.c);
+      const v = this.spillVals.get(`${sheet}:${r}:${c}`);
+      if (v !== undefined) return v;
+    }
+    if (cell && list.some((a) => a.old && inRange(a.old, r, c) && !(a.r === r && a.c === c))) return null;
+    return undefined;
+  }
+
+  /** 넘친 값 (recalc가 모델에 옮겨 쓴다) */
+  spillValue(sheet: number, r: number, c: number): Scalar | undefined {
+    return this.spillVals.get(`${sheet}:${r}:${c}`);
+  }
+
   cell(sheet: number, r: number, c: number): Scalar {
     const s = this.wb.sheets[sheet];
     if (!s) return { e: "#REF!" };
     const cell = getCell(s, r, c);
+    if (!cell?.formula) {
+      const sp = this.spilled(sheet, r, c, cell);
+      if (sp !== undefined) return sp;
+    }
     if (!cell) return null;
     if (!cell.formula) return cell.value.t === "empty" ? null : toScalar(cell.value);
     const key = `${sheet}:${r}:${c}`;
@@ -156,7 +209,8 @@ export class Calc implements EvalHost {
     this.busy.add(key);
     let v: Scalar;
     try {
-      v = evaluate(cell.formula, this, sheet, r, c);
+      if (cell.array || DYNAMIC.test(cell.formula)) v = this.spill(s, sheet, r, c, cell, evaluateVal(cell.formula, this, sheet, r, c));
+      else v = evaluate(cell.formula, this, sheet, r, c);
       if (v === null) v = 0;
     } catch (e) {
       // 모르는 함수 · 읽을 수 없는 수식: 파일에 저장된 값
@@ -165,6 +219,42 @@ export class Calc implements EvalHost {
     this.busy.delete(key);
     this.cache.set(key, v);
     return v;
+  }
+
+  /** 배열 결과를 옆 칸들로 넘긴다. 막히면 #SPILL! */
+  private spill(s: Sheet, sheet: number, r: number, c: number, cell: Cell, val: ReturnType<typeof evaluateVal>): Scalar {
+    const key = `${sheet}:${r}:${c}`;
+    if (!isMatrix(val)) {
+      this.spills.set(key, null);
+      return val;
+    }
+    const h = val.m.length;
+    const w = val.m[0]?.length ?? 0;
+    if (h === 1 && w === 1) {
+      this.spills.set(key, null);
+      return val.m[0][0];
+    }
+    const area = { r1: r, c1: c, r2: r + h - 1, c2: c + w - 1 };
+    if (area.r2 >= MAX_ROWS || area.c2 >= MAX_COLS) {
+      this.spills.set(key, null);
+      return { e: "#SPILL!" };
+    }
+    const old = cell.array ? parseRangeName(cell.array) : null;
+    // 넘칠 자리에 다른 값(지난번 넘친 값이 아닌)이 있으면 막힌다
+    for (const row of s.rows) {
+      if (row.index < area.r1 || row.index > area.r2) continue;
+      for (const x of row.cells) {
+        if (x.col < area.c1 || x.col > area.c2 || (row.index === r && x.col === c)) continue;
+        const filled = !!x.formula || (x.value.t !== "empty" && !(x.value.t === "text" && x.value.v === ""));
+        if (filled && (x.formula || x.pinned || !old || !inRange(old, row.index, x.col))) {
+          this.spills.set(key, null);
+          return { e: "#SPILL!" };
+        }
+      }
+    }
+    for (let i = 0; i < h; i++) for (let j = 0; j < w; j++) if (i || j) this.spillVals.set(`${sheet}:${r + i}:${c + j}`, val.m[i][j] ?? 0);
+    this.spills.set(key, area);
+    return val.m[0][0] ?? 0;
   }
 
   extent(sheet: number) {
@@ -189,6 +279,21 @@ export class Calc implements EvalHost {
 
   now() {
     return this.nowSerial;
+  }
+
+  /** 표: 이름으로, 이름이 없으면 그 칸이 든 표 */
+  table(name: string | undefined, sheet: number, r: number, c: number): TableArea | null {
+    const pick = (k: number, t: NonNullable<Sheet["tables"]>[number]): TableArea => ({ sheet: k, ...t.range, header: t.header, totals: !!t.totals, columns: t.columns });
+    if (name) {
+      const n = name.toLowerCase();
+      for (let k = 0; k < this.wb.sheets.length; k++) {
+        const t = this.wb.sheets[k].tables?.find((x) => x.name.toLowerCase() === n);
+        if (t) return pick(k, t);
+      }
+      return null;
+    }
+    const t = this.wb.sheets[sheet]?.tables?.find((x) => r >= x.range.r1 && r <= x.range.r2 && c >= x.range.c1 && c <= x.range.c2);
+    return t ? pick(sheet, t) : null;
   }
 
   /** 수식 하나를 계산 (입력 미리보기 등) */
@@ -226,7 +331,39 @@ export function recalc(wb: Workbook): Workbook {
     changed = true;
     return { ...sheet, rows, dirty: true };
   });
-  return changed ? { ...wb, sheets } : wb;
+  // 넘침(동적 배열): 앵커의 array 범위와 넘친 칸 값을 모델에 맞춘다
+  const spilled = sheets.map((sheet, s) => {
+    const anchors = calc.anchors(s);
+    if (!anchors.length) return sheet;
+    let out = sheet;
+    for (const a of anchors) {
+      const area = calc.spills.get(`${s}:${a.r}:${a.c}`);
+      if (area === undefined) continue;
+      const ref = area ? rangeName(area) : undefined;
+      const anchorCell = getCell(out, a.r, a.c);
+      if (anchorCell && anchorCell.array !== ref) out = putCell(out, a.r, a.c, (x) => (x ? { ...x, array: ref } : null));
+      if (area)
+        for (let r = area.r1; r <= area.r2; r++)
+          for (let c = area.c1; c <= area.c2; c++) {
+            if (r === a.r && c === a.c) continue;
+            const v = fromScalar(calc.spillValue(s, r, c) ?? null);
+            const x = getCell(out, r, c);
+            if (!x || !sameValue(x.value, v) || x.pinned) out = putCell(out, r, c, (old) => ({ col: c, value: v, style: old?.style ?? 0 }));
+          }
+      // 지난번 넘친 자리 중 이번에 벗어난 칸은 비운다
+      if (a.old)
+        for (let r = a.old.r1; r <= a.old.r2; r++)
+          for (let c = a.old.c1; c <= a.old.c2; c++) {
+            if ((r === a.r && c === a.c) || (area && inRange(area, r, c))) continue;
+            const x = getCell(out, r, c);
+            if (x && !x.formula && !x.pinned && x.value.t !== "empty") out = putCell(out, r, c, (old) => (old && old.style ? { col: c, value: { t: "empty" }, style: old.style } : null));
+          }
+    }
+    if (out === sheet) return sheet;
+    changed = true;
+    return { ...out, dirty: true };
+  });
+  return changed ? { ...wb, sheets: spilled } : wb;
 }
 
 // ───────── 고치기 도우미 ─────────
@@ -333,6 +470,11 @@ function firstRef(formula: string): { sheet?: string; r: number; c: number } | n
 export function setInput(wb: Workbook, s: number, r: number, c: number, input: string): Workbook {
   const sheet = wb.sheets[s];
   const parsed = parseInput(input);
+  // 표 안 수식의 [@열] · [열]은 표 이름을 붙여 파일에 쓰는 꼴로
+  if (parsed.formula?.includes("[")) {
+    const owner = sheet.tables?.find((x) => r >= x.range.r1 && r <= x.range.r2 && c >= x.range.c1 && c <= x.range.c2);
+    parsed.formula = qualifyStructRefs(parsed.formula, owner?.name);
+  }
   const old = getCell(sheet, r, c);
   let style = old?.style ?? baseStyle(sheet, r, c);
   let book = wb;
@@ -358,18 +500,41 @@ export function setInput(wb: Workbook, s: number, r: number, c: number, input: s
   }
   // 글자 서식(텍스트 @) 칸은 숫자도 글로
   if (current?.numFmt === "@" && !parsed.formula && parsed.value.t !== "empty") parsed.value = { t: "text", v: input };
+  // 다른 수식이 넘친 자리에 직접 넣는 값은 고정 (Excel처럼 그 수식이 #SPILL!이 된다)
+  const pinned = !parsed.formula && parsed.value.t !== "empty" && sheet.rows.some((row) => row.cells.some((x) => x.array && !(row.index === r && x.col === c) && (() => {
+    const rg = parseRangeName(x.array!);
+    return !!rg && inRange(rg, r, c);
+  })()));
   book = updateSheet(book, s, (sh) =>
-    putCell(sh, r, c, () => {
+    putCell(old?.array ? dropSpills(sh, (rr, cc) => rr === r && cc === c) : sh, r, c, () => {
       if (parsed.value.t === "empty" && !parsed.formula && style === 0) return null;
-      return { col: c, value: parsed.value, formula: parsed.formula, style };
+      return { col: c, value: parsed.value, formula: parsed.formula, style, ...(pinned ? { pinned: true } : {}) };
     }),
   );
   return recalc(book);
 }
 
 /** 범위의 셀 값 · 수식 지우기 (모양은 둔다) */
-export function clearRange(wb: Workbook, s: number, rg: Range): Workbook {
-  const sheet = wb.sheets[s];
+/** 넘침 앵커(array 있는 수식 칸)들이 넘겨 둔 값을 지운다 (앵커를 고치거나 지울 때) */
+function dropSpills(sheet: Sheet, inside: (r: number, c: number) => boolean): Sheet {
+  let out = sheet;
+  for (const row of sheet.rows)
+    for (const x of row.cells) {
+      if (!x.array || !inside(row.index, x.col)) continue;
+      const rg = parseRangeName(x.array);
+      if (!rg) continue;
+      for (const r2 of sheet.rows.filter((y) => y.index >= rg.r1 && y.index <= rg.r2))
+        for (const y of r2.cells.filter((z) => z.col >= rg.c1 && z.col <= rg.c2)) {
+          if ((r2.index === row.index && y.col === x.col) || y.formula || y.pinned) continue;
+          out = putCell(out, r2.index, y.col, (old) => (old && old.style ? { col: y.col, value: { t: "empty" }, style: old.style } : null));
+        }
+    }
+  return out;
+}
+
+export function clearRange(wb: Workbook, s: number, input: Range): Workbook {
+  const rg = input;
+  const sheet = dropSpills(wb.sheets[s], (r, c) => r >= rg.r1 && r <= rg.r2 && c >= rg.c1 && c <= rg.c2);
   const rows = sheet.rows.map((row) => {
     if (row.index < rg.r1 || row.index > rg.r2) return row;
     const cells = row.cells
@@ -483,6 +648,24 @@ export function insertDelete(wb: Workbook, s: number, rows: boolean, at: number,
           const ranges = v.ranges.flatMap((g) => adjustRange(g, rows, at, count) ?? []);
           return ranges.length ? [{ ...v, ranges }] : [];
         }),
+        tables: moved.tables?.flatMap((tb) => {
+          const range = adjustRange(tb.range, rows, at, count);
+          if (!range) return [];
+          // 머리글 행을 지우면 첫 데이터 행이 머리글이 된다 (Excel은 막지만 여기서는 표만 줄인다)
+          const width = range.c2 - range.c1 + 1;
+          let columns = tb.columns;
+          if (!rows && width !== tb.columns.length) {
+            const kept: string[] = [];
+            for (let i = 0; i < tb.columns.length; i++) {
+              const nc = shift(tb.range.c1 + i);
+              if (nc !== null) kept.push(tb.columns[i]);
+            }
+            while (kept.length < width) kept.splice(Math.max(0, at - range.c1), 0, `열${kept.length + 1}`);
+            columns = kept.slice(0, width);
+          }
+          return [{ ...tb, range, columns }];
+        }),
+        tablesEdited: moved.tables?.length ? true : moved.tablesEdited,
         autoFilter: (() => {
           const af = moved.autoFilter;
           if (!af) return af;

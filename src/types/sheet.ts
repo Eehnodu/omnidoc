@@ -12,6 +12,8 @@ export interface Workbook {
   defaultFont: Font;
   source?: number;
   images: Record<string, string>;
+  /** 테마 색: dk1 · lt1 · dk2 · lt2 · accent1~6 (표 스타일 그리기용) */
+  theme?: string[];
 }
 
 export interface DefinedName {
@@ -56,6 +58,36 @@ export interface Sheet {
   picsEdited?: boolean;
   /** 지운 원본 그림 (원본 그림 부분의 요소 번호) */
   removedPictures?: number[];
+  /** 표 (ListObject) */
+  tables?: SheetTable[];
+  tablesEdited?: boolean;
+  /** 지운 원본 표 부분 경로 */
+  removedTables?: string[];
+}
+
+export interface SheetTable {
+  /** 표 이름 */
+  name: string;
+  id?: number;
+  range: Range;
+  /** 머리글 행 */
+  header: boolean;
+  /** 요약 행 */
+  totals?: boolean;
+  /** 표 스타일 (TableStyleMedium2 …) */
+  style?: string;
+  bandedRows?: boolean;
+  bandedCols?: boolean;
+  firstCol?: boolean;
+  lastCol?: boolean;
+  /** 열 이름 (머리글 글) */
+  columns: string[];
+  /** 필터 단추 */
+  filter?: boolean;
+  /** 원본 표 부분 경로 (새 표는 없음) */
+  raw?: string;
+  /** 화면에서 건 필터 (저장하지 않는다: 숨긴 행만 남는다) */
+  filterColumns?: FilterColumn[];
 }
 
 export interface PageSetup {
@@ -113,6 +145,8 @@ export interface Cell {
   style: number;
   /** 원본 공유 문자열 번호 */
   sst?: number;
+  /** 넘침(동적 배열) 자리에 사용자가 직접 넣은 값 (넘친 값으로 덮지 않는다) */
+  pinned?: boolean;
   rich?: RichRun[];
 }
 

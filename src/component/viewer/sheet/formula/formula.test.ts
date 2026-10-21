@@ -123,7 +123,7 @@ describe("수식 계산", () => {
   });
 
   it("모르는 함수는 Unsupported", () => {
-    expect(() => calc("INDIRECT(\"A1\")")).toThrow(Unsupported);
+    expect(() => calc("GETPIVOTDATA(\"a\",A1)")).toThrow(Unsupported);
     expect(() => calc("WEIRDFUNC(1)")).toThrow(Unsupported);
   });
 });

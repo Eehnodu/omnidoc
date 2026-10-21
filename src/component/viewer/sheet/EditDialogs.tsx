@@ -341,3 +341,35 @@ export function ShiftDialog({ insert, onApply, onClose }: { insert: boolean; onA
     </Dialog>
   );
 }
+
+// ───────── 표 만들기 ─────────
+
+export function TableDialog({ initialRange, initialHeader, styles, initialStyle, styleLabel, onApply, onClose }: { initialRange: string; initialHeader: boolean; styles: string[]; initialStyle: string; styleLabel: (s: string) => string; onApply: (range: string, header: boolean, style: string) => void; onClose: () => void }) {
+  const [range, setRange] = useState(initialRange);
+  const [header, setHeader] = useState(initialHeader);
+  const [style, setStyle] = useState(initialStyle);
+  return (
+    <Dialog title="표 만들기" className="sheet-size" onClose={onClose} onOk={() => onApply(range, header, style)} okDisabled={!range.trim()}>
+      <div className="sheet-form" style={{ minHeight: 0 }}>
+        <label>
+          표에 사용할 데이터 범위
+          <input autoFocus value={range} onChange={(e) => setRange(e.target.value.toUpperCase())} onFocus={(e) => e.target.select()} />
+        </label>
+        <label className="sheet-check">
+          <input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} />
+          머리글 포함
+        </label>
+        <label>
+          표 스타일
+          <select value={style} onChange={(e) => setStyle(e.target.value)}>
+            {styles.map((s) => (
+              <option key={s} value={s}>
+                {styleLabel(s)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </Dialog>
+  );
+}

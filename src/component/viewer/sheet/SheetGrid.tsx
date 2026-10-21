@@ -5,6 +5,7 @@ import { colLetters } from "./formula/parse";
 import { colPx, digitWidth, extent, getCell, getRow, MAX_COLS, MAX_ROWS, mergeAt, rowPx } from "./model";
 import { formatValue } from "./numfmt";
 import { CondEval } from "./conditional";
+import { tableLook, withTableLook } from "./tables";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Pos, SheetSel, selRange } from "./useSheetEditor";
 
@@ -598,7 +599,9 @@ function CellsLayer({ wb, sheet, geo, r1, r2, c1, c2, fontName, cond, showFormul
     const h = (span ? rows[Math.min(span.r2 + 1, rows.length - 1)] : rows[r + 1]) - y;
     if (w <= 0 || h <= 0) return;
     const cell = getCell(sheet, r, c);
-    const base = wb.styles[cell?.style ?? 0];
+    // 표 스타일은 셀 모양 아래에 깐다
+    const table = sheet.tables?.length ? sheet.tables.find((t) => r >= t.range.r1 && r <= t.range.r2 && c >= t.range.c1 && c <= t.range.c2) : undefined;
+    const base = table ? withTableLook(wb.styles[cell?.style ?? 0], tableLook(table, wb.theme, r, c)) : wb.styles[cell?.style ?? 0];
     // 조건부 서식이 맞으면 글자 색 · 채우기 · 진하게 등을 덧씌운다
     const cf = cond?.at(r, c) ?? null;
     const st: CellStyle | undefined =

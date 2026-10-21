@@ -34,6 +34,9 @@ pub struct Workbook {
     /// 그림 id → data URL
     #[serde(default)]
     pub images: std::collections::HashMap<String, String>,
+    /// 테마 색 (표 스타일 그리기용): dk1 · lt1 · dk2 · lt2 · accent1~6
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub theme: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +124,50 @@ pub struct Sheet {
     /// 지운 원본 그림 (원본 그림 부분의 요소 번호)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_pictures: Vec<u32>,
+    /// 표 (ListObject)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<SheetTable>,
+    /// 표를 만들거나 바꾸거나 지웠다
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tables_edited: bool,
+    /// 지운 원본 표 부분 경로
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_tables: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetTable {
+    /// 표 이름 (displayName)
+    pub name: String,
+    #[serde(default)]
+    pub id: u32,
+    pub range: Range,
+    /// 머리글 행이 있다
+    #[serde(default)]
+    pub header: bool,
+    /// 요약 행이 있다
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub totals: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub banded_rows: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub banded_cols: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub first_col: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub last_col: bool,
+    /// 열 이름 (머리글 글)
+    #[serde(default)]
+    pub columns: Vec<String>,
+    /// 필터 단추
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub filter: bool,
+    /// 원본 표 부분 경로 (새 표는 없음)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -243,7 +290,7 @@ pub struct ColInfo {
 }
 
 /// 셀 범위 (0부터, 포함)
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Range {
     pub r1: u32,
