@@ -206,3 +206,48 @@ export function formulaContext(text: string): { typing: string | null; typingSta
   const typing = !inString && word && /^[A-Za-z]/.test(word) && !/^[A-Za-z]{1,3}\d+$/.test(word) ? word : null;
   return { typing, typingStart: typing ? wordStart : text.length, inside: stack.length ? stack[stack.length - 1] : null };
 }
+
+/**
+ * F4: 커서가 있는(또는 바로 앞) 셀 참조의 $를 Excel 차례로 바꾼다.
+ * A1 → $A$1 → A$1 → $A1 → A1. 범위(A1:B2)는 두 끝을 함께 바꾼다. 바꿀 참조가 없으면 null.
+ */
+export function toggleAbsolute(text: string, start: number, end = start): { text: string; start: number; end: number } | null {
+  if (!text.startsWith("=")) return null;
+  // 따옴표 글 안은 건너뛴다
+  const quoted: [number, number][] = [];
+  for (let i = 0, q = -1; i < text.length; i++) {
+    if (text[i] !== '"') continue;
+    if (q < 0) q = i;
+    else {
+      quoted.push([q, i]);
+      q = -1;
+    }
+  }
+  const re = /(?<![A-Za-z0-9_.$])(\$?[A-Za-z]{1,3}\$?\d{1,7})(?::(\$?[A-Za-z]{1,3}\$?\d{1,7}))?(?![A-Za-z0-9_(])/g;
+  let pick: RegExpExecArray | null = null;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const a = m.index;
+    const b = a + m[0].length;
+    if (quoted.some(([qa, qb]) => a > qa && a < qb)) continue;
+    // 고른 글이 참조와 겹치거나, 커서가 참조 끝 바로 뒤
+    if ((a <= start && start <= b) || (a < end && start < b)) {
+      pick = m;
+      break;
+    }
+  }
+  if (!pick) return null;
+  const parse = (r: string) => {
+    const m = /^(\$?)([A-Za-z]{1,3})(\$?)(\d+)$/.exec(r)!;
+    return { absC: !!m[1], col: m[2], absR: !!m[3], row: m[4] };
+  };
+  const first = parse(pick[1]);
+  // (열, 행): (×,×) → (○,○) → (×,○) → (○,×) → (×,×)
+  const [absC, absR] = !first.absC && !first.absR ? [true, true] : first.absC && first.absR ? [false, true] : !first.absC && first.absR ? [true, false] : [false, false];
+  const fmt = (r: string) => {
+    const p = parse(r);
+    return `${absC ? "$" : ""}${p.col}${absR ? "$" : ""}${p.row}`;
+  };
+  const next = fmt(pick[1]) + (pick[2] ? `:${fmt(pick[2])}` : "");
+  const a = pick.index;
+  return { text: text.slice(0, a) + next + text.slice(a + pick[0].length), start: a, end: a + next.length };
+}

@@ -68,7 +68,7 @@ import Papa from "papaparse";
 import SheetRibbon, { RibbonItem, RibbonTab } from "./SheetRibbon";
 import FunctionDialog from "./FunctionDialog";
 import FormatDialog from "./FormatDialog";
-import { CATALOG, CATEGORIES, formulaContext, functionInfo, suggest, syntaxOf } from "./formula/catalog";
+import { CATALOG, CATEGORIES, formulaContext, functionInfo, suggest, syntaxOf, toggleAbsolute } from "./formula/catalog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import PrintSheet from "./PrintSheet";
 import { autoFill, currentRegion, findAll, FindHit, hideCols, hideRows, looksLikeHeader, replaceIn, sortRange } from "./ops";
@@ -456,6 +456,27 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       setCaret(pos);
     });
   };
+  // 글을 바꾼 뒤 커서를 둘 자리 (그린 다음에 놓는다)
+  const pendingCaret = useRef<{ el: HTMLInputElement | HTMLTextAreaElement; at: number } | null>(null);
+  useEffect(() => {
+    const p = pendingCaret.current;
+    if (!p) return;
+    pendingCaret.current = null;
+    p.el.setSelectionRange(p.at, p.at);
+    setCaret(p.at);
+  }, [editing]);
+  /** F4: 커서 자리 참조의 $ 바꾸기 (A1 → $A$1 → A$1 → $A1). 처리했으면 true */
+  const absoluteKey = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (e.key !== "F4" || !editing) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.currentTarget;
+    const res = toggleAbsolute(editing.text, el.selectionStart ?? editing.text.length, el.selectionEnd ?? editing.text.length);
+    if (!res) return true;
+    setEditing({ ...editing, text: res.text, pickFrom: undefined, pick: null, mode: "edit" });
+    pendingCaret.current = { el, at: res.end };
+    return true;
+  };
   /** 자동 완성 목록이 열려 있을 때 키 처리. 처리했으면 true */
   const suggestKey = (e: React.KeyboardEvent) => {
     if (!suggestions.length) return false;
@@ -504,6 +525,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
         return stop(() => commit({ dr: d[0], dc: d[1] }));
       }
       if (key === "F2") return stop(() => setEditing({ ...editing, mode: editing.mode === "enter" ? "edit" : "enter" }));
+      if (absoluteKey(e)) return;
       return;
     }
     if (ctrl && !e.altKey) {
@@ -1508,7 +1530,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             onSelect={trackCaret}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
-              if (suggestKey(e)) return;
+              if (suggestKey(e) || absoluteKey(e)) return;
               if (e.key === "F3" && e.shiftKey) {
                 e.preventDefault();
                 setFnDialog({});

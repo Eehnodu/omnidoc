@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { Sheet, Workbook } from "../../../types/sheet";
 import { addConditional, applyFilter, clearConditional, filterChoices, removeDuplicates, setAutoFilter, setNote, setValidation, subtractRange, validationAt } from "./data";
 import { getCell, getRow, insertDelete, setInput } from "./model";
-import { formulaContext, suggest } from "./formula/catalog";
+import { formulaContext, suggest, toggleAbsolute } from "./formula/catalog";
 
 function book(): Workbook {
   const sheet: Sheet = { name: "S", part: "", sheetId: 1, rows: [], cols: [], defaultColWidth: 8.43, defaultRowHeight: 15, merges: [], showGrid: true };
@@ -122,5 +122,23 @@ describe("수식 자동 완성", () => {
     expect(formulaContext("=IF(A1>0,SUM(B1:B3),")).toEqual({ typing: null, typingStart: 20, inside: { name: "IF", arg: 2 } });
     expect(formulaContext('=IF(A1="a,b",')).toMatchObject({ inside: { name: "IF", arg: 1 } });
     expect(formulaContext("=A1+B2").typing).toBe(null);
+  });
+});
+
+describe("F4 절대 참조", () => {
+  it("A1 → $A$1 → A$1 → $A1 → A1, 범위는 함께", () => {
+    let t = "=SUM(A1)+B2";
+    const seen: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const r = toggleAbsolute(t, 7)!;
+      t = r.text;
+      seen.push(t);
+    }
+    expect(seen).toEqual(["=SUM($A$1)+B2", "=SUM(A$1)+B2", "=SUM($A1)+B2", "=SUM(A1)+B2"]);
+    expect(toggleAbsolute("=A1:B3*2", 6)).toEqual({ text: "=$A$1:$B$3*2", start: 1, end: 10 });
+    expect(toggleAbsolute("=B2+C3", 6)?.text).toBe("=B2+$C$3");
+    expect(toggleAbsolute('="A1"&C1', 3)).toBeNull();
+    expect(toggleAbsolute("=SUM(", 5)).toBeNull();
+    expect(toggleAbsolute("=매출!D2", 6)?.text).toBe("=매출!$D$2");
   });
 });
