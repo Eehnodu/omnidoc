@@ -23,7 +23,16 @@ import {
   Undo2,
   WrapText,
   FoldVertical,
+  ArrowDownAZ,
+  ArrowDownZA,
+  Search,
+  X,
+  Printer,
+  Link2,
 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import PrintSheet from "./PrintSheet";
+import { autoFill, currentRegion, findAll, FindHit, hideCols, hideRows, looksLikeHeader, replaceIn, sortRange } from "./ops";
 import { pickSavePath, readXlsxDocument, saveXlsxDocument } from "../../../api/document";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { DocumentInfo } from "../../../types/document";
@@ -58,6 +67,7 @@ import {
   renameSheet,
   setColWidth,
   setInput,
+  setLink,
   setRowHeight,
   sheetNameError,
   toScalar,
@@ -109,6 +119,9 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const [editing, setEditing] = useState<Editing | null>(null);
   const [zoom, setZoom] = useState((sheet.zoom ?? 100) / 100);
   const [notice, setNotice] = useState<string | null>(null);
+  const [printing, setPrinting] = useState(false);
+  const [linkDialog, setLinkDialog] = useState<{ url: string } | null>(null);
+  const currentLink = sheet.links?.find((l) => sel.focus.r >= l.range.r1 && sel.focus.r <= l.range.r2 && sel.focus.c >= l.range.c1 && sel.focus.c <= l.range.c2);
   const [clip, setClip] = useState<{ clip: Clip; cut: boolean; sheet: number } | null>(null);
   const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 });
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -298,6 +311,14 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   };
   const borders = (kind: BorderKind) => {
     ed.apply((book, sh) => applyBorders(book, sh, range, kind));
+    refocus();
+  };
+  const sortSelection = (desc: boolean) => {
+    if (editing) commit();
+    const multi = range.r1 !== range.r2 || range.c1 !== range.c2;
+    const rg = multi ? clipRange(range, sheet) : currentRegion(sheet, sel.focus.r, sel.focus.c);
+    const header = looksLikeHeader(wb, s, rg, sel.focus.c);
+    ed.apply((book, sh) => sortRange(book, sh, rg, sel.focus.c, desc, header));
     refocus();
   };
   const autoSum = () => {
@@ -564,6 +585,89 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   useEffect(() => setListOpen(false), [sel.focus.r, sel.focus.c, s]);
   const options = useMemo(() => (validation?.source ? listOptions(wb, s, validation.source, calc) : []), [validation, wb, s, calc]);
 
+  // ───── 찾기 · 바꾸기 ─────
+  const [find, setFind] = useState<{ replace: boolean; query: string; with: string; matchCase: boolean; all: boolean; at: number } | null>(null);
+  const hits: FindHit[] = useMemo(() => (find?.query ? findAll(wb, find.query, { sheet: find.all ? undefined : s, matchCase: find.matchCase }) : []), [find?.query, find?.matchCase, find?.all, wb, s]);
+  const goHit = (k: number) => {
+    if (!hits.length || !find) return;
+    const i = ((k % hits.length) + hits.length) % hits.length;
+    const h = hits[i];
+    setFind({ ...find, at: i });
+    if (h.sheet !== s) ed.setSheet(h.sheet);
+    const p = { r: h.r, c: h.c };
+    ed.setSel({ anchor: p, focus: p });
+    requestAnimationFrame(() => reveal(p));
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyK") {
+        e.preventDefault();
+        setLinkDialog({ url: (document.querySelector(".sheet-view") as HTMLElement | null)?.dataset.link || "https://" });
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyP") {
+        e.preventDefault();
+        setPrinting(true);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === "KeyF" || e.code === "KeyH")) {
+        e.preventDefault();
+        setFind((f) => ({ replace: e.code === "KeyH", query: f?.query ?? "", with: f?.with ?? "", matchCase: f?.matchCase ?? false, all: f?.all ?? false, at: 0 }));
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".sheet-find__query")?.select());
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // ───── 오른쪽 단추 메뉴 ─────
+  const [cellMenu, setCellMenu] = useState<{ x: number; y: number; kind: "cell" | "row" | "col" | "all" } | null>(null);
+  const onGridMenu = (e: React.MouseEvent, at: { r: number; c: number; kind: "cell" | "row" | "col" | "all" }) => {
+    if (editing) commit();
+    const inside = at.r >= range.r1 && at.r <= range.r2 && at.c >= range.c1 && at.c <= range.c2;
+    if (!inside) {
+      const p = { r: at.r, c: at.c };
+      if (at.kind === "row") ed.setSel({ anchor: { r: at.r, c: 0 }, focus: { r: at.r, c: MAX_COLS - 1 } });
+      else if (at.kind === "col") ed.setSel({ anchor: { r: 0, c: at.c }, focus: { r: MAX_ROWS - 1, c: at.c } });
+      else ed.setSel({ anchor: p, focus: p });
+    }
+    setCellMenu({ x: e.clientX, y: e.clientY, kind: at.kind });
+  };
+  const pasteFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      doPaste(text);
+    } catch {
+      doPaste(null);
+    }
+  };
+  const menuItems: { label: string; run: () => void; disabled?: boolean }[] | null = cellMenu
+    ? [
+        { label: "잘라내기", run: () => doCopy(true) },
+        { label: "복사", run: () => doCopy(false) },
+        { label: "붙여넣기", run: pasteFromClipboard },
+        { label: "-", run: () => {} },
+        ...(cellMenu.kind !== "col" ? [{ label: "행 삽입", run: () => structure(true, true) }, { label: "행 삭제", run: () => structure(true, false) }] : []),
+        ...(cellMenu.kind !== "row" ? [{ label: "열 삽입", run: () => structure(false, true) }, { label: "열 삭제", run: () => structure(false, false) }] : []),
+        { label: "내용 지우기", run: () => ed.apply((book, sh) => clearRange(book, sh, clipRange(range, sheet))) },
+        { label: "-", run: () => {} },
+        { label: "오름차순 정렬", run: () => sortSelection(false) },
+        { label: "내림차순 정렬", run: () => sortSelection(true) },
+        ...(cellMenu.kind === "row"
+          ? [
+              { label: "행 숨기기", run: () => ed.apply((book, sh) => hideRows(book, sh, range.r1, range.r2, true)) },
+              { label: "행 숨기기 취소", run: () => ed.apply((book, sh) => hideRows(book, sh, Math.max(0, range.r1 - 1), range.r2 + 1, false)) },
+            ]
+          : []),
+        ...(cellMenu.kind === "col"
+          ? [
+              { label: "열 숨기기", run: () => ed.apply((book, sh) => hideCols(book, sh, range.c1, range.c2, true)) },
+              { label: "열 숨기기 취소", run: () => ed.apply((book, sh) => hideCols(book, sh, Math.max(0, range.c1 - 1), range.c2 + 1, false)) },
+            ]
+          : []),
+      ]
+    : null;
+
   const visibleSheets = wb.sheets.map((x, k) => ({ x, k })).filter(({ x }) => !x.hidden);
   const [renaming, setRenaming] = useState<{ k: number; text: string } | null>(null);
   const [menu, setMenu] = useState<{ k: number; x: number; y: number } | null>(null);
@@ -681,6 +785,11 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
           {tool("열 삽입", <span className="ribbon__icon2"><Columns3 size={15} /><Plus size={10} /></span>, () => structure(false, true))}
           {tool("열 삭제", <span className="ribbon__icon2"><Columns3 size={15} /><Minus size={10} /></span>, () => structure(false, false))}
           {tool("자동 합계 (Alt+=)", <Sigma size={16} />, autoSum)}
+          {tool("오름차순 정렬", <ArrowDownAZ size={16} />, () => sortSelection(false))}
+          {tool("내림차순 정렬", <ArrowDownZA size={16} />, () => sortSelection(true))}
+          {tool("하이퍼링크 (Ctrl+K)", <Link2 size={16} />, () => setLinkDialog({ url: currentLink?.url ?? "https://" }), { on: !!currentLink })}
+          {tool("인쇄 (Ctrl+P)", <Printer size={16} />, () => setPrinting(true), { disabled: printing })}
+          {tool("찾기 (Ctrl+F) · 바꾸기 (Ctrl+H)", <Search size={16} />, () => setFind({ replace: false, query: find?.query ?? "", with: find?.with ?? "", matchCase: false, all: false, at: 0 }))}
           {tool(sheet.freeze ? "틀 고정 취소" : "틀 고정 (고른 칸 위 · 왼쪽)", <PanelTopClose size={16} />, freeze, { on: !!sheet.freeze })}
           {tool("눈금선", <Grid2x2 size={16} />, () => ed.apply((book, sh) => { const sheets = [...book.sheets]; sheets[sh] = { ...sheets[sh], showGrid: !sheets[sh].showGrid, dirty: true }; return { ...book, sheets }; }), { on: sheet.showGrid })}
           {notice && <span className="viewer__bar-note">{notice}</span>}
@@ -695,7 +804,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
         </div>
       }
     >
-      <div className="sheet-view">
+      <div className="sheet-view" data-link={currentLink?.url ?? ""}>
         <div className="sheet-formula">
           <input
             className="sheet-formula__name"
@@ -758,6 +867,12 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             zoom={zoom}
             pickRange={editing?.pick ?? null}
             cond={cond}
+            onFill={(src, target) => {
+              if (editing) commit();
+              ed.apply((book, sh) => autoFill(book, sh, src, target), { anchor: { r: target.r1, c: target.c1 }, focus: { r: target.r2, c: target.c2 } });
+              refocus();
+            }}
+            onContextMenu={onGridMenu}
             onSelect={onSelect}
             onDoubleClick={(p) => startEdit(mergeTopLeft(sheet, p), null, "edit")}
             onResizeCol={onResizeCol}
@@ -766,6 +881,77 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             onScroll={setView}
             scrollRef={scrollRef}
           />
+          {find && (
+            <div className="sheet-find" onKeyDown={(e) => e.stopPropagation()}>
+              <div className="sheet-find__row">
+                <input
+                  className="sheet-find__query"
+                  autoFocus
+                  placeholder="찾을 내용"
+                  value={find.query}
+                  onChange={(e) => setFind({ ...find, query: e.target.value, at: 0 })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") goHit(find.at + (e.shiftKey ? -1 : hits.length && wb.sheets[hits[find.at]?.sheet] && sel.focus.r === hits[find.at]?.r && sel.focus.c === hits[find.at]?.c ? 1 : 0));
+                    if (e.key === "Escape") {
+                      setFind(null);
+                      refocus();
+                    }
+                  }}
+                />
+                <span className="sheet-find__count">{find.query ? `${hits.length ? find.at + 1 : 0}/${hits.length}` : ""}</span>
+                <button title="이전" onClick={() => goHit(find.at - 1)} disabled={!hits.length}>
+                  ↑
+                </button>
+                <button title="다음" onClick={() => goHit(find.at + 1)} disabled={!hits.length}>
+                  ↓
+                </button>
+                <button title="바꾸기 칸 보이기" className={find.replace ? "is-on" : ""} onClick={() => setFind({ ...find, replace: !find.replace })}>
+                  바꾸기
+                </button>
+                <button
+                  title="닫기"
+                  onClick={() => {
+                    setFind(null);
+                    refocus();
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              {find.replace && (
+                <div className="sheet-find__row">
+                  <input placeholder="바꿀 내용" value={find.with} onChange={(e) => setFind({ ...find, with: e.target.value })} />
+                  <button
+                    disabled={!hits.length}
+                    onClick={() => {
+                      const h = hits[find.at];
+                      if (h) ed.apply((book) => replaceIn(book, [h], find.query, find.with, find.matchCase));
+                    }}
+                  >
+                    바꾸기
+                  </button>
+                  <button
+                    disabled={!hits.length}
+                    onClick={() => {
+                      const n = hits.length;
+                      ed.apply((book) => replaceIn(book, hits, find.query, find.with, find.matchCase));
+                      setNotice(`${n}개를 바꿨어요`);
+                    }}
+                  >
+                    모두 바꾸기
+                  </button>
+                </div>
+              )}
+              <div className="sheet-find__row sheet-find__opts">
+                <label>
+                  <input type="checkbox" checked={find.matchCase} onChange={(e) => setFind({ ...find, matchCase: e.target.checked })} /> 대/소문자 구분
+                </label>
+                <label>
+                  <input type="checkbox" checked={find.all} onChange={(e) => setFind({ ...find, all: e.target.checked })} /> 모든 시트
+                </label>
+              </div>
+            </div>
+          )}
           {validation && options.length > 0 && (
             <div className="sheet-list" style={{ left: (editBox.left as number) + (editBox.minWidth as number) + 1, top: editBox.top as number }}>
               <button
@@ -868,6 +1054,84 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             ),
           )}
         </div>
+        {linkDialog && (
+          <div className="sheet-menu-backdrop sheet-dialog-backdrop" onMouseDown={() => setLinkDialog(null)}>
+            <div className="sheet-dialog" role="dialog" aria-label="하이퍼링크" onMouseDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+              <div className="sheet-dialog__title">하이퍼링크 ({rangeName(clipRange(range, sheet))})</div>
+              <input
+                autoFocus
+                value={linkDialog.url}
+                onChange={(e) => setLinkDialog({ url: e.target.value })}
+                onFocus={(e) => e.target.select()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    const v = linkDialog.url.trim();
+                    const url = !v || v === "https://" ? null : /^(https?:|mailto:)/i.test(v) ? v : v.includes("@") && !v.includes("/") ? `mailto:${v}` : `https://${v}`;
+                    ed.apply((book, sh) => setLink(book, sh, clipRange(range, sheet), url));
+                    setLinkDialog(null);
+                    refocus();
+                  }
+                  if (e.key === "Escape") {
+                    setLinkDialog(null);
+                    refocus();
+                  }
+                }}
+              />
+              <div className="sheet-dialog__buttons">
+                {currentLink?.url && (
+                  <button onClick={() => openUrl(currentLink.url!)}>열기</button>
+                )}
+                {currentLink && (
+                  <button
+                    onClick={() => {
+                      ed.apply((book, sh) => setLink(book, sh, clipRange(range, sheet), null));
+                      setLinkDialog(null);
+                      refocus();
+                    }}
+                  >
+                    링크 지우기
+                  </button>
+                )}
+                <button
+                  className="is-primary"
+                  onClick={() => {
+                    const v = linkDialog.url.trim();
+                    const url = !v || v === "https://" ? null : /^(https?:|mailto:)/i.test(v) ? v : v.includes("@") && !v.includes("/") ? `mailto:${v}` : `https://${v}`;
+                    ed.apply((book, sh) => setLink(book, sh, clipRange(range, sheet), url));
+                    setLinkDialog(null);
+                    refocus();
+                  }}
+                >
+                  확인
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+        {printing && <PrintSheet wb={wb} sheet={sheet} sheetIndex={s} onDone={() => setPrinting(false)} />}
+        {cellMenu && menuItems && (
+          <div className="sheet-menu-backdrop" onMouseDown={() => setCellMenu(null)} onContextMenu={(e) => e.preventDefault()}>
+            <div className="sheet-menu" style={{ left: Math.min(cellMenu.x, window.innerWidth - 170), top: Math.min(cellMenu.y, window.innerHeight - 360) }} onMouseDown={(e) => e.stopPropagation()}>
+              {menuItems.map((item, i) =>
+                item.label === "-" ? (
+                  <span key={i} className="sheet-menu__sep" />
+                ) : (
+                  <button
+                    key={i}
+                    disabled={item.disabled}
+                    onClick={() => {
+                      setCellMenu(null);
+                      item.run();
+                      refocus();
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ),
+              )}
+            </div>
+          </div>
+        )}
         {menu && (
           <div className="sheet-menu-backdrop" onMouseDown={() => setMenu(null)}>
             <div className="sheet-menu" style={{ left: menu.x, top: menu.y - 90 }} onMouseDown={(e) => e.stopPropagation()}>

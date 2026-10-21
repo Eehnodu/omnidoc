@@ -271,6 +271,23 @@
   pointer-events: none;
 }
 
+.sg-handle {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  background: #217346;
+  border: 1px solid #ffffff;
+  pointer-events: none;
+}
+
+.sg-fill-target {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px dashed #555555;
+  pointer-events: none;
+}
+
 .sg-pick {
   position: absolute;
   box-sizing: border-box;
@@ -405,6 +422,138 @@
   background: #e1ebe4;
 }
 
+/* 찾기 · 바꾸기 */
+.sheet-find {
+  position: absolute;
+  z-index: 20;
+  top: 8px;
+  right: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border, #d4d4d4);
+  border-radius: 6px;
+  background: var(--bg-surface, #ffffff);
+  color: var(--text, #222222);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  font-size: 12px;
+}
+
+.sheet-find__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sheet-find input:not([type="checkbox"]) {
+  width: 190px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  outline: none;
+}
+
+.sheet-find button {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text, #222222);
+  cursor: pointer;
+}
+
+.sheet-find button.is-on {
+  background: var(--accent-soft, #e1ebe4);
+}
+
+.sheet-find button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.sheet-find__count {
+  min-width: 44px;
+  color: var(--text-secondary, #666666);
+  text-align: center;
+}
+
+.sheet-find__opts label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: 8px;
+}
+
+.sheet-menu__sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--border, #dddddd);
+}
+
+/* 작은 창 (하이퍼링크 등) */
+.sheet-dialog-backdrop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.sheet-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 360px;
+  padding: 14px;
+  border: 1px solid var(--border, #d4d4d4);
+  border-radius: 8px;
+  background: var(--bg-surface, #ffffff);
+  color: var(--text, #222222);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+  font-size: 13px;
+}
+
+.sheet-dialog__title {
+  font-weight: 600;
+}
+
+.sheet-dialog input {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  outline: none;
+}
+
+.sheet-dialog__buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.sheet-dialog__buttons button {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text, #222222);
+  cursor: pointer;
+}
+
+.sheet-dialog__buttons button.is-primary {
+  border-color: #217346;
+  background: #217346;
+  color: #ffffff;
+}
+
 /* 시트 탭 */
 .sheet-tabs {
   display: flex;
@@ -516,9 +665,40 @@
   font-size: 15px;
 }
 
+.sheet-print {
+  display: none;
+}
+
 @media print {
-  .sheet-formula,
-  .sheet-tabs {
-    display: none;
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body > *:not(.print-root) {
+    display: none !important;
+  }
+
+  .sheet-print {
+    display: block;
+  }
+
+  .sheet-print * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .sheet-print table {
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+
+  .sheet-print td {
+    padding: 0 2px;
+    overflow: hidden;
+    line-height: 1.2;
   }
 }

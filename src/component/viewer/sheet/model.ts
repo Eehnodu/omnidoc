@@ -231,14 +231,14 @@ export function recalc(wb: Workbook): Workbook {
 
 // ───────── 고치기 도우미 ─────────
 
-function updateSheet(wb: Workbook, s: number, fn: (sheet: Sheet) => Sheet): Workbook {
+export function updateSheet(wb: Workbook, s: number, fn: (sheet: Sheet) => Sheet): Workbook {
   const sheets = [...wb.sheets];
   sheets[s] = { ...fn(sheets[s]), dirty: true };
   return { ...wb, sheets };
 }
 
 /** 셀 하나를 고치거나(fn이 null이면 지운다) 새로 만든다 */
-function putCell(sheet: Sheet, r: number, c: number, fn: (cell: Cell | undefined) => Cell | null): Sheet {
+export function putCell(sheet: Sheet, r: number, c: number, fn: (cell: Cell | undefined) => Cell | null): Sheet {
   const rows = [...sheet.rows];
   const [ri, rowOk] = findRow(rows, r);
   const row: Row = rowOk ? { ...rows[ri], cells: [...rows[ri].cells] } : { index: r, cells: [] };
@@ -466,6 +466,23 @@ export function insertDelete(wb: Workbook, s: number, rows: boolean, at: number,
           return r && (r.r1 !== r.r2 || r.c1 !== r.c2) ? [r] : [];
         }),
         ops: [...(moved.ops ?? []), { rows, at, count }],
+        // 보기용 범위들도 같이 옮긴다 (저장할 때는 원본 XML을 옮긴다)
+        links: moved.links?.flatMap((l) => {
+          const r = adjustRange(l.range, rows, at, count);
+          return r ? [{ ...l, range: r }] : [];
+        }),
+        notes: moved.notes?.flatMap((n) => {
+          const i = shift(rows ? n.row : n.col);
+          return i === null ? [] : [rows ? { ...n, row: i } : { ...n, col: i }];
+        }),
+        conditional: moved.conditional?.flatMap((cf) => {
+          const ranges = cf.ranges.flatMap((g) => adjustRange(g, rows, at, count) ?? []);
+          return ranges.length ? [{ ...cf, ranges }] : [];
+        }),
+        validations: moved.validations?.flatMap((v) => {
+          const ranges = v.ranges.flatMap((g) => adjustRange(g, rows, at, count) ?? []);
+          return ranges.length ? [{ ...v, ranges }] : [];
+        }),
         pictures: moved.pictures?.map((p) => {
           const idx = rows ? 2 : 0;
           const from = [...p.from] as typeof p.from;
@@ -728,7 +745,7 @@ export function paste(wb: Workbook, s: number, at: { r: number; c: number }, cli
 }
 
 /** 계산 없이 입력 (붙여 넣기에서 여러 칸을 넣은 뒤 한 번에 계산) */
-function setInputRaw(wb: Workbook, s: number, r: number, c: number, input: string): Workbook {
+export function setInputRaw(wb: Workbook, s: number, r: number, c: number, input: string): Workbook {
   if (r >= MAX_ROWS || c >= MAX_COLS) return wb;
   const parsed = parseInput(input);
   const sheet = wb.sheets[s];
@@ -746,6 +763,22 @@ export function fill(wb: Workbook, s: number, rg: Range, down: boolean): Workboo
   const target: Range = down ? { ...rg, r1: rg.r1 + 1 } : { ...rg, c1: rg.c1 + 1 };
   if (target.r1 > target.r2 || target.c1 > target.c2) return wb;
   return paste(wb, s, { r: target.r1, c: target.c1 }, clip, target);
+}
+
+// ───────── 하이퍼링크 ─────────
+
+/** 범위에 하이퍼링크를 단다 (url이 null이면 지운다). 빈 칸이면 주소를 글로, 글은 하이퍼링크 모양(파란 밑줄)으로. */
+export function setLink(wb: Workbook, s: number, rg: Range, url: string | null): Workbook {
+  const overlaps = (a: Range) => !(a.r2 < rg.r1 || a.r1 > rg.r2 || a.c2 < rg.c1 || a.c1 > rg.c2);
+  let book = updateSheet(wb, s, (sh) => ({ ...sh, links: [...(sh.links ?? []).filter((l) => !overlaps(l.range)), ...(url ? [{ range: rg, url }] : [])] }));
+  if (url) {
+    const cell = getCell(book.sheets[s], rg.r1, rg.c1);
+    if (!cell || (cell.value.t === "empty" && !cell.formula)) book = setInputRaw(book, s, rg.r1, rg.c1, url);
+    book = applyStyle(book, s, { ...rg }, (st) => ({ ...st, font: { ...st.font, color: "#0563C1", underline: "single" } }));
+  } else {
+    book = applyStyle(book, s, { ...rg }, (st) => (st.font.color === "#0563C1" ? { ...st, font: { ...st.font, color: undefined, underline: undefined } } : st));
+  }
+  return recalc(book);
 }
 
 // ───────── 주소 글 ─────────

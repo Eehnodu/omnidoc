@@ -824,7 +824,12 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
         sheet_rels.push(rid);
         let original_xml = read_entry(&mut zip, &sheet.part)?;
         if sheet.dirty {
-            replaced.push((sheet.part.clone(), rewrite_sheet(&original_xml, sheet, &mut sst, selected)?));
+            let x = rewrite_sheet(&original_xml, sheet, &mut sst, selected)?;
+            let (x, rels) = rewrite_links(&mut zip, &x, sheet);
+            replaced.push((sheet.part.clone(), x));
+            if let Some(r) = rels {
+                replaced.push(r);
+            }
         } else if active_changed {
             // 활성 시트가 바뀌면 선택 탭 표시만 고친다 (여러 시트가 함께 골라져 있지 않게)
             replaced.push((sheet.part.clone(), patch_tab_selected(&original_xml, selected)));
@@ -1193,6 +1198,77 @@ fn fix_charts<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, all_p
     out
 }
 
+
+/// 고친 시트의 하이퍼링크 목록을 모델에서 새로 쓴다 (문서 밖 주소는 시트 관계에 넣는다). → (시트 XML, 바뀐 관계 파일)
+fn rewrite_links<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xml: &str, sheet: &Sheet) -> (String, Option<(String, String)>) {
+    let rels_name = rels_path(&sheet.part);
+    let existing = read_rels(zip, &sheet.part);
+    let mut items = String::new();
+    let mut added = String::new();
+    let mut n = 1;
+    let mut new_ids: Vec<(String, String)> = Vec::new();
+    for l in &sheet.links {
+        let r = range_ref(&l.range);
+        match (&l.url, &l.location) {
+            (Some(url), _) => {
+                let id = existing
+                    .iter()
+                    .find(|(_, rel)| rel.external && rel.target == *url && rel.kind.ends_with("/hyperlink"))
+                    .map(|(id, _)| id.clone())
+                    .or_else(|| new_ids.iter().find(|(_, u)| u == url).map(|(id, _)| id.clone()))
+                    .unwrap_or_else(|| loop {
+                        let id = format!("rIdOmniL{n}");
+                        n += 1;
+                        if !existing.contains_key(&id) {
+                            added.push_str(&format!(r#"<Relationship Id="{id}" Type="{R}/hyperlink" Target="{}" TargetMode="External"/>"#, escape_attr(url)));
+                            new_ids.push((id.clone(), url.clone()));
+                            break id;
+                        }
+                    });
+                items.push_str(&format!(r#"<hyperlink ref="{r}" r:id="{id}"/>"#));
+            }
+            (None, Some(loc)) => items.push_str(&format!(r#"<hyperlink ref="{r}" location="{}" display="{}"/>"#, escape_attr(loc), escape_attr(loc))),
+            _ => {}
+        }
+    }
+    let mut x = xml.to_string();
+    if let Some((s, e)) = find_element(&x, "hyperlinks", 0) {
+        x = format!("{}{}", &x[..s], &x[e..]);
+    }
+    if !items.is_empty() {
+        // 자리: dataValidations · conditionalFormatting … 뒤, printOptions · pageMargins 앞
+        let mut at = find_element(&x, "sheetData", 0).map(|(_, e)| e).unwrap_or(x.len());
+        for name in ["sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations"] {
+            let mut from = 0;
+            while let Some((_, e)) = find_element(&x, name, from) {
+                at = at.max(e);
+                from = e;
+            }
+        }
+        x.insert_str(at, &format!("<hyperlinks>{items}</hyperlinks>"));
+        // r: 이름공간이 없는 시트면 더한다
+        if !x.contains("xmlns:r=") {
+            if let Some((ws, _)) = find_element(&x, "worksheet", 0) {
+                let (ts, te) = open_tag(&x, ws);
+                let tag = set_attr(&x[ts..te], "xmlns:r", R);
+                x = format!("{}{tag}{}", &x[..ts], &x[te..]);
+            }
+        }
+    }
+    let rels = if added.is_empty() {
+        None
+    } else {
+        let xml = match read_entry(zip, &rels_name) {
+            Ok(o) => {
+                let at = o.rfind("</Relationships>").unwrap_or(o.len());
+                format!("{}{added}{}", &o[..at], &o[at..])
+            }
+            Err(_) => format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}">{added}</Relationships>"#),
+        };
+        Some((rels_name, xml))
+    };
+    (x, rels)
+}
 
 fn find_relationship(xml: &str, id: &str) -> Option<(usize, usize)> {
     let key = format!("Id=\"{id}\"");
