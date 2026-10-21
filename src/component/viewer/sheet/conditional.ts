@@ -10,6 +10,57 @@ import { moveFormula } from "./formula/shift";
 export interface CondResult extends CondStyle {
   /** 데이터 막대: 너비(0~1)와 색 */
   bar?: { width: number; color: string };
+  /** 아이콘 집합: 모음 이름 · 몇째 아이콘(0 = 가장 낮음) · 아이콘 수 */
+  icon?: { set: string; index: number; count: number };
+  /** 값은 숨기고 아이콘만 */
+  hideValue?: boolean;
+}
+
+/** 아이콘 모음 → 글자 · 색 (낮은 값부터) */
+export function iconGlyph(set: string, index: number): { ch: string; color: string } {
+  const R = "#E0463E";
+  const Y = "#F2B600";
+  const G = "#3BA24A";
+  const K = "#7F7F7F";
+  const pick = (chs: string[], colors: string[]) => ({ ch: chs[Math.min(index, chs.length - 1)], color: colors[Math.min(index, colors.length - 1)] });
+  switch (set) {
+    case "3Arrows":
+      return pick(["⬇", "➡", "⬆"], [R, Y, G]);
+    case "3ArrowsGray":
+      return pick(["⬇", "➡", "⬆"], [K, K, K]);
+    case "4Arrows":
+      return pick(["⬇", "⬊", "⬈", "⬆"], [R, Y, Y, G]);
+    case "4ArrowsGray":
+      return pick(["⬇", "⬊", "⬈", "⬆"], [K, K, K, K]);
+    case "5Arrows":
+      return pick(["⬇", "⬊", "➡", "⬈", "⬆"], [R, Y, Y, Y, G]);
+    case "5ArrowsGray":
+      return pick(["⬇", "⬊", "➡", "⬈", "⬆"], [K, K, K, K, K]);
+    case "3Symbols":
+    case "3Symbols2":
+      return pick(["✖", "!", "✔"], [R, Y, G]);
+    case "3Flags":
+      return pick(["⚑", "⚑", "⚑"], [R, Y, G]);
+    case "3Stars":
+      return pick(["☆", "⯪", "★"], [Y, Y, Y]);
+    case "3Triangles":
+      return pick(["▼", "▬", "▲"], [R, Y, G]);
+    case "4Rating":
+      return pick(["▂", "▄", "▆", "█"], ["#4472C4"]);
+    case "5Rating":
+      return pick(["▁", "▂", "▄", "▆", "█"], ["#4472C4"]);
+    case "5Quarters":
+      return pick(["○", "◔", "◑", "◕", "●"], ["#404040"]);
+    case "4RedToBlack":
+      return pick(["●", "●", "●", "●"], ["#404040", "#7F7F7F", "#F4A6A6", R]);
+    case "4TrafficLights":
+      return pick(["●", "●", "●", "●"], ["#404040", R, Y, G]);
+    case "5Boxes":
+      return pick(["□", "▖", "▚", "▙", "■"], ["#4472C4"]);
+    default:
+      // 3TrafficLights1 · 3TrafficLights2 · 3Signs
+      return pick(["●", "●", "●"], [R, Y, G]);
+  }
 }
 
 interface RuleStats {
@@ -185,6 +236,20 @@ export class CondEval {
     let out = null as CondResult | null;
     for (const { cf, rule } of this.rules) {
       if (!cf.ranges.some((rg) => inRange(rg, r, c))) continue;
+      if (rule.kind === "iconSet") {
+        const v = this.value(r, c);
+        if (typeof v !== "number" || out?.icon) continue;
+        const s = this.statsOf(cf);
+        const stops = rule.stops ?? [];
+        if (!stops.length) continue;
+        let index = 0;
+        stops.forEach((st, i) => {
+          if (v >= this.stopValue(st, s, cf)) index = i;
+        });
+        if (rule.reverse) index = stops.length - 1 - index;
+        out = { ...(out ?? {}), icon: { set: rule.iconSet ?? "3TrafficLights1", index, count: stops.length }, hideValue: rule.iconOnly || undefined };
+        continue;
+      }
       if (rule.kind === "colorScale" || rule.kind === "dataBar") {
         const v = this.value(r, c);
         if (typeof v !== "number") continue;

@@ -373,3 +373,59 @@ export function TableDialog({ initialRange, initialHeader, styles, initialStyle,
     </Dialog>
   );
 }
+
+// ───────── 시트 보호 ─────────
+
+export function ProtectDialog({ options, onApply, onClose }: { options: { key: string; label: string }[]; onApply: (password: string, allow: string[]) => void; onClose: () => void }) {
+  const [pw, setPw] = useState("");
+  const [pw2, setPw2] = useState("");
+  const [allow, setAllow] = useState<Set<string>>(new Set());
+  const mismatch = pw !== pw2;
+  return (
+    <Dialog title="시트 보호" className="sheet-valid" onClose={onClose} onOk={() => !mismatch && onApply(pw, [...allow])} okDisabled={mismatch}>
+      <div className="sheet-form" style={{ minHeight: 0 }}>
+        <label>
+          시트 보호 해제 암호 (없어도 됩니다)
+          <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} />
+        </label>
+        {pw && (
+          <label>
+            암호 다시 입력
+            <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} />
+          </label>
+        )}
+        {pw && mismatch && pw2 && <span className="sheet-dialog__error">암호가 서로 다릅니다.</span>}
+        <span className="sheet-dialog__hint">이 시트의 모든 사용자에게 허용할 내용 (잠기지 않은 셀은 언제나 고칠 수 있습니다)</span>
+        <div className="sheet-dup__list">
+          {options.map((o) => (
+            <label key={o.key} className="sheet-check">
+              <input
+                type="checkbox"
+                checked={allow.has(o.key)}
+                onChange={() => {
+                  const next = new Set(allow);
+                  if (next.has(o.key)) next.delete(o.key);
+                  else next.add(o.key);
+                  setAllow(next);
+                }}
+              />
+              {o.label}
+            </label>
+          ))}
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+export function PasswordDialog({ title, onApply, onClose }: { title: string; onApply: (password: string) => void; onClose: () => void }) {
+  const [pw, setPw] = useState("");
+  return (
+    <Dialog title={title} className="sheet-size" onClose={onClose} onOk={() => onApply(pw)}>
+      <label className="sheet-form__inline">
+        암호
+        <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} />
+      </label>
+    </Dialog>
+  );
+}

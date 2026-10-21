@@ -494,6 +494,8 @@ fn parse_styles(xml: Option<&str>, theme: &Theme) -> (Vec<CellStyle>, Font) {
                 indent: al.and_then(|a| attr_u32(a, "indent")).unwrap_or(0),
                 rotation: al.and_then(|a| a.attribute("textRotation")).and_then(|v| v.parse().ok()).unwrap_or(0),
                 num_fmt: formats.get(&fmt_id).cloned().or_else(|| builtin_format(fmt_id).map(String::from)).unwrap_or_else(|| "General".into()),
+                unlocked: child(xf, "protection").is_some_and(|p| matches!(p.attribute("locked"), Some("0" | "false"))),
+                hidden_formula: child(xf, "protection").is_some_and(|p| on(p, "hidden")),
             });
         }
     }
@@ -635,6 +637,24 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
     let doc = Document::parse(xml).map_err(|e| format!("시트 XML을 읽을 수 없습니다: {e}"))?;
     let root = doc.root_element();
     let mut sheet = Sheet { show_grid: true, default_col_width: 8.43, default_row_height: 15.0, ..Default::default() };
+    if let Some(p) = child(root, "sheetProtection").filter(|p| on(*p, "sheet")) {
+        // 속성이 "0"이면 그 일을 허용한다 (objects · scenarios는 기본 허용 아님)
+        let allow = ["formatCells", "formatColumns", "formatRows", "insertColumns", "insertRows", "insertHyperlinks", "deleteColumns", "deleteRows", "sort", "autoFilter", "pivotTables"]
+            .iter()
+            .filter(|k| matches!(p.attribute(**k), Some("0" | "false")))
+            .map(|k| k.to_string())
+            .collect();
+        sheet.protection = Some(SheetProtection {
+            password: p.attribute("password").map(String::from),
+            algorithm: p.attribute("algorithmName").map(String::from),
+            hash: p.attribute("hashValue").map(String::from),
+            salt: p.attribute("saltValue").map(String::from),
+            spin: attr_u32(p, "spinCount"),
+            allow,
+            no_select_locked: on(p, "selectLockedCells"),
+            no_select_unlocked: on(p, "selectUnlockedCells"),
+        });
+    }
     let mut page = PageSetup::default();
     let mut has_page = false;
     if let Some(pr) = child(root, "sheetPr") {
@@ -694,6 +714,8 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
                 width: attr_f64(c, "width"),
                 hidden: on(c, "hidden"),
                 style: attr_u32(c, "style").filter(|s| *s != 0),
+                outline: attr_u32(c, "outlineLevel").unwrap_or(0).min(7) as u8,
+                collapsed: on(c, "collapsed"),
             });
         }
     }
@@ -709,6 +731,8 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
                 height: attr_f64(r, "ht").filter(|_| on(r, "customHeight") || r.attribute("ht").is_some()),
                 hidden: on(r, "hidden"),
                 style: on(r, "customFormat").then(|| attr_u32(r, "s")).flatten(),
+                outline: attr_u32(r, "outlineLevel").unwrap_or(0).min(7) as u8,
+                collapsed: on(r, "collapsed"),
                 cells: Vec::new(),
             };
             let mut next_col = 0u32;
@@ -839,7 +863,11 @@ fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[Con
                         .map(|(i, v)| CondStop { kind: v.attribute("type").unwrap_or("min").to_string(), value: v.attribute("val").map(String::from), color: colors.get(i).cloned().flatten() })
                         .collect()
                 };
+                let icon = child(r, "iconSet");
                 let mut stops = stops_of(child(r, "colorScale"));
+                if icon.is_some() {
+                    stops = stops_of(icon);
+                }
                 if let Some(bar) = child(r, "dataBar") {
                     stops = stops_of(Some(bar));
                     let color = child(bar, "color").and_then(|c| color_of(c, theme));
@@ -860,6 +888,9 @@ fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[Con
                     bottom: on(r, "bottom"),
                     above: r.attribute("aboveAverage").map(|v| v != "0"),
                     stops,
+                    icon_set: icon.map(|i| i.attribute("iconSet").unwrap_or("3TrafficLights1").to_string()),
+                    reverse: icon.is_some_and(|i| on(i, "reverse")),
+                    icon_only: icon.is_some_and(|i| i.attribute("showValue") == Some("0")),
                 }
             })
             .collect();

@@ -3,7 +3,7 @@ import { CellStyle, CellValue, Edge } from "../../../types/sheet";
 import { BorderKind, SHEET_FONTS, SHEET_SIZES } from "./format";
 import { formatValue } from "./numfmt";
 
-type Tab = "표시 형식" | "맞춤" | "글꼴" | "테두리" | "채우기";
+type Tab = "표시 형식" | "맞춤" | "글꼴" | "테두리" | "채우기" | "보호";
 
 export interface FormatResult {
   /** 바꾼 모양 값만 */
@@ -117,7 +117,7 @@ export default function FormatDialog({ style, sample, onApply, onClose }: { styl
       >
         <div className="sheet-dialog__title">셀 서식</div>
         <div className="sheet-format__tabs" role="tablist">
-          {(["표시 형식", "맞춤", "글꼴", "테두리", "채우기"] as Tab[]).map((t) => (
+          {(["표시 형식", "맞춤", "글꼴", "테두리", "채우기", "보호"] as Tab[]).map((t) => (
             <button key={t} role="tab" aria-selected={t === tab} className={t === tab ? "is-on" : ""} onClick={() => setTab(t)}>
               {t}
             </button>
@@ -376,6 +376,19 @@ export default function FormatDialog({ style, sample, onApply, onClose }: { styl
                 색
                 <input type="color" value={border.color} onChange={(e) => setBorder({ ...border, color: e.target.value.toUpperCase() })} />
               </label>
+            </div>
+          )}
+          {tab === "보호" && (
+            <div className="sheet-form">
+              <label className="sheet-format__check">
+                <input type="checkbox" checked={!draft.unlocked} onChange={(e) => set({ unlocked: e.target.checked ? undefined : true })} />
+                잠금
+              </label>
+              <label className="sheet-format__check">
+                <input type="checkbox" checked={!!draft.hiddenFormula} onChange={(e) => set({ hiddenFormula: e.target.checked || undefined })} />
+                숨김
+              </label>
+              <p className="sheet-dialog__hint">셀을 잠그거나 수식을 숨기는 것은 시트를 보호해야 적용됩니다 ([검토] 탭 › 시트 보호).</p>
             </div>
           )}
           {tab === "채우기" && (

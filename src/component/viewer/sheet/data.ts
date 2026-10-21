@@ -155,7 +155,7 @@ export function removeDuplicates(wb: Workbook, s: number, rg: Range, cols: numbe
       if (row) byIndex.set(r, { ...row, cells });
       else if (cells.length) byIndex.set(r, { index: r, cells });
     }
-    const rows = [...byIndex.values()].filter((row) => row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined).sort((a, b) => a.index - b.index);
+    const rows = [...byIndex.values()].filter((row) => row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined || row.outline || row.collapsed).sort((a, b) => a.index - b.index);
     return { ...sh, rows, dirty: true };
   });
   return { wb: recalc(next), removed, kept: keep.length };

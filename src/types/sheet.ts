@@ -63,6 +63,21 @@ export interface Sheet {
   tablesEdited?: boolean;
   /** 지운 원본 표 부분 경로 */
   removedTables?: string[];
+  protection?: SheetProtection;
+  protectionEdited?: boolean;
+}
+
+export interface SheetProtection {
+  /** 옛 16비트 암호 해시 */
+  password?: string;
+  algorithm?: string;
+  hash?: string;
+  salt?: string;
+  spin?: number;
+  /** 보호 중에도 허용할 일 (formatCells · insertRows · sort · autoFilter …) */
+  allow?: string[];
+  noSelectLocked?: boolean;
+  noSelectUnlocked?: boolean;
 }
 
 export interface SheetTable {
@@ -126,6 +141,10 @@ export interface Row {
   height?: number;
   hidden?: boolean;
   style?: number;
+  /** 그룹(윤곽) 수준 1~7 */
+  outline?: number;
+  /** 그룹을 접었다 (요약 행) */
+  collapsed?: boolean;
   cells: Cell[];
 }
 
@@ -161,6 +180,8 @@ export interface ColInfo {
   width?: number;
   hidden?: boolean;
   style?: number;
+  outline?: number;
+  collapsed?: boolean;
 }
 
 export interface Range {
@@ -206,6 +227,10 @@ export interface CellStyle {
   indent: number;
   rotation: number;
   numFmt: string;
+  /** 시트 보호 때 고칠 수 있는 칸 (잠금 해제) */
+  unlocked?: boolean;
+  /** 시트 보호 때 수식 숨김 */
+  hiddenFormula?: boolean;
 }
 
 export interface SheetPicture {
@@ -240,6 +265,11 @@ export interface CondRule {
   bottom?: boolean;
   above?: boolean;
   stops?: { kind: string; value?: string; color?: string }[];
+  /** 아이콘 집합 이름 (3Arrows · 3TrafficLights1 · 5Rating …) */
+  iconSet?: string;
+  reverse?: boolean;
+  /** 아이콘만 보이기 */
+  iconOnly?: boolean;
 }
 
 export interface CondStyle {

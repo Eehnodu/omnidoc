@@ -133,6 +133,36 @@ pub struct Sheet {
     /// 지운 원본 표 부분 경로
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_tables: Vec<String>,
+    /// 시트 보호
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<SheetProtection>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub protection_edited: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetProtection {
+    /// 옛 16비트 암호 해시 (16진수 4자리)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// 새 암호 해시 (SHA-512 등)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algorithm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub salt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spin: Option<u32>,
+    /// 보호 중에도 허용할 일 (formatCells · formatColumns · formatRows · insertColumns · insertRows · insertHyperlinks ·
+    /// deleteColumns · deleteRows · sort · autoFilter · pivotTables · objects · scenarios), 잠긴/잠기지 않은 칸 고르기 막기
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_select_locked: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_select_unlocked: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -233,7 +263,17 @@ pub struct Row {
     /// 행 전체 모양
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<u32>,
+    /// 그룹(윤곽) 수준 1~7 (0 = 없음)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outline: u8,
+    /// 이 행 위(또는 아래) 그룹을 접었다 (요약 행에 붙는다)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collapsed: bool,
     pub cells: Vec<Cell>,
+}
+
+fn is_zero(v: &u8) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +327,10 @@ pub struct ColInfo {
     pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub outline: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub collapsed: bool,
 }
 
 /// 셀 범위 (0부터, 포함)
@@ -370,6 +414,12 @@ pub struct CellStyle {
     pub rotation: i32,
     /// 숫자 모양 ("General", "#,##0", "yyyy-mm-dd" …)
     pub num_fmt: String,
+    /// 시트 보호 때 고칠 수 있는 칸 (잠금 해제)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unlocked: bool,
+    /// 시트 보호 때 수식을 숨긴다
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_formula: bool,
 }
 
 /// 조건부 서식 한 묶음 (같은 범위에 걸린 규칙들)
@@ -413,6 +463,14 @@ pub struct CondRule {
     /// colorScale · dataBar 기준값 (min · max · num · percent · percentile · formula)과 색
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<CondStop>,
+    /// iconSet: 아이콘 모음 이름 (3Arrows · 3TrafficLights1 · 5Rating …)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_set: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reverse: bool,
+    /// 아이콘만 보이기 (값 숨김)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub icon_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

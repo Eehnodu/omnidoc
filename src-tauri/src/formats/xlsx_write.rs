@@ -330,10 +330,15 @@ fn write_styles(original: Option<&str>, wb: &Workbook) -> StylesOut {
         if st.rotation != 0 {
             al.push_str(&format!(r#" textRotation="{}""#, st.rotation));
         }
-        let body = if al.is_empty() { String::new() } else { format!("<alignment{al}/>") };
+        let mut body = if al.is_empty() { String::new() } else { format!("<alignment{al}/>") };
+        let protect = st.unlocked || st.hidden_formula;
+        if protect {
+            body.push_str(&format!("<protection{}{}/>", if st.unlocked { r#" locked="0""# } else { "" }, if st.hidden_formula { r#" hidden="1""# } else { "" }));
+        }
         xfs.push(format!(
-            r#"<xf numFmtId="{fmt_id}" fontId="{font_id}" fillId="{fill_id}" borderId="{border_id}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"{}>{body}</xf>"#,
-            if body.is_empty() { "" } else { r#" applyAlignment="1""# }
+            r#"<xf numFmtId="{fmt_id}" fontId="{font_id}" fillId="{fill_id}" borderId="{border_id}" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"{}{}>{body}</xf>"#,
+            if al.is_empty() { "" } else { r#" applyAlignment="1""# },
+            if protect { r#" applyProtection="1""# } else { "" }
         ));
     }
     let mut xml = base;
@@ -375,6 +380,12 @@ fn cells_xml(sheet: &Sheet, sst: &mut Sst) -> String {
         }
         if let Some(s) = row.style {
             attrs.push_str(&format!(r#" s="{s}" customFormat="1""#));
+        }
+        if row.outline > 0 {
+            attrs.push_str(&format!(r#" outlineLevel="{}""#, row.outline));
+        }
+        if row.collapsed {
+            attrs.push_str(r#" collapsed="1""#);
         }
         if row.cells.is_empty() {
             out.push_str(&format!("<row{attrs}/>"));
@@ -433,6 +444,12 @@ fn cols_xml(sheet: &Sheet) -> String {
             }
             if c.width.is_some() {
                 a.push_str(r#" customWidth="1""#);
+            }
+            if c.outline > 0 {
+                a.push_str(&format!(r#" outlineLevel="{}""#, c.outline));
+            }
+            if c.collapsed {
+                a.push_str(r#" collapsed="1""#);
             }
             a.push_str("/>");
             a
@@ -644,6 +661,16 @@ fn rewrite_sheet(xml: &str, sheet: &Sheet, sst: &mut Sst, selected: bool) -> Res
         }
         x.insert_str(at, &merges);
     }
+    // 윤곽 수준 (Excel이 윤곽 단추를 그릴 칸 수)
+    let row_level = sheet.rows.iter().map(|r| r.outline).max().unwrap_or(0);
+    let col_level = sheet.cols.iter().map(|c| c.outline).max().unwrap_or(0);
+    if let Some((fs, _)) = find_element(&x, "sheetFormatPr", 0) {
+        let (ts, te) = open_tag(&x, fs);
+        let mut tag = x[ts..te].to_string();
+        tag = if row_level > 0 { set_attr(&tag, "outlineLevelRow", &row_level.to_string()) } else { remove_attr(&tag, "outlineLevelRow") };
+        tag = if col_level > 0 { set_attr(&tag, "outlineLevelCol", &col_level.to_string()) } else { remove_attr(&tag, "outlineLevelCol") };
+        x = format!("{}{tag}{}", &x[..ts], &x[te..]);
+    }
     // 크기
     if let Some((ds, _)) = find_element(&x, "dimension", 0) {
         let (ts, te) = open_tag(&x, ds);
@@ -656,9 +683,14 @@ fn rewrite_sheet(xml: &str, sheet: &Sheet, sst: &mut Sst, selected: bool) -> Res
 fn new_sheet_xml(sheet: &Sheet, sst: &mut Sst, selected: bool) -> String {
     let view = format!(r#"<sheetViews><sheetView{}{} workbookViewId="0"/></sheetViews>"#, if selected { r#" tabSelected="1""# } else { "" }, if sheet.show_grid { "" } else { r#" showGridLines="0""# });
     let xml = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{S}" xmlns:r="{R}"><dimension ref="{}"/>{view}<sheetFormatPr defaultRowHeight="{}"/>{}<sheetData>{}</sheetData>{}<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>"#,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="{S}" xmlns:r="{R}"><dimension ref="{}"/>{view}<sheetFormatPr defaultRowHeight="{}"{}/>{}<sheetData>{}</sheetData>{}<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>"#,
         dimension(sheet),
         sheet.default_row_height,
+        {
+            let rl = sheet.rows.iter().map(|r| r.outline).max().unwrap_or(0);
+            let cl = sheet.cols.iter().map(|c| c.outline).max().unwrap_or(0);
+            format!("{}{}", if rl > 0 { format!(r#" outlineLevelRow="{rl}""#) } else { String::new() }, if cl > 0 { format!(r#" outlineLevelCol="{cl}""#) } else { String::new() })
+        },
         cols_xml(sheet),
         cells_xml(sheet, sst),
         merges_xml(sheet)
@@ -825,7 +857,7 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="{WORKSHEET_TYPE}"/>"#));
             let x = new_sheet_xml(sheet, &mut sst, selected);
             let x = rewrite_lists(&x, "", sheet, &mut dxfs);
-            let x = patch_sheet_pr(&rewrite_page(&x, sheet), sheet);
+            let x = patch_sheet_pr(&rewrite_page(&rewrite_protection(&x, sheet), sheet), sheet);
             let (x, rels) = rewrite_links(&mut zip, &x, &path, sheet);
             let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &path, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, true, &mut removed, &mut next_table);
             if let Some(r) = rels_xml {
@@ -841,7 +873,7 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
         if sheet.dirty {
             let x = rewrite_sheet(&original_xml, sheet, &mut sst, selected)?;
             let x = rewrite_lists(&x, &original_xml, sheet, &mut dxfs);
-            let x = patch_sheet_pr(&rewrite_page(&x, sheet), sheet);
+            let x = patch_sheet_pr(&rewrite_page(&rewrite_protection(&x, sheet), sheet), sheet);
             let (x, rels) = rewrite_links(&mut zip, &x, &sheet.part, sheet);
             let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &sheet.part, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, false, &mut removed, &mut next_table);
             replaced.push((sheet.part.clone(), x));
@@ -1452,6 +1484,20 @@ fn cf_rule_xml(r: &CondRule, priority: i32, dxfs: &mut Dxfs) -> String {
             }
             a.push_str("</colorScale>");
         }
+        "iconSet" => {
+            let mut attrs = format!(r#" iconSet="{}""#, escape_attr(r.icon_set.as_deref().unwrap_or("3TrafficLights1")));
+            if r.reverse {
+                attrs.push_str(r#" reverse="1""#);
+            }
+            if r.icon_only {
+                attrs.push_str(r#" showValue="0""#);
+            }
+            a.push_str(&format!("<iconSet{attrs}>"));
+            for s in &r.stops {
+                a.push_str(&cfvo(s));
+            }
+            a.push_str("</iconSet>");
+        }
         "dataBar" => {
             a.push_str("<dataBar>");
             let stops: Vec<CondStop> = if r.stops.len() >= 2 { r.stops.clone() } else { vec![CondStop { kind: "min".into(), value: None, color: None }, CondStop { kind: "max".into(), value: None, color: None }] };
@@ -1562,6 +1608,34 @@ fn patch_sheet_pr(xml: &str, sheet: &Sheet) -> String {
     }
     let open = if self_closing { format!("{}>", &open[..open.len() - 2]) } else { open.to_string() };
     format!("{}{open}{inner}</sheetPr>{}", &x[..s], &x[e..])
+}
+
+/// 시트 보호를 모델에서 새로 쓴다
+fn rewrite_protection(xml: &str, sheet: &Sheet) -> String {
+    let mut x = xml.to_string();
+    if !sheet.protection_edited {
+        return x;
+    }
+    remove_all(&mut x, "sheetProtection");
+    let Some(p) = &sheet.protection else { return x };
+    let mut a = String::new();
+    if let (Some(alg), Some(h), Some(salt)) = (&p.algorithm, &p.hash, &p.salt) {
+        a.push_str(&format!(r#" algorithmName="{}" hashValue="{}" saltValue="{}" spinCount="{}""#, escape_attr(alg), escape_attr(h), escape_attr(salt), p.spin.unwrap_or(100000)));
+    } else if let Some(pw) = &p.password {
+        a.push_str(&format!(r#" password="{}""#, escape_attr(pw)));
+    }
+    a.push_str(r#" sheet="1" objects="1" scenarios="1""#);
+    for k in &p.allow {
+        a.push_str(&format!(r#" {}="0""#, escape_attr(k)));
+    }
+    if p.no_select_locked {
+        a.push_str(r#" selectLockedCells="1""#);
+    }
+    if p.no_select_unlocked {
+        a.push_str(r#" selectUnlockedCells="1""#);
+    }
+    insert_ordered(&mut x, "sheetProtection", &format!("<sheetProtection{a}/>"));
+    x
 }
 
 /// 페이지 설정을 모델에서 새로 쓴다 (printOptions · pageMargins · pageSetup)
@@ -2403,7 +2477,7 @@ mod tests {
         assert!(t.header && t.filter && t.banded_rows);
         // 고치기: 범위 한 행 늘리기 · 스타일 · 머리글 이름, 새 표 하나
         let s0 = &mut wb.sheets[0];
-        s0.rows.push(Row { index: 5, height: None, hidden: false, style: None, cells: vec![Cell { col: 0, value: CellValue::Text("광주".into()), formula: None, array: None, style: 0, sst: None, rich: None }] });
+        s0.rows.push(Row { index: 5, height: None, hidden: false, style: None, outline: 0, collapsed: false, cells: vec![Cell { col: 0, value: CellValue::Text("광주".into()), formula: None, array: None, style: 0, sst: None, rich: None }] });
         s0.rows.sort_by_key(|r| r.index);
         s0.rows[0].cells[2].value = CellValue::Text("개수".into());
         s0.rows[0].cells[2].sst = None;
@@ -2412,8 +2486,8 @@ mod tests {
         tt.style = Some("TableStyleLight9".into());
         tt.columns[2] = "개수".into();
         tt.banded_cols = true;
-        s0.rows.push(Row { index: 9, height: None, hidden: false, style: None, cells: vec![Cell { col: 5, value: CellValue::Text("이름".into()), formula: None, array: None, style: 0, sst: None, rich: None }, Cell { col: 6, value: CellValue::Text("점수".into()), formula: None, array: None, style: 0, sst: None, rich: None }] });
-        s0.rows.push(Row { index: 10, height: None, hidden: false, style: None, cells: vec![Cell { col: 5, value: CellValue::Text("가".into()), formula: None, array: None, style: 0, sst: None, rich: None }, Cell { col: 6, value: CellValue::Number(90.0), formula: None, array: None, style: 0, sst: None, rich: None }] });
+        s0.rows.push(Row { index: 9, height: None, hidden: false, style: None, outline: 0, collapsed: false, cells: vec![Cell { col: 5, value: CellValue::Text("이름".into()), formula: None, array: None, style: 0, sst: None, rich: None }, Cell { col: 6, value: CellValue::Text("점수".into()), formula: None, array: None, style: 0, sst: None, rich: None }] });
+        s0.rows.push(Row { index: 10, height: None, hidden: false, style: None, outline: 0, collapsed: false, cells: vec![Cell { col: 5, value: CellValue::Text("가".into()), formula: None, array: None, style: 0, sst: None, rich: None }, Cell { col: 6, value: CellValue::Number(90.0), formula: None, array: None, style: 0, sst: None, rich: None }] });
         s0.rows.sort_by_key(|r| r.index);
         s0.tables.push(SheetTable { name: "표2".into(), id: 0, range: Range { r1: 9, c1: 5, r2: 10, c2: 6 }, header: true, totals: false, style: Some("TableStyleMedium2".into()), banded_rows: true, banded_cols: false, first_col: false, last_col: false, columns: vec!["이름".into(), "점수".into()], filter: true, raw: None });
         s0.tables_edited = true;
@@ -2571,11 +2645,11 @@ mod tests {
         s0.rows[0].cells[0].style = new_style;
         s0.rows[1].cells.push(Cell { col: 7, value: CellValue::Number(3.5), formula: Some("D2/2+SUM(1,2)".into()), array: None, style: 0, sst: None, rich: None });
         s0.merges.push(Range { r1: 20, c1: 0, r2: 21, c2: 2 });
-        s0.cols.push(ColInfo { min: 9, max: 9, width: Some(30.0), hidden: false, style: None });
+        s0.cols.push(ColInfo { min: 9, max: 9, width: Some(30.0), hidden: false, style: None, outline: 0, collapsed: false });
         s0.freeze = Some([1, 0]);
         s0.dirty = true;
         wb.sheets[1].name = "요약 표".into();
-        wb.sheets.push(Sheet { name: "새 시트".into(), part: String::new(), sheet_id: 99, rows: vec![Row { index: 0, height: Some(30.0), hidden: false, style: None, cells: vec![Cell { col: 0, value: CellValue::Text("새 글".into()), formula: None, array: None, style: new_style, sst: None, rich: None }] }], cols: vec![], default_col_width: 8.43, default_row_height: 15.0, merges: vec![], freeze: None, show_grid: false, hidden: false, tab_color: None, zoom: None, pictures: vec![], ops: vec![], dirty: true, ..Default::default() });
+        wb.sheets.push(Sheet { name: "새 시트".into(), part: String::new(), sheet_id: 99, rows: vec![Row { index: 0, height: Some(30.0), hidden: false, style: None, outline: 0, collapsed: false, cells: vec![Cell { col: 0, value: CellValue::Text("새 글".into()), formula: None, array: None, style: new_style, sst: None, rich: None }] }], cols: vec![], default_col_width: 8.43, default_row_height: 15.0, merges: vec![], freeze: None, show_grid: false, hidden: false, tab_color: None, zoom: None, pictures: vec![], ops: vec![], dirty: true, ..Default::default() });
         wb.active = 2;
         let saved = write(&bytes, &wb).unwrap();
         let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
@@ -2670,7 +2744,7 @@ mod tests {
         }
         let s0 = &mut wb.sheets[0];
         if s0.rows.first().is_none_or(|r| r.index != 0) {
-            s0.rows.insert(0, Row { index: 0, height: None, hidden: false, style: None, cells: vec![] });
+            s0.rows.insert(0, Row { index: 0, height: None, hidden: false, style: None, outline: 0, collapsed: false, cells: vec![] });
         }
         let row = &mut s0.rows[0];
         row.cells.retain(|c| c.col != 0);
@@ -2679,7 +2753,7 @@ mod tests {
         if wb.sheets.len() > 1 {
             wb.sheets[1].name = format!("{} 고침", wb.sheets[1].name);
         }
-        wb.sheets.push(Sheet { name: "omnidoc 새 시트".into(), part: String::new(), sheet_id: 999, rows: vec![Row { index: 1, height: Some(25.0), hidden: false, style: None, cells: vec![Cell { col: 1, value: CellValue::Number(1234.5), formula: None, array: None, style: id, sst: None, rich: None }, Cell { col: 2, value: CellValue::Number(2469.0), formula: Some("B2*2".into()), array: None, style: 0, sst: None, rich: None }] }], cols: vec![ColInfo { min: 1, max: 2, width: Some(18.0), hidden: false, style: None }], default_col_width: 8.43, default_row_height: 15.0, merges: vec![Range { r1: 3, c1: 1, r2: 4, c2: 2 }], freeze: Some([1, 1]), show_grid: true, hidden: false, tab_color: None, zoom: None, pictures: vec![], ops: vec![], dirty: true, ..Default::default() });
+        wb.sheets.push(Sheet { name: "omnidoc 새 시트".into(), part: String::new(), sheet_id: 999, rows: vec![Row { index: 1, height: Some(25.0), hidden: false, style: None, outline: 0, collapsed: false, cells: vec![Cell { col: 1, value: CellValue::Number(1234.5), formula: None, array: None, style: id, sst: None, rich: None }, Cell { col: 2, value: CellValue::Number(2469.0), formula: Some("B2*2".into()), array: None, style: 0, sst: None, rich: None }] }], cols: vec![ColInfo { min: 1, max: 2, width: Some(18.0), hidden: false, style: None, outline: 0, collapsed: false }], default_col_width: 8.43, default_row_height: 15.0, merges: vec![Range { r1: 3, c1: 1, r2: 4, c2: 2 }], freeze: Some([1, 1]), show_grid: true, hidden: false, tab_color: None, zoom: None, pictures: vec![], ops: vec![], dirty: true, ..Default::default() });
         std::fs::write(dst, write(&bytes, &wb).unwrap()).unwrap();
     }
 

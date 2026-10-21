@@ -208,7 +208,7 @@ export function hideRows(wb: Workbook, s: number, r1: number, r2: number, hidden
       if (ok) rows[i] = { ...rows[i], hidden: hidden || undefined };
       else if (hidden) rows.splice(i, 0, { index: r, hidden: true, cells: [] });
     }
-    return { ...sh, rows: rows.filter((row) => row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined) };
+    return { ...sh, rows: rows.filter((row) => row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined || row.outline || row.collapsed) };
   });
 }
 

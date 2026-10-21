@@ -112,3 +112,61 @@ export const NUMBER_FORMATS: { label: string; code: string }[] = [
 
 export const SHEET_FONTS = ["맑은 고딕", "굴림", "돋움", "바탕", "궁서", "나눔고딕", "Calibri", "Arial", "Times New Roman", "Consolas"];
 export const SHEET_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+
+// ───────── 셀 스타일 (Excel 기본 셀 스타일을 직접 서식으로) ─────────
+
+const ACCENTS = ["#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"];
+const mix = (hex: string, t: number) => {
+  const n = parseInt(hex.slice(1), 16);
+  return "#" + [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => Math.round(v + (255 - v) * t).toString(16).padStart(2, "0")).join("").toUpperCase();
+};
+const edge = (color: string, style = "thin"): Edge => ({ style, color });
+type Patch = (st: CellStyle) => CellStyle;
+const font = (st: CellStyle, f: Partial<CellStyle["font"]>) => ({ ...st.font, ...f });
+
+export interface CellStyleItem {
+  group: string;
+  label: string;
+  /** 미리보기 색 */
+  fill?: string;
+  color?: string;
+  apply: Patch;
+}
+
+export function cellStyles(theme?: string[]): CellStyleItem[] {
+  const acc = theme && theme.length >= 10 ? theme.slice(4, 10).map((c, i) => c || ACCENTS[i]) : ACCENTS;
+  const items: CellStyleItem[] = [
+    { group: "좋음, 나쁨 및 보통", label: "표준", apply: (st) => ({ ...st, fill: undefined, font: { ...st.font, bold: undefined, italic: undefined, color: undefined }, top: undefined, bottom: undefined, left: undefined, right: undefined }) },
+    { group: "좋음, 나쁨 및 보통", label: "좋음", fill: "#C6EFCE", color: "#006100", apply: (st) => ({ ...st, fill: "#C6EFCE", font: font(st, { color: "#006100" }) }) },
+    { group: "좋음, 나쁨 및 보통", label: "나쁨", fill: "#FFC7CE", color: "#9C0006", apply: (st) => ({ ...st, fill: "#FFC7CE", font: font(st, { color: "#9C0006" }) }) },
+    { group: "좋음, 나쁨 및 보통", label: "보통", fill: "#FFEB9C", color: "#9C5700", apply: (st) => ({ ...st, fill: "#FFEB9C", font: font(st, { color: "#9C5700" }) }) },
+    { group: "데이터 및 모델", label: "계산", fill: "#F2F2F2", color: "#FA7D00", apply: (st) => ({ ...st, fill: "#F2F2F2", font: font(st, { color: "#FA7D00", bold: true }), top: edge("#7F7F7F"), bottom: edge("#7F7F7F"), left: edge("#7F7F7F"), right: edge("#7F7F7F") }) },
+    { group: "데이터 및 모델", label: "입력", fill: "#FFCC99", color: "#3F3F76", apply: (st) => ({ ...st, fill: "#FFCC99", font: font(st, { color: "#3F3F76" }), top: edge("#7F7F7F"), bottom: edge("#7F7F7F"), left: edge("#7F7F7F"), right: edge("#7F7F7F") }) },
+    { group: "데이터 및 모델", label: "출력", fill: "#F2F2F2", color: "#3F3F3F", apply: (st) => ({ ...st, fill: "#F2F2F2", font: font(st, { color: "#3F3F3F", bold: true }), top: edge("#3F3F3F"), bottom: edge("#3F3F3F"), left: edge("#3F3F3F"), right: edge("#3F3F3F") }) },
+    { group: "데이터 및 모델", label: "확인용 셀", fill: "#A5A5A5", color: "#FFFFFF", apply: (st) => ({ ...st, fill: "#A5A5A5", font: font(st, { color: "#FFFFFF", bold: true }), top: edge("#3F3F3F", "double"), bottom: edge("#3F3F3F", "double"), left: edge("#3F3F3F", "double"), right: edge("#3F3F3F", "double") }) },
+    { group: "데이터 및 모델", label: "연결된 셀", color: "#FA7D00", apply: (st) => ({ ...st, font: font(st, { color: "#FA7D00" }), bottom: edge("#FF8001", "double") }) },
+    { group: "데이터 및 모델", label: "메모", fill: "#FFFFCC", apply: (st) => ({ ...st, fill: "#FFFFCC", top: edge("#B2B2B2"), bottom: edge("#B2B2B2"), left: edge("#B2B2B2"), right: edge("#B2B2B2") }) },
+    { group: "데이터 및 모델", label: "경고문", color: "#FF0000", apply: (st) => ({ ...st, font: font(st, { color: "#FF0000" }) }) },
+    { group: "데이터 및 모델", label: "설명 텍스트", color: "#7F7F7F", apply: (st) => ({ ...st, font: font(st, { color: "#7F7F7F", italic: true }) }) },
+    { group: "제목 및 머리글", label: "제목", color: "#44546A", apply: (st) => ({ ...st, font: font(st, { color: "#44546A", bold: true, size: 18 }) }) },
+    { group: "제목 및 머리글", label: "제목 1", color: "#44546A", apply: (st) => ({ ...st, font: font(st, { color: "#44546A", bold: true, size: 15 }), bottom: edge(acc[0], "thick") }) },
+    { group: "제목 및 머리글", label: "제목 2", color: "#44546A", apply: (st) => ({ ...st, font: font(st, { color: "#44546A", bold: true, size: 13 }), bottom: edge(mix(acc[0], 0.5), "thick") }) },
+    { group: "제목 및 머리글", label: "제목 3", color: "#44546A", apply: (st) => ({ ...st, font: font(st, { color: "#44546A", bold: true, size: 11 }), bottom: edge(mix(acc[0], 0.6), "medium") }) },
+    { group: "제목 및 머리글", label: "제목 4", color: "#44546A", apply: (st) => ({ ...st, font: font(st, { color: "#44546A", bold: true }) }) },
+    { group: "제목 및 머리글", label: "요약", apply: (st) => ({ ...st, font: font(st, { bold: true }), top: edge(acc[0]), bottom: edge(acc[0], "double") }) },
+  ];
+  acc.forEach((a, i) => {
+    items.push({ group: "테마 셀 스타일", label: `20% - 강조색${i + 1}`, fill: mix(a, 0.8), apply: (st) => ({ ...st, fill: mix(a, 0.8) }) });
+    items.push({ group: "테마 셀 스타일", label: `40% - 강조색${i + 1}`, fill: mix(a, 0.6), apply: (st) => ({ ...st, fill: mix(a, 0.6) }) });
+    items.push({ group: "테마 셀 스타일", label: `60% - 강조색${i + 1}`, fill: mix(a, 0.4), color: "#FFFFFF", apply: (st) => ({ ...st, fill: mix(a, 0.4), font: font(st, { color: "#FFFFFF" }) }) });
+    items.push({ group: "테마 셀 스타일", label: `강조색${i + 1}`, fill: a, color: "#FFFFFF", apply: (st) => ({ ...st, fill: a, font: font(st, { color: "#FFFFFF" }) }) });
+  });
+  items.push(
+    { group: "숫자 서식", label: "쉼표", apply: (st) => ({ ...st, numFmt: '_-* #,##0.00_-;\-* #,##0.00_-;_-* "-"??_-;_-@_-' }) },
+    { group: "숫자 서식", label: "쉼표 [0]", apply: (st) => ({ ...st, numFmt: '_-* #,##0_-;\-* #,##0_-;_-* "-"_-;_-@_-' }) },
+    { group: "숫자 서식", label: "통화", apply: (st) => ({ ...st, numFmt: '_-"₩"* #,##0.00_-;\-"₩"* #,##0.00_-;_-"₩"* "-"??_-;_-@_-' }) },
+    { group: "숫자 서식", label: "통화 [0]", apply: (st) => ({ ...st, numFmt: '_-"₩"* #,##0_-;\-"₩"* #,##0_-;_-"₩"* "-"_-;_-@_-' }) },
+    { group: "숫자 서식", label: "백분율", apply: (st) => ({ ...st, numFmt: "0%" }) },
+  );
+  return items;
+}

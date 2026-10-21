@@ -386,7 +386,7 @@ export function putCell(sheet: Sheet, r: number, c: number, fn: (cell: Cell | un
     else row.cells.splice(ci, 0, next);
   } else if (cellOk) row.cells.splice(ci, 1);
   if (rowOk) {
-    if (row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined) rows[ri] = row;
+    if (row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined || row.outline || row.collapsed) rows[ri] = row;
     else rows.splice(ri, 1);
   } else if (row.cells.length) rows.splice(ri, 0, row);
   return { ...sheet, rows };
@@ -541,7 +541,7 @@ export function clearRange(wb: Workbook, s: number, input: Range): Workbook {
       .map((c) => (c.col >= rg.c1 && c.col <= rg.c2 ? { col: c.col, value: { t: "empty" } as CellValue, style: c.style } : c))
       .filter((c) => !(c.value.t === "empty" && !c.formula && c.style === 0));
     return { ...row, cells };
-  }).filter((row) => row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined);
+  }).filter((row) => row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined || row.outline || row.collapsed);
   return recalc(updateSheet(wb, s, (sh) => ({ ...sh, rows })));
 }
 
@@ -617,7 +617,7 @@ export function insertDelete(wb: Workbook, s: number, rows: boolean, at: number,
               const nc = shift(c.col);
               return nc === null || nc >= MAX_COLS ? [] : [{ ...c, col: nc }];
             }) }))
-            .filter((row) => row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined),
+            .filter((row) => row.cells.length || row.height !== undefined || row.hidden || row.style !== undefined || row.outline || row.collapsed),
           cols: sh.cols.flatMap((ci) => {
             const r = adjustRange({ r1: 0, r2: 0, c1: ci.min, c2: ci.max }, false, at, count);
             return r ? [{ ...ci, min: r.c1, max: Math.min(r.c2, MAX_COLS - 1) }] : [];

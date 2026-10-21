@@ -72,9 +72,10 @@ import {
   Ruler,
   StickyNote,
   ImagePlus,
+  Palette,
 } from "lucide-react";
 import { autoFillTarget, columnChoices, copySheet, deleteCells, fillBack, fillInput, insertCells, moveCells, moveSheet, pasteSpecial, PasteOptions, printName, setPage, setPrintName, sortLevels, textToColumns } from "./editing";
-import { MARGIN_PRESETS, MoveSheetDialog, PageSetupDialog, PAPERS, PasteSpecialDialog, ShiftChoice, ShiftDialog, SizeDialog, SortDialog, TableDialog, TextColumnsDialog } from "./EditDialogs";
+import { MARGIN_PRESETS, MoveSheetDialog, PageSetupDialog, PAPERS, PasswordDialog, PasteSpecialDialog, ProtectDialog, ShiftChoice, ShiftDialog, SizeDialog, SortDialog, TableDialog, TextColumnsDialog } from "./EditDialogs";
 import { addConditional, applyFilter, clearConditional, filterChoices, noteAt, refilter, removeDuplicates, setAutoFilter, setNote, setValidation, shownText, validationAt } from "./data";
 import { CondDialog, CondKind, DuplicatesDialog, FilterMenu, NameManager, NoteDialog, ValidationDialog } from "./DataDialogs";
 import Papa from "papaparse";
@@ -90,7 +91,7 @@ import { useLoaded } from "../../../hooks/useLoaded";
 import { DocumentInfo } from "../../../types/document";
 import { CellStyle, PageSetup, Range, Workbook } from "../../../types/sheet";
 import ViewerShell, { ViewerError, ViewerLoading } from "../ViewerShell";
-import { applyBorders, BorderKind, changeDecimals, NUMBER_FORMATS, SHEET_FONTS, SHEET_SIZES } from "./format";
+import { applyBorders, BorderKind, cellStyles, changeDecimals, NUMBER_FORMATS, SHEET_FONTS, SHEET_SIZES } from "./format";
 import { quoteSheet } from "./formula/parse";
 import {
   addSheet,
@@ -133,6 +134,8 @@ import {
 import { formatValue } from "./numfmt";
 import SheetGrid, { fontCss, HEADER_H, useGeometry } from "./SheetGrid";
 import { CondEval } from "./conditional";
+import { checkPassword, isLocked, legacyHash, PROTECT_OPTIONS, PROTECTED_MESSAGE, protectionViolation } from "./protect";
+import { collapseCols, collapseRows, groupCols, groupRows, maxColLevel, showColLevel, showRowLevel } from "./outline";
 import { createTable, filterTable, resizeTable, syncTableHeaders, TABLE_STYLES, tableAt, tableChoices, tableStyleLabel, tableToRange, toggleHeader, toggleTotals, updateTable } from "./tables";
 import { parse, tokenize } from "./formula/parse";
 import { Pos, SheetSel, selRange, useSheetEditor } from "./useSheetEditor";
@@ -173,7 +176,7 @@ const ZOOMS = [50, 75, 90, 100, 125, 150, 200];
 const NOTE_AUTHOR = "omnidoc";
 
 function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props & { initial: Workbook }) {
-  const ed = useSheetEditor(initial, syncTableHeaders);
+  const ed = useSheetEditor(initial, syncTableHeaders, protectionViolation);
   const { wb, sheet: s, sel } = ed;
   const sheet = wb.sheets[s];
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -201,6 +204,8 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const [pageDialog, setPageDialog] = useState(false);
   /** 표 만들기 (스타일) · 표 크기 바꾸기 */
   const [tableDialog, setTableDialog] = useState<{ style: string; resize?: string } | null>(null);
+  /** 시트 보호 · 해제 대화 상자 */
+  const [protectDialog, setProtectDialog] = useState<"protect" | "unprotect" | null>(null);
   /** 표 필터 메뉴 */
   const [tableFilter, setTableFilter] = useState<{ table: string; col: number; left: number; top: number } | null>(null);
   /** 셀 삽입 · 삭제 (밀 방향 고르기) */
@@ -350,6 +355,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const startEdit = useCallback(
     (p: Pos, text: string | null, mode: Editing["mode"]) => {
       const cell = getCell(sheet, p.r, p.c);
+      if (isLocked(wb, sheet, cell)) {
+        window.alert(PROTECTED_MESSAGE);
+        return;
+      }
       const initialText = text ?? inputOf(cell, wb.styles[cell?.style ?? 0]);
       setEditing({ r: p.r, c: p.c, text: initialText, mode });
       setCaret(null);
@@ -360,7 +369,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
         el.setSelectionRange(el.value.length, el.value.length);
       });
     },
-    [sheet, wb.styles],
+    [sheet, wb],
   );
 
   // ───── 저장 ─────
@@ -591,6 +600,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       if (key === "Escape") return stop(() => setSelectedPic(null));
     }
     if (ctrl && e.altKey && key.toLowerCase() === "v") return stop(() => setPasteDialog(true));
+    if (e.altKey && e.shiftKey && (key === "ArrowRight" || key === "ArrowLeft")) return stop(() => outlineGroup(key === "ArrowRight" ? 1 : -1));
     if (e.altKey && key === "ArrowDown") return stop(() => {
       const list = columnChoices(wb, s, sel.focus.r, sel.focus.c);
       if (list.length) setPickList(list);
@@ -707,6 +717,11 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   /** 숨은 입력칸에 글자가 들어오면 그 칸 입력을 시작한다 (한글 조합 포함) */
   const onInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
     const text = e.currentTarget.value;
+    if (!editing && isLocked(wb, sheet, getCell(sheet, sel.focus.r, sel.focus.c))) {
+      e.currentTarget.value = "";
+      window.alert(PROTECTED_MESSAGE);
+      return;
+    }
     if (!editing) {
       setEditing({ r: sel.focus.r, c: sel.focus.c, text, mode: "enter" });
       return;
@@ -812,7 +827,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const editStyle = wb.styles[getCell(sheet, editPos.r, editPos.c)?.style ?? 0];
 
   // 수식 입력줄 · 이름 상자
-  const barText = editing ? editing.text : inputOf(focusCell, focusStyle);
+  const barText = editing ? editing.text : sheet.protection && focusStyle?.hiddenFormula ? "" : inputOf(focusCell, focusStyle);
   const [nameBox, setNameBox] = useState<string | null>(null);
   // Excel처럼 범위를 골라도 이름 상자에는 활성 칸 주소
   const shownName = nameBox ?? cellName(sel.anchor.r, sel.anchor.c);
@@ -967,6 +982,37 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
     if (!/^[A-Za-z_\\가-힣][\w.가-힣]*$/.test(n) || /^[A-Za-z]{1,3}\d+$/.test(n) || /^[RrCc]$/.test(n)) return setNotice("표 이름은 글자나 _로 시작하고 빈칸 없이, 셀 주소처럼 보이지 않게 써 주세요");
     if (wb.sheets.some((x) => x.tables?.some((t) => t !== focusTable && t.name.toLowerCase() === n.toLowerCase())) || wb.definedNames?.some((d) => d.name.toLowerCase() === n.toLowerCase())) return setNotice("같은 이름이 이미 있습니다");
     ed.apply((book, sh) => updateTable(book, sh, focusTable.name, { name: n }));
+  };
+
+  // ───── 그룹(윤곽) ─────
+  /** 행 전체 · 열 전체를 골랐으면 그쪽, 아니면 행 */
+  const outlineGroup = (delta: 1 | -1) => {
+    if (editing) commit();
+    const wholeCols = range.r1 === 0 && range.r2 === MAX_ROWS - 1;
+    if (wholeCols) ed.apply((book, sh) => groupCols(book, sh, range.c1, range.c2, delta));
+    else ed.apply((book, sh) => groupRows(book, sh, range.r1, Math.min(range.r2, range.r1 + 100000), delta));
+    refocus();
+  };
+  const outlineCollapse = (hide: boolean) => {
+    if (editing) commit();
+    const wholeCols = range.r1 === 0 && range.r2 === MAX_ROWS - 1;
+    if (wholeCols) ed.apply((book, sh) => collapseCols(book, sh, sel.focus.c, hide));
+    else ed.apply((book, sh) => collapseRows(book, sh, sel.focus.r, hide));
+    refocus();
+  };
+
+  // ───── 시트 보호 ─────
+  const setProtection = (p: Workbook["sheets"][number]["protection"]) =>
+    ed.apply((book, sh) => {
+      const sheets = [...book.sheets];
+      sheets[sh] = { ...sheets[sh], protection: p, protectionEdited: true, dirty: true };
+      return { ...book, sheets };
+    });
+  const unprotect = () => {
+    const p = sheet.protection;
+    if (!p) return;
+    if (!p.password && !p.hash) setProtection(undefined);
+    else setProtectDialog("unprotect");
   };
 
   // ───── 그림 ─────
@@ -1191,6 +1237,12 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
     ed.apply((book, sh) => addConditional(book, sh, rg, { kind: "dataBar", stops: [{ kind: "min", color }, { kind: "max", color }] }));
     refocus();
   };
+  const iconSet = (set: string, n: number) => {
+    const rg = clipRange(range, sheet);
+    const stops = Array.from({ length: n }, (_, i) => ({ kind: "percent", value: String(Math.round((i * 100) / n)) }));
+    ed.apply((book, sh) => addConditional(book, sh, rg, { kind: "iconSet", iconSet: set, stops }));
+    refocus();
+  };
   const colorScale = (colors: string[]) => {
     const rg = clipRange(range, sheet);
     const stops = colors.length === 3 ? [{ kind: "min", color: colors[0] }, { kind: "percentile", value: "50", color: colors[1] }, { kind: "max", color: colors[2] }] : [{ kind: "min", color: colors[0] }, { kind: "max", color: colors[1] }];
@@ -1231,6 +1283,17 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
     { label: "  녹색 데이터 막대", run: () => dataBar("#63C384") },
     { label: "  빨강 데이터 막대", run: () => dataBar("#FF555A") },
     { label: "  주황 데이터 막대", run: () => dataBar("#FFB628") },
+    "-",
+    { label: "아이콘 집합", disabled: true },
+    { label: "  방향: 화살표 3개", run: () => iconSet("3Arrows", 3) },
+    { label: "  방향: 화살표 5개", run: () => iconSet("5Arrows", 5) },
+    { label: "  도형: 신호등 3개", run: () => iconSet("3TrafficLights1", 3) },
+    { label: "  도형: 삼각형 3개", run: () => iconSet("3Triangles", 3) },
+    { label: "  표시기: 기호 3개", run: () => iconSet("3Symbols", 3) },
+    { label: "  표시기: 깃발 3개", run: () => iconSet("3Flags", 3) },
+    { label: "  평가: 별 3개", run: () => iconSet("3Stars", 3) },
+    { label: "  평가: 등급 5개", run: () => iconSet("5Rating", 5) },
+    { label: "  평가: 4분면 5개", run: () => iconSet("5Quarters", 5) },
     "-",
     { label: "색조", disabled: true },
     { label: "  녹색 - 노랑 - 빨강", run: () => colorScale(["#63BE7B", "#FFEB84", "#F8696B"]) },
@@ -1546,6 +1609,15 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
           items: [
             { label: "조건부 서식", icon: <Highlighter size={20} />, big: true, menu: condMenu },
             { label: "표 서식", icon: <Table2 size={20} />, big: true, menu: TABLE_STYLES.map((st) => ({ label: tableStyleLabel(st), on: focusTable?.style === st, run: () => openTableDialog(st) })) },
+            {
+              label: "셀 스타일",
+              icon: <Palette size={20} />,
+              big: true,
+              menu: cellStyles(wb.theme).flatMap((it, i, all) => [
+                ...(i === 0 || all[i - 1].group !== it.group ? [{ label: it.group, disabled: true } as RibbonItem] : []),
+                { label: `  ${it.label}`, run: () => style(it.apply) },
+              ]),
+            },
           ],
         },
         {
@@ -1800,6 +1872,41 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             },
           ],
         },
+        {
+          name: "윤곽선",
+          items: [
+            {
+              label: "그룹",
+              icon: <ListIndentIncrease size={20} />,
+              big: true,
+              title: "그룹 (Shift+Alt+→)",
+              run: () => outlineGroup(1),
+              menu: [
+                { label: "행 그룹", run: () => ed.apply((book, sh) => groupRows(book, sh, range.r1, Math.min(range.r2, range.r1 + 100000), 1)) },
+                { label: "열 그룹", run: () => ed.apply((book, sh) => groupCols(book, sh, range.c1, Math.min(range.c2, range.c1 + 16383), 1)) },
+              ],
+            },
+            {
+              label: "그룹 해제",
+              icon: <ListIndentDecrease size={20} />,
+              big: true,
+              title: "그룹 해제 (Shift+Alt+←)",
+              run: () => outlineGroup(-1),
+              menu: [
+                { label: "행 그룹 해제", run: () => ed.apply((book, sh) => groupRows(book, sh, range.r1, Math.min(range.r2, range.r1 + 100000), -1)) },
+                { label: "열 그룹 해제", run: () => ed.apply((book, sh) => groupCols(book, sh, range.c1, Math.min(range.c2, range.c1 + 16383), -1)) },
+              ],
+            },
+            { label: "하위 수준 숨기기", icon: <Minus size={15} />, run: () => outlineCollapse(true) },
+            { label: "하위 수준 표시", icon: <Plus size={15} />, run: () => outlineCollapse(false) },
+            {
+              label: "열 수준",
+              icon: <Columns2 size={15} />,
+              disabled: !maxColLevel(sheet),
+              menu: Array.from({ length: maxColLevel(sheet) + 1 }, (_, i) => ({ label: `열 수준 ${i + 1}까지 보기`, run: () => ed.apply((book, sh) => showColLevel(book, sh, i + 1)) })),
+            },
+          ],
+        },
       ],
     },
     {
@@ -1820,6 +1927,15 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
                 return { ...book, sheets };
               });
             } },
+          ],
+        },
+        {
+          name: "보호",
+          items: [
+            sheet.protection
+              ? { label: "시트 보호 해제", icon: <ShieldCheck size={20} />, big: true, on: true, run: unprotect }
+              : { label: "시트 보호", icon: <ShieldCheck size={20} />, big: true, run: () => setProtectDialog("protect") },
+            { label: "셀 잠금", icon: <span className="ribbon__text">{focusStyle?.unlocked ? "☐" : "☑"}</span>, big: true, run: () => style((st) => ({ ...st, unlocked: st.unlocked ? undefined : true })), title: "시트를 보호하면 잠긴 셀은 고칠 수 없습니다", disabled: !!sheet.protection },
           ],
         },
         { name: "찾기", items: [{ label: "찾기 · 바꾸기", icon: <Search size={20} />, big: true, run: () => setFind({ replace: true, query: find?.query ?? "", with: find?.with ?? "", matchCase: false, all: false, at: 0 }) }] },
@@ -2012,6 +2128,17 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             cond={cond}
             showFormulas={showFormulas}
             showNotes={showNotes}
+            onOutline={(summary, k) => {
+              if (editing) commit();
+              const hidden = (geo.rows[summary] - geo.rows[summary - 1]) <= 0;
+              ed.apply((book, sh) => collapseRows(book, sh, summary - 1, !hidden, k));
+              refocus();
+            }}
+            onOutlineLevel={(n) => {
+              if (editing) commit();
+              ed.apply((book, sh) => showRowLevel(book, sh, n));
+              refocus();
+            }}
             selectedPic={selectedPic}
             onPicSelect={(i) => {
               if (editing) commit();
@@ -2388,6 +2515,40 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
           </div>
         )}
         {printing && <PrintSheet wb={wb} sheet={sheet} sheetIndex={s} onDone={() => setPrinting(false)} />}
+        {protectDialog === "protect" && (
+          <ProtectDialog
+            options={PROTECT_OPTIONS}
+            onClose={() => {
+              setProtectDialog(null);
+              refocus();
+            }}
+            onApply={(pw, allow) => {
+              setProtectDialog(null);
+              setProtection({ password: pw ? legacyHash(pw) : undefined, allow });
+              setNotice("시트를 보호했어요. 잠기지 않은 셀만 고칠 수 있어요");
+              refocus();
+            }}
+          />
+        )}
+        {protectDialog === "unprotect" && (
+          <PasswordDialog
+            title="시트 보호 해제"
+            onClose={() => {
+              setProtectDialog(null);
+              refocus();
+            }}
+            onApply={async (pw) => {
+              const p = sheet.protection;
+              if (p && !(await checkPassword(p, pw))) {
+                window.alert("입력한 암호가 올바르지 않습니다. CapsLock이 켜져 있는지 확인하고 대/소문자를 올바르게 입력하세요.");
+                return;
+              }
+              setProtectDialog(null);
+              setProtection(undefined);
+              refocus();
+            }}
+          />
+        )}
         {tableDialog && (
           <TableDialog
             initialRange={tableDialog.resize ?? rangeName(tableDefaultRange())}

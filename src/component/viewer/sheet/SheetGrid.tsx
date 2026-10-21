@@ -4,7 +4,7 @@ import { imageUrl } from "../../../lib/imageUrl";
 import { colLetters } from "./formula/parse";
 import { colPx, digitWidth, extent, getCell, getRow, MAX_COLS, MAX_ROWS, mergeAt, rowPx } from "./model";
 import { formatValue } from "./numfmt";
-import { CondEval } from "./conditional";
+import { CondEval, iconGlyph } from "./conditional";
 import { tableLook, withTableLook } from "./tables";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Pos, SheetSel, selRange } from "./useSheetEditor";
@@ -16,6 +16,8 @@ export interface Geometry {
   rows: Float64Array; // rows[i] = i행 위쪽
   cols: Float64Array; // cols[i] = i열 왼쪽
   headerW: number;
+  /** 행 머리글 왼쪽 윤곽(그룹) 띠 너비 */
+  gutter: number;
   frozenW: number;
   frozenH: number;
   fr: number;
@@ -50,9 +52,11 @@ export function useGeometry(sheet: Sheet, wb: Workbook, focus: Pos, view: { w: n
     const cols = new Float64Array(nCols + 1);
     for (let i = 0; i < nCols; i++) cols[i + 1] = cols[i] + colPx(sheet, i, mdw);
     const digits = String(nRows).length;
-    const headerW = Math.max(40, digits * 8 + 16);
+    const levels = sheet.rows.reduce((m, r) => Math.max(m, r.outline ?? 0), 0);
+    const gutter = levels ? (levels + 1) * 12 + 4 : 0;
+    const headerW = Math.max(40, digits * 8 + 16) + gutter;
     const [fr, fc] = sheet.freeze ?? [0, 0];
-    return { rows, cols, headerW, frozenW: cols[Math.min(fc, nCols)], frozenH: rows[Math.min(fr, nRows)], fr, fc };
+    return { rows, cols, headerW, gutter, frozenW: cols[Math.min(fc, nCols)], frozenH: rows[Math.min(fr, nRows)], fr, fc };
   }, [sheet, wb.defaultFont, focus.r, focus.c, view.w, view.h]);
 }
 
@@ -117,6 +121,9 @@ interface Props {
   onFillAuto?: () => void;
   /** 고른 범위 테두리를 끌어 옮기기 (Ctrl이면 복사) */
   onMoveCells?: (src: Range, dest: Pos, copy: boolean) => void;
+  /** 윤곽: 그룹 접기/펴기 (끝 행 다음 요약 행 번호 · 수준), 수준 단추 */
+  onOutline?: (summaryRow: number, level: number) => void;
+  onOutlineLevel?: (level: number) => void;
   /** 고른 그림 (누르면 고르고, 끌어 옮기고, 모서리로 크기를 바꾼다) */
   selectedPic?: number | null;
   onPicSelect?: (i: number | null) => void;
@@ -136,7 +143,7 @@ interface Props {
 }
 
 /** 시트 격자: 보이는 칸만 그리고, 틀 고정은 위 · 왼쪽 · 모서리 층으로 붙여 둔다 */
-export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, onFillAuto, onMoveCells, selectedPic, onPicSelect, onPicChange, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
+export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, onFillAuto, onMoveCells, onOutline, onOutlineLevel, selectedPic, onPicSelect, onPicChange, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
   const [scroll, setScroll] = useState({ left: 0, top: 0, w: 800, h: 600 });
   const frame = useRef(0);
   const report = useCallback(() => {
@@ -500,19 +507,68 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
   // 필터로 거른 범위의 행 번호는 파랗게 (Excel처럼)
   const af = sheet.autoFilter;
   const filtered = (r: number) => !!af?.columns?.length && r > af.range.r1 && r <= af.range.r2;
+  const G = geo.gutter;
+  const levelOf = (r: number) => {
+    const row = getRow(sheet, r);
+    return row?.outline ?? 0;
+  };
   const rowHeaders = (r1: number, r2: number) => {
     const out: ReactNode[] = [];
     for (let r = r1; r <= r2; r++) {
       const h = rows[r + 1] - rows[r];
+      if (G) {
+        // 윤곽 띠: 수준마다 세로 선, 그룹이 끝난 다음(요약) 행에 접기/펴기 단추
+        const l = levelOf(r);
+        const above = r > 0 ? levelOf(r - 1) : 0;
+        for (let k = 1; k <= Math.max(l, above); k++) {
+          const x = (k - 1) * 12 + 4;
+          if (l >= k && h > 0) out.push(<div key={`ol${r}:${k}`} className="sg-outline-bar" style={{ left: x + 5, top: HEADER_H + rows[r], height: h }} />);
+          if (above >= k && l < k) {
+            const collapsed = !!getRow(sheet, r)?.collapsed || (rows[r] - rows[r - 1] <= 0);
+            out.push(
+              <button
+                key={`ob${r}:${k}`}
+                className="sg-outline-btn"
+                style={{ left: x, top: HEADER_H + rows[r] + Math.max(0, (Math.max(h, 12) - 12) / 2) }}
+                title={collapsed ? "펼치기" : "접기"}
+                onMouseDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onOutline?.(r, k);
+                }}
+              >
+                {collapsed ? "+" : "−"}
+              </button>,
+            );
+          }
+        }
+      }
       if (h <= 0) continue;
       out.push(
-        <div key={r} className={`sg-rowhead${selectedRows(r) ? " is-sel" : ""}${filtered(r) ? " is-filtered" : ""}`} style={{ top: HEADER_H + rows[r], height: h, width: HW }}>
+        <div key={r} className={`sg-rowhead${selectedRows(r) ? " is-sel" : ""}${filtered(r) ? " is-filtered" : ""}`} style={{ top: HEADER_H + rows[r], height: h, width: HW - G, left: G }}>
           {r + 1}
         </div>,
       );
     }
     return out;
   };
+  const levelButtons = G
+    ? Array.from({ length: Math.round((G - 4) / 12) }, (_, i) => (
+        <button
+          key={`lv${i}`}
+          className="sg-outline-level"
+          style={{ left: i * 12 + 4, top: 4 }}
+          title={`수준 ${i + 1}까지 보기`}
+          onMouseDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            onOutlineLevel?.(i + 1);
+          }}
+        >
+          {i + 1}
+        </button>
+      ))
+    : null;
 
   return (
     <div
@@ -561,6 +617,7 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
             {fc > 0 && colHeaders(0, fc - 1)}
             {fr > 0 && rowHeaders(0, fr - 1)}
             <div className="sg-corner" style={{ width: HW, height: HEADER_H }} />
+            {levelButtons}
           </div>
         </div>
         {/* 본문 */}
@@ -641,6 +698,16 @@ function CellsLayer({ wb, sheet, geo, r1, r2, c1, c2, fontName, cond, showFormul
       borderLayer.push(<div key={`b${r}:${c}`} className="sg-cell" style={{ left: HW + x - 1, top: HEADER_H + y - 1, width: w + 1, height: h + 1, ...borders }} />);
     }
     if (!cell || (cell.value.t === "empty" && !cell.formula)) return;
+    if (cf?.icon) {
+      // 아이콘 집합: 칸 왼쪽에 아이콘
+      const g = iconGlyph(cf.icon.set, cf.icon.index);
+      text.push(
+        <div key={`i${r}:${c}`} className="sg-icon" style={{ left: HW + x + 2, top: HEADER_H + y, height: h, color: g.color }}>
+          {g.ch}
+        </div>,
+      );
+      if (cf.hideValue) return;
+    }
     const asFormula = showFormulas && !!cell.formula;
     const f = asFormula ? { text: `=${cell.formula}`, color: undefined } : formatValue(cell.value, st?.numFmt ?? "General", wb.date1904);
     if (!f.text) return;

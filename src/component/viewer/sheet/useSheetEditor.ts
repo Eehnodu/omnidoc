@@ -27,7 +27,7 @@ interface Snapshot {
 const LIMIT = 100;
 
 /** 통합 문서 편집 상태: 고칠 때마다 되돌리기 기록을 남긴다 */
-export function useSheetEditor(initial: Workbook, normalize?: (wb: Workbook) => Workbook) {
+export function useSheetEditor(initial: Workbook, normalize?: (wb: Workbook) => Workbook, guard?: (cur: Workbook, next: Workbook) => string | null) {
   const [wb, setWb] = useState(initial);
   const [sheet, setSheet] = useState(Math.min(initial.active, initial.sheets.length - 1));
   const [sel, setSel] = useState<SheetSel>({ anchor: { r: 0, c: 0 }, focus: { r: 0, c: 0 } });
@@ -43,6 +43,12 @@ export function useSheetEditor(initial: Workbook, normalize?: (wb: Workbook) => 
     const { wb: cur, sheet: s, sel: curSel } = state.current;
     const raw = fn(cur, s);
     const next = normalize && raw !== cur ? normalize(raw) : raw;
+    // 보호된 시트를 고치려 하면 막는다
+    const blocked = guard && next !== cur ? guard(cur, next) : null;
+    if (blocked) {
+      window.alert(blocked);
+      return;
+    }
     if (next === cur) {
       if (nextSel) setSel(nextSel);
       return;

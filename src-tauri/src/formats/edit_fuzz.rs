@@ -419,7 +419,7 @@ fn mutate_xlsx(wb: &mut crate::workbook::Workbook, seed: u64, count: usize) {
                 let i = match sheet.rows.binary_search_by_key(&r, |x| x.index) {
                     Ok(i) => i,
                     Err(i) => {
-                        sheet.rows.insert(i, XRow { index: r, height: None, hidden: false, style: None, cells: vec![] });
+                        sheet.rows.insert(i, XRow { index: r, height: None, hidden: false, style: None, outline: 0, collapsed: false, cells: vec![] });
                         i
                     }
                 };
@@ -446,7 +446,7 @@ fn mutate_xlsx(wb: &mut crate::workbook::Workbook, seed: u64, count: usize) {
             }
             6 => {
                 sheet.cols.retain(|x| x.max < 20 || x.min > 20);
-                sheet.cols.push(ColInfo { min: 20, max: 20, width: Some(5.0 + rng.below(30) as f64), hidden: false, style: None });
+                sheet.cols.push(ColInfo { min: 20, max: 20, width: Some(5.0 + rng.below(30) as f64), hidden: false, style: None, outline: 0, collapsed: false });
                 sheet.cols.sort_by_key(|x| x.min);
             }
             _ => {
