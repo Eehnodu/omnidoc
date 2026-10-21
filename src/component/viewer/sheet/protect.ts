@@ -66,11 +66,30 @@ export const PROTECTED_MESSAGE = "변경하려는 셀이나 차트가 보호된 
 
 const allowed = (p: SheetProtection, k: string) => p.allow?.includes(k);
 
+export const BOOK_PROTECTED_MESSAGE = "통합 문서가 보호되어 있어 시트를 추가 · 삭제 · 이동 · 숨기거나 이름을 바꿀 수 없습니다. [검토] 탭에서 통합 문서 보호를 해제하세요.";
+
+/** 이번에 암호로 풀어 둔 편집 허용 범위 ("시트 이름:범위 제목") */
+export const unlockedRanges = new Set<string>();
+
+/** 보호된 시트에서도 고칠 수 있는 범위 안인지 (암호 없는 범위, 또는 암호를 이미 넣은 범위) */
+export function inAllowedRange(sheet: Sheet, r: number, c: number): boolean {
+  return !!sheet.protectedRanges?.some((pr) => (!(pr.password || pr.hash) || unlockedRanges.has(`${sheet.name}:${pr.name}`)) && pr.ranges.some((rg) => r >= rg.r1 && r <= rg.r2 && c >= rg.c1 && c <= rg.c2));
+}
+
+/** 암호가 걸린 편집 허용 범위 (아직 안 푼 것) */
+export function lockedRangeAt(sheet: Sheet, r: number, c: number) {
+  return sheet.protectedRanges?.find((pr) => (pr.password || pr.hash) && !unlockedRanges.has(`${sheet.name}:${pr.name}`) && pr.ranges.some((rg) => r >= rg.r1 && r <= rg.r2 && c >= rg.c1 && c <= rg.c2));
+}
+
 /**
  * 고치기 전후를 견줘 보호된 시트에서 허용하지 않는 고침이면 까닭을 돌려준다.
  * (보호 자체를 켜고 끄는 고침은 통과)
  */
 export function protectionViolation(cur: Workbook, next: Workbook): string | null {
+  // 통합 문서 구조 보호: 시트 목록 · 이름 · 숨김 · 차례를 바꿀 수 없다 (보호를 켜고 끄는 고침은 통과)
+  if (cur.bookProtection?.structure && next.bookProtection === cur.bookProtection) {
+    if (cur.sheets.length !== next.sheets.length || cur.sheets.some((a, i) => a.name !== next.sheets[i].name || !!a.hidden !== !!next.sheets[i].hidden || a.part !== next.sheets[i].part)) return BOOK_PROTECTED_MESSAGE;
+  }
   for (let k = 0; k < cur.sheets.length; k++) {
     const a = cur.sheets[k];
     const b = next.sheets.find((x) => x.part === a.part && x.name === a.name) ?? next.sheets[k];
@@ -89,7 +108,7 @@ export function protectionViolation(cur: Workbook, next: Workbook): string | nul
           const o = cells.get(c.col);
           cells.delete(c.col);
           if (o === c) continue;
-          const locked = !next.styles[o?.style ?? c.style]?.unlocked;
+          const locked = !next.styles[o?.style ?? c.style]?.unlocked && !inAllowedRange(a, row.index, c.col);
           const contentChanged = (o?.formula ?? "") !== (c.formula ?? "") || (!c.formula && JSON.stringify(o?.value ?? { t: "empty" }) !== JSON.stringify(c.value));
           if (contentChanged && locked) return PROTECTED_MESSAGE;
           if ((o?.style ?? 0) !== c.style && !allowed(p, "formatCells")) return PROTECTED_MESSAGE;

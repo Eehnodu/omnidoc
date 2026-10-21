@@ -35,6 +35,11 @@ export function readXlsxDocument(path: string): Promise<Workbook> {
 }
 
 /** 고친 통합 문서를 XLSX로 저장한다. 원본에서 고치지 않은 부분은 그대로 옮긴다. */
+/** 새 통합 문서 (빈 시트 하나) */
+export function newXlsxDocument(): Promise<Workbook> {
+  return invoke<Workbook>("new_xlsx_document");
+}
+
 export function saveXlsxDocument(workbook: Workbook, path: string): Promise<void> {
   return invoke<void>("save_xlsx_document", { workbook, path });
 }
@@ -81,12 +86,28 @@ export async function pickImagePath(): Promise<string | null> {
   return typeof selected === "string" ? selected : null;
 }
 
-/** 다른 이름으로 저장할 경로 고르기 (같은 형식만). 취소하면 null. */
-export async function pickSavePath(current: string, format: string): Promise<string | null> {
-  const label = format === "hwp" ? "한글 문서" : format === "hwpx" ? "한글 문서 (HWPX)" : format === "docx" ? "Word 문서" : format === "xlsx" ? "Excel 통합 문서" : format.toUpperCase();
-  const path = await save({ defaultPath: current, filters: [{ name: label, extensions: [format] }] });
+const SAVE_LABEL: Record<string, string> = {
+  hwp: "한글 문서",
+  hwpx: "한글 문서 (HWPX)",
+  docx: "Word 문서",
+  xlsx: "Excel 통합 문서",
+  xlsm: "Excel 매크로 사용 통합 문서",
+  xltx: "Excel 서식 파일",
+  xltm: "Excel 매크로 사용 서식 파일",
+};
+
+/** 다른 이름으로 저장할 경로 고르기 (format 과 같은 프로그램 형식들). 취소하면 null. */
+export async function pickSavePath(current: string, format: string, others: string[] = []): Promise<string | null> {
+  const formats = [format, ...others.filter((f) => f !== format)];
+  const path = await save({ defaultPath: current, filters: formats.map((f) => ({ name: SAVE_LABEL[f] ?? f.toUpperCase(), extensions: [f] })) });
   if (!path) return null;
-  return path.toLowerCase().endsWith(`.${format}`) ? path : `${path}.${format}`;
+  return formats.some((f) => path.toLowerCase().endsWith(`.${f}`)) ? path : `${path}.${format}`;
+}
+
+/** 텍스트 · CSV 파일 고르기 (데이터 › 텍스트/CSV에서). 취소하면 null. */
+export async function pickTextPath(): Promise<string | null> {
+  const selected = await open({ multiple: false, directory: false, filters: [{ name: "텍스트 파일", extensions: ["csv", "txt", "tsv", "prn"] }] });
+  return typeof selected === "string" ? selected : null;
 }
 
 /** 파일 선택 창을 띄운다. 취소하면 null. */

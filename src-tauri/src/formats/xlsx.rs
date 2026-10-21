@@ -575,14 +575,91 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
     if wb.theme.iter().all(|c| c.is_empty()) {
         wb.theme.clear();
     }
+    if let Some(c) = child(root, "calcPr") {
+        wb.calc_mode = c.attribute("calcMode").filter(|m| *m != "auto").map(String::from);
+        wb.iterate = on(c, "iterate");
+        wb.iterate_count = attr_u32(c, "iterateCount");
+        wb.iterate_delta = attr_f64(c, "iterateDelta");
+    }
+    if let Some(p) = child(root, "workbookProtection") {
+        wb.book_protection = Some(BookProtection {
+            structure: on(p, "lockStructure"),
+            windows: on(p, "lockWindows"),
+            password: p.attribute("workbookPassword").map(String::from),
+            algorithm: p.attribute("workbookAlgorithmName").map(String::from),
+            hash: p.attribute("workbookHashValue").map(String::from),
+            salt: p.attribute("workbookSaltValue").map(String::from),
+            spin: attr_u32(p, "workbookSpinCount"),
+        });
+    }
+    wb.props = read_core_props(&mut zip);
+    for rel in rels.values().filter(|r| r.kind.ends_with("/slicerCache")) {
+        let Ok(cx) = read_entry(&mut zip, &rel.target) else { continue };
+        let Ok(doc) = Document::parse(&cx) else { continue };
+        let root = doc.root_element();
+        let tsc = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "tableSlicerCache");
+        wb.slicer_caches.push(SlicerCache {
+            name: root.attribute("name").unwrap_or("").to_string(),
+            part: rel.target.clone(),
+            table_id: tsc.and_then(|t| attr_u32(t, "tableId")),
+            column: tsc.and_then(|t| attr_u32(t, "column")),
+            pivot: doc.descendants().any(|n| n.is_element() && n.tag_name().name() == "pivotTables"),
+        });
+    }
+    if let Some(p) = by_kind("/person") {
+        if let Ok(px) = read_entry(&mut zip, &p) {
+            if let Ok(doc) = Document::parse(&px) {
+                wb.persons = doc
+                    .descendants()
+                    .filter(|n| n.is_element() && n.tag_name().name() == "person")
+                    .map(|n| Person { id: n.attribute("id").unwrap_or("").to_string(), name: n.attribute("displayName").unwrap_or("").to_string(), user_id: n.attribute("userId").map(String::from), provider_id: n.attribute("providerId").map(String::from) })
+                    .collect();
+            }
+        }
+    }
+    if let Some(vba) = by_kind("/vbaProject") {
+        if let Ok(mut f) = zip.by_name(&vba) {
+            let mut bin = Vec::new();
+            if f.read_to_end(&mut bin).is_ok() {
+                wb.macros = crate::formats::vba::read_project(&bin);
+            }
+        }
+    }
     let dxfs = parse_dxfs(styles_xml.as_deref(), &theme);
     let sheets = child(root, "sheets").ok_or("시트 목록이 없는 통합 문서입니다.")?;
     for s in children(sheets, "sheet") {
         let name = s.attribute("name").unwrap_or("Sheet").to_string();
-        let Some(path) = s.attribute((R, "id")).and_then(|id| rels.get(id)).filter(|r| r.kind.ends_with("/worksheet")).map(|r| r.target.clone()) else {
-            // 차트 시트 · 매크로 시트는 빈 시트로 둔다 (저장할 때 원본 그대로)
+        let Some(rel) = s.attribute((R, "id")).and_then(|id| rels.get(id)) else { continue };
+        if !rel.kind.ends_with("/worksheet") {
+            // 차트 시트 · 매크로 시트 · 대화 상자 시트: 셀 없는 시트로 두고 저장할 때 원본 그대로 옮긴다
+            let kind = if rel.kind.ends_with("/chartsheet") {
+                "chart"
+            } else if rel.kind.ends_with("/macrosheet") || rel.kind.ends_with("/xlMacrosheet") || rel.kind.ends_with("/xlIntlMacrosheet") {
+                "macro"
+            } else if rel.kind.ends_with("/dialogsheet") {
+                "dialog"
+            } else {
+                continue;
+            };
+            let path = rel.target.clone();
+            let mut sheet = Sheet { name: name.clone(), part: path.clone(), sheet_id: attr_u32(s, "sheetId").unwrap_or(0), show_grid: true, default_col_width: 8.43, default_row_height: 15.0, kind: Some(kind.into()), hidden: matches!(s.attribute("state"), Some("hidden" | "veryHidden")), ..Default::default() };
+            if let Ok(xml) = read_entry(&mut zip, &path) {
+                if let Ok(doc) = Document::parse(&xml) {
+                    let srels = read_rels(&mut zip, &path);
+                    if let Some(d) = child(doc.root_element(), "drawing").and_then(|d| d.attribute((R, "id"))) {
+                        if let Some(drawing) = srels.get(d).map(|r| r.target.clone()) {
+                            read_drawing(&mut zip, &drawing, &theme, &mut sheet, &mut wb.images);
+                        }
+                    }
+                    if let Some(pr) = child(doc.root_element(), "sheetPr") {
+                        sheet.tab_color = child(pr, "tabColor").and_then(|c| color_of(c, &theme));
+                    }
+                }
+            }
+            wb.sheets.push(sheet);
             continue;
-        };
+        }
+        let path = rel.target.clone();
         let xml = read_entry(&mut zip, &path)?;
         let mut sheet = parse_sheet(&xml, &sst, &theme).map_err(|e| format!("{name}: {e}"))?;
         let sheet_rels = read_rels(&mut zip, &path);
@@ -594,15 +671,64 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
                 sheet.notes = parse_comments(&cx);
             }
         }
+        // 슬라이서
+        for rel in sheet_rels.values().filter(|r| r.kind.ends_with("/slicer")) {
+            let Ok(sx) = read_entry(&mut zip, &rel.target) else { continue };
+            let Ok(doc) = Document::parse(&sx) else { continue };
+            for n in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "slicer") {
+                let cache = n.attribute("cache").unwrap_or("").to_string();
+                sheet.slicers.push(SheetSlicer {
+                    name: n.attribute("name").unwrap_or("").to_string(),
+                    caption: n.attribute("caption").unwrap_or("").to_string(),
+                    pivot: wb.slicer_caches.iter().any(|c| c.name == cache && c.pivot),
+                    cache,
+                    style: n.attribute("style").map(String::from),
+                    column_count: attr_u32(n, "columnCount"),
+                    raw: true,
+                    ..Default::default()
+                });
+            }
+        }
+        // 스레드 메모: 옛 메모 쪽에는 "tc=..." 작성자로 대신 글이 들어 있으므로 노트에서 뺀다
+        if let Some(tc) = sheet_rels.values().find(|r| r.kind.ends_with("/threadedComment")).map(|r| r.target.clone()) {
+            if let Ok(tx) = read_entry(&mut zip, &tc) {
+                sheet.threads = parse_threads(&tx, &wb.persons);
+            }
+        }
+        sheet.notes.retain(|n| !n.author.starts_with("tc="));
         sheet.name = name;
         sheet.sheet_id = attr_u32(s, "sheetId").unwrap_or(0);
         sheet.hidden = matches!(s.attribute("state"), Some("hidden" | "veryHidden"));
+        // 시트 배경 그림
+        if let Ok(doc) = Document::parse(&xml) {
+            if let Some(target) = child(doc.root_element(), "picture").and_then(|p| p.attribute((R, "id"))).and_then(|id| sheet_rels.get(id)).map(|r| r.target.clone()) {
+                let mut bytes = Vec::new();
+                if let Ok(mut f) = zip.by_name(&target) {
+                    let _ = f.read_to_end(&mut bytes);
+                }
+                let ext = target.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
+                let mime = if ext == "jpg" || ext == "jpeg" { "jpeg".to_string() } else { ext };
+                if !bytes.is_empty() {
+                    let key = format!("xlsx:{target}");
+                    wb.images.insert(key.clone(), format!("data:image/{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)));
+                    sheet.background = Some(key);
+                }
+            }
+        }
         // 그림 · 차트
         if let Ok(doc) = Document::parse(&xml) {
             if let Some(d) = child(doc.root_element(), "drawing").and_then(|d| d.attribute((R, "id"))) {
                 if let Some(drawing) = sheet_rels.get(d).map(|r| r.target.clone()) {
                     read_drawing(&mut zip, &drawing, &theme, &mut sheet, &mut wb.images);
                 }
+            }
+        }
+        // 피벗 테이블
+        let mut pivot_parts: Vec<String> = sheet_rels.values().filter(|r| r.kind.ends_with("/pivotTable")).map(|r| r.target.clone()).collect();
+        pivot_parts.sort();
+        for target in pivot_parts {
+            if let Some(p) = read_pivot(&mut zip, &target, &sheet.name) {
+                sheet.pivots.push(p);
             }
         }
         // 표
@@ -617,6 +743,18 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
         }
         sheet.part = path;
         wb.sheets.push(sheet);
+    }
+    let tables: Vec<(u32, String, Vec<String>)> = wb.sheets.iter().flat_map(|sh| sh.tables.iter().map(|t| (t.id, t.name.clone(), t.columns.clone()))).collect();
+    let caches = wb.slicer_caches.clone();
+    for sh in &mut wb.sheets {
+        for sl in &mut sh.slicers {
+            if let Some(c) = caches.iter().find(|c| c.name == sl.cache) {
+                if let Some((_, name, cols)) = c.table_id.and_then(|id| tables.iter().find(|t| t.0 == id)) {
+                    sl.table = Some(name.clone());
+                    sl.column = c.column.and_then(|k| cols.get(k.saturating_sub(1) as usize)).cloned();
+                }
+            }
+        }
     }
     if wb.sheets.is_empty() {
         return Err("시트가 없는 통합 문서입니다.".into());
@@ -655,11 +793,63 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
             no_select_unlocked: on(p, "selectUnlockedCells"),
         });
     }
+    if let Some(list) = child(root, "protectedRanges") {
+        for p in children(list, "protectedRange") {
+            sheet.protected_ranges.push(ProtectedRange {
+                name: p.attribute("name").unwrap_or("").to_string(),
+                ranges: ranges_of(p.attribute("sqref").unwrap_or("")),
+                password: p.attribute("password").map(String::from),
+                algorithm: p.attribute("algorithmName").map(String::from),
+                hash: p.attribute("hashValue").map(String::from),
+                salt: p.attribute("saltValue").map(String::from),
+                spin: attr_u32(p, "spinCount"),
+            });
+        }
+    }
+    if let Some(list) = child(root, "ignoredErrors") {
+        for e in children(list, "ignoredError") {
+            let kinds: Vec<String> = ["evalError", "twoDigitTextYear", "numberStoredAsText", "formula", "formulaRange", "unlockedFormula", "emptyCellReference", "listDataValidation", "calculatedColumn"].iter().filter(|k| on(e, k)).map(|k| k.to_string()).collect();
+            let ranges = ranges_of(e.attribute("sqref").unwrap_or(""));
+            if !kinds.is_empty() && !ranges.is_empty() {
+                sheet.ignored_errors.push(IgnoredError { ranges, kinds });
+            }
+        }
+    }
+    let breaks = |name: &str| -> Vec<u32> { child(root, name).map(|b| children(b, "brk").filter_map(|k| attr_u32(k, "id")).filter(|v| *v > 0).collect()).unwrap_or_default() };
+    sheet.row_breaks = breaks("rowBreaks");
+    sheet.col_breaks = breaks("colBreaks");
+    if let Some(list) = child(root, "scenarios") {
+        for sc in children(list, "scenario") {
+            let cells = children(sc, "inputCells")
+                .filter_map(|c| {
+                    let (row, col) = parse_ref(c.attribute("r")?)?;
+                    Some(ScenarioCell { row, col, value: c.attribute("val").unwrap_or("").to_string() })
+                })
+                .collect();
+            sheet.scenarios.push(Scenario { name: sc.attribute("name").unwrap_or("").to_string(), cells, comment: sc.attribute("comment").map(String::from), user: sc.attribute("user").map(String::from), locked: on(sc, "locked"), hidden: on(sc, "hidden") });
+        }
+    }
     let mut page = PageSetup::default();
     let mut has_page = false;
+    if let Some(hf) = child(root, "headerFooter") {
+        let text = |n: &str| child(hf, n).and_then(|x| x.text()).filter(|t| !t.is_empty()).map(String::from);
+        page.header = text("oddHeader");
+        page.footer = text("oddFooter");
+        page.first_header = text("firstHeader");
+        page.first_footer = text("firstFooter");
+        page.even_header = text("evenHeader");
+        page.even_footer = text("evenFooter");
+        page.different_first = on(hf, "differentFirst");
+        page.different_odd_even = on(hf, "differentOddEven");
+        has_page |= page.header.is_some() || page.footer.is_some() || page.different_first || page.different_odd_even;
+    }
     if let Some(pr) = child(root, "sheetPr") {
         sheet.tab_color = child(pr, "tabColor").and_then(|c| color_of(c, theme));
         page.fit = child(pr, "pageSetUpPr").is_some_and(|p| on(p, "fitToPage"));
+        if let Some(o) = child(pr, "outlinePr") {
+            sheet.summary_above = matches!(o.attribute("summaryBelow"), Some("0" | "false"));
+            sheet.summary_left = matches!(o.attribute("summaryRight"), Some("0" | "false"));
+        }
         has_page |= page.fit;
     }
     if let Some(ps) = child(root, "pageSetup") {
@@ -668,6 +858,10 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
         page.scale = attr_u32(ps, "scale");
         page.fit_width = attr_u32(ps, "fitToWidth");
         page.fit_height = attr_u32(ps, "fitToHeight");
+        page.first_page = attr_u32(ps, "firstPageNumber").filter(|_| on(ps, "useFirstPageNumber"));
+        page.over_then_down = ps.attribute("pageOrder") == Some("overThenDown");
+        page.black_and_white = on(ps, "blackAndWhite");
+        page.draft = on(ps, "draft");
         has_page = true;
     }
     if let Some(m) = child(root, "pageMargins") {
@@ -688,6 +882,17 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
     if let Some(view) = child(root, "sheetViews").and_then(|v| child(v, "sheetView")) {
         sheet.show_grid = !matches!(view.attribute("showGridLines"), Some("0" | "false"));
         sheet.zoom = attr_u32(view, "zoomScale").filter(|z| *z != 100);
+        sheet.hide_headers = matches!(view.attribute("showRowColHeaders"), Some("0" | "false"));
+        sheet.show_formulas = on(view, "showFormulas");
+        sheet.hide_zeros = matches!(view.attribute("showZeros"), Some("0" | "false"));
+        sheet.view = view.attribute("view").filter(|v| *v != "normal").map(String::from);
+        if let Some(pane) = child(view, "pane").filter(|p| matches!(p.attribute("state"), None | Some("split"))) {
+            let (x, y) = (attr_f64(pane, "xSplit").unwrap_or(0.0) / 20.0, attr_f64(pane, "ySplit").unwrap_or(0.0) / 20.0);
+            let (top_row, left_col) = pane.attribute("topLeftCell").and_then(parse_ref).unwrap_or((0, 0));
+            if x > 0.0 || y > 0.0 {
+                sheet.split = Some(SplitPane { x, y, top_row, left_col });
+            }
+        }
         if let Some(pane) = child(view, "pane").filter(|p| matches!(p.attribute("state"), Some("frozen" | "frozenSplit"))) {
             let rows = attr_f64(pane, "ySplit").unwrap_or(0.0) as u32;
             let cols = attr_f64(pane, "xSplit").unwrap_or(0.0) as u32;
@@ -776,6 +981,7 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
                 // 수식: 공유 수식은 기준 셀 수식을 옮겨 이 셀 수식으로 푼다
                 let mut formula = None;
                 let mut array = None;
+                let mut data_table = None;
                 if let Some(f) = child(c, "f") {
                     let text = f.text().unwrap_or("").to_string();
                     match f.attribute("t") {
@@ -792,7 +998,9 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
                             array = f.attribute("ref").map(String::from);
                             formula = Some(text);
                         }
-                        Some("dataTable") => {}
+                        Some("dataTable") => {
+                            data_table = f.attribute("ref").map(|area| DataTable { area: area.to_string(), r1: f.attribute("r1").map(String::from), r2: f.attribute("r2").map(String::from), two_d: on(f, "dt2D"), dtr: on(f, "dtr") });
+                        }
                         _ => {
                             if !text.is_empty() {
                                 formula = Some(text);
@@ -801,10 +1009,10 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
                     }
                 }
                 let formula = formula.map(|f| strip_xlfn(&f));
-                if matches!(value, CellValue::Empty) && formula.is_none() && style == 0 {
+                if matches!(value, CellValue::Empty) && formula.is_none() && data_table.is_none() && style == 0 {
                     continue;
                 }
-                row.cells.push(Cell { col, value, formula, array, style, sst: sst_index, rich });
+                row.cells.push(Cell { col, value, formula, array, style, sst: sst_index, rich, data_table });
             }
             if !row.cells.is_empty() || row.height.is_some() || row.hidden || row.style.is_some() {
                 sheet.rows.push(row);
@@ -847,14 +1055,52 @@ fn ranges_of(sqref: &str) -> Vec<Range> {
     sqref.split_whitespace().filter_map(parse_range).collect()
 }
 
+const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
+const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
+
+/// 시트 extLst의 스파크라인 묶음
+fn read_sparklines(root: Node, theme: &Theme, sheet: &mut Sheet) {
+    for g in root.descendants().filter(|n| n.has_tag_name((X14, "sparklineGroup"))) {
+        let col = |name: &str| g.children().find(|c| c.has_tag_name((X14, name))).and_then(|c| color_of(c, theme));
+        let flag = |name: &str| matches!(g.attribute(name), Some("1" | "true"));
+        let items = g
+            .descendants()
+            .filter(|n| n.has_tag_name((X14, "sparkline")))
+            .filter_map(|sp| {
+                let f = sp.children().find(|c| c.has_tag_name((XM, "f")))?.text()?.to_string();
+                let (row, col) = parse_ref(sp.children().find(|c| c.has_tag_name((XM, "sqref")))?.text()?.trim())?;
+                Some(Sparkline { source: f, row, col })
+            })
+            .collect::<Vec<_>>();
+        if items.is_empty() {
+            continue;
+        }
+        sheet.sparklines.push(SparklineGroup {
+            kind: g.attribute("type").unwrap_or("line").to_string(),
+            color: col("colorSeries"),
+            negative_color: col("colorNegative"),
+            marker_color: col("colorMarkers"),
+            markers: flag("markers"),
+            high: flag("high"),
+            low: flag("low"),
+            first: flag("first"),
+            last: flag("last"),
+            negative: flag("negative"),
+            items,
+        });
+    }
+}
+
 fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[CondStyle], theme: &Theme, sheet: &mut Sheet) {
+    read_sparklines(root, theme, sheet);
     for (raw, cf) in children(root, "conditionalFormatting").enumerate() {
         let ranges = ranges_of(cf.attribute("sqref").unwrap_or(""));
         if ranges.is_empty() {
             continue;
         }
         let rules = children(cf, "cfRule")
-            .map(|r| {
+            .enumerate()
+            .map(|(ri, r)| {
                 let stops_of = |holder: Option<Node>| -> Vec<CondStop> {
                     let Some(h) = holder else { return vec![] };
                     let colors: Vec<Option<String>> = children(h, "color").map(|c| color_of(c, theme)).collect();
@@ -891,6 +1137,8 @@ fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[Con
                     icon_set: icon.map(|i| i.attribute("iconSet").unwrap_or("3TrafficLights1").to_string()),
                     reverse: icon.is_some_and(|i| on(i, "reverse")),
                     icon_only: icon.is_some_and(|i| i.attribute("showValue") == Some("0")),
+                    raw: Some(ri as u32),
+                    edited: false,
                 }
             })
             .collect();
@@ -945,6 +1193,209 @@ fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[Con
     }
 }
 
+/// cNvPr 의 이름 · 대체 텍스트
+fn shape_names(holder: Node) -> (Option<String>, Option<String>) {
+    let Some(c) = holder.descendants().find(|n| n.has_tag_name((XDR, "cNvPr"))) else { return (None, None) };
+    let alt = c.attribute("descr").or_else(|| c.attribute("title")).filter(|v| !v.is_empty()).map(String::from);
+    (c.attribute("name").map(String::from), alt)
+}
+
+/// xdr:sp · xdr:cxnSp → 도형 명세 (모양 · 채우기 · 선 · 글). 스타일 참조(fillRef · lnRef · fontRef)도 푼다
+fn read_shape(sp: Node, theme: &Theme) -> ShapeSpec {
+    fn a<'a, 'i>(n: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+        n.children().find(|c| c.has_tag_name((A, name)))
+    }
+    let connector = sp.tag_name().name() == "cxnSp";
+    let text_box = sp.descendants().any(|n| n.has_tag_name((XDR, "cNvSpPr")) && on(n, "txBox"));
+    let sppr = sp.children().find(|n| n.has_tag_name((XDR, "spPr")));
+    let style = sp.children().find(|n| n.has_tag_name((XDR, "style")));
+    let mut s = ShapeSpec { prst: "rect".into(), text_box, connector, ..Default::default() };
+    if let Some(p) = sppr {
+        if let Some(g) = a(p, "prstGeom") {
+            s.prst = g.attribute("prst").unwrap_or("rect").to_string();
+        } else if a(p, "custGeom").is_some() {
+            s.prst = "rect".into();
+        }
+        if let Some(x) = a(p, "xfrm") {
+            s.rot = x.attribute("rot").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 60000.0;
+            s.flip_h = on(x, "flipH");
+            s.flip_v = on(x, "flipV");
+        }
+    }
+    // 채우기: spPr 이 우선, 없으면 스타일의 fillRef
+    let explicit_fill = sppr.and_then(|p| p.children().find(|c| c.is_element() && matches!(c.tag_name().name(), "solidFill" | "noFill" | "gradFill" | "pattFill" | "blipFill")));
+    s.fill = match explicit_fill {
+        Some(f) if f.tag_name().name() == "noFill" => None,
+        Some(f) if f.tag_name().name() == "solidFill" => theme.color(f).map(|(c, _)| c),
+        Some(f) if f.tag_name().name() == "gradFill" => f.descendants().find(|n| n.has_tag_name((A, "gs"))).and_then(|gs| theme.color(gs)).map(|(c, _)| c),
+        Some(_) => Some("#D9D9D9".into()),
+        None => style.and_then(|st| a(st, "fillRef")).filter(|r| r.attribute("idx") != Some("0")).and_then(|r| theme.color(r)).map(|(c, _)| c).filter(|_| !connector),
+    };
+    // 선
+    let ln = sppr.and_then(|p| a(p, "ln"));
+    let ln_ref = style.and_then(|st| a(st, "lnRef")).filter(|r| r.attribute("idx") != Some("0"));
+    let ln_fill = ln.and_then(|l| l.children().find(|c| c.is_element() && matches!(c.tag_name().name(), "solidFill" | "noFill" | "gradFill")));
+    s.line = match ln_fill {
+        Some(f) if f.tag_name().name() == "noFill" => None,
+        Some(f) => theme.color(f).map(|(c, _)| c),
+        None => ln_ref.and_then(|r| theme.color(r)).map(|(c, _)| c),
+    };
+    s.line_width = ln.and_then(|l| attr_f64(l, "w")).map(|w| (w / 12700.0 * 100.0).round() / 100.0).or_else(|| ln_ref.map(|_| 0.75));
+    s.dash = ln.and_then(|l| a(l, "prstDash")).and_then(|d| d.attribute("val")).filter(|v| *v != "solid").map(String::from);
+    s.head = ln.and_then(|l| a(l, "headEnd")).and_then(|e| e.attribute("type")).filter(|v| *v != "none").map(String::from);
+    s.tail = ln.and_then(|l| a(l, "tailEnd")).and_then(|e| e.attribute("type")).filter(|v| *v != "none").map(String::from);
+    // 글
+    if let Some(tx) = sp.children().find(|n| n.has_tag_name((XDR, "txBody"))) {
+        let paras: Vec<String> = tx.children().filter(|n| n.has_tag_name((A, "p"))).map(|p| p.descendants().filter(|n| n.has_tag_name((A, "t"))).filter_map(|t| t.text()).collect::<String>()).collect();
+        let text = paras.join("\n");
+        if !text.trim().is_empty() {
+            s.text = Some(text);
+        }
+        s.anchor = a(tx, "bodyPr").and_then(|b| b.attribute("anchor")).map(String::from);
+        s.align = tx.descendants().find(|n| n.has_tag_name((A, "pPr"))).and_then(|p| p.attribute("algn")).map(String::from);
+        if let Some(rpr) = tx.descendants().find(|n| n.has_tag_name((A, "rPr")) || n.has_tag_name((A, "defRPr")) || n.has_tag_name((A, "endParaRPr"))) {
+            s.font_size = attr_f64(rpr, "sz").map(|v| v / 100.0);
+            s.bold = on(rpr, "b");
+            s.italic = on(rpr, "i");
+            s.underline = rpr.attribute("u").is_some_and(|u| u != "none");
+            s.color = a(rpr, "solidFill").and_then(|f| theme.color(f)).map(|(c, _)| c);
+            s.font = a(rpr, "ea").or_else(|| a(rpr, "latin")).and_then(|f| f.attribute("typeface")).filter(|t| !t.starts_with('+')).map(String::from);
+        }
+    }
+    if s.color.is_none() {
+        s.color = style.and_then(|st| a(st, "fontRef")).and_then(|r| theme.color(r)).map(|(c, _)| c);
+    }
+    s
+}
+
+/// threadedComments → 스레드 (첫 메모 + 답글)
+fn parse_threads(xml: &str, persons: &[Person]) -> Vec<CommentThread> {
+    let Ok(doc) = Document::parse(xml) else { return vec![] };
+    let mut out: Vec<CommentThread> = Vec::new();
+    for c in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "threadedComment") {
+        let Some((row, col)) = c.attribute("ref").and_then(parse_ref) else { continue };
+        let person_id = c.attribute("personId").unwrap_or("").to_string();
+        let item = ThreadComment {
+            id: c.attribute("id").unwrap_or("").to_string(),
+            author: persons.iter().find(|p| p.id == person_id).map(|p| p.name.clone()).unwrap_or_default(),
+            person_id,
+            date: c.attribute("dT").unwrap_or("").to_string(),
+            text: c.children().find(|n| n.is_element() && n.tag_name().name() == "text").and_then(|t| t.text()).unwrap_or("").to_string(),
+        };
+        match c.attribute("parentId") {
+            Some(parent) => {
+                if let Some(t) = out.iter_mut().find(|t| t.id == parent) {
+                    t.comments.push(item);
+                }
+            }
+            None => out.push(CommentThread { row, col, id: item.id.clone(), done: on(c, "done"), comments: vec![item] }),
+        }
+    }
+    out
+}
+
+/// docProps/core.xml → 문서 속성
+fn read_core_props<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>) -> Option<DocProps> {
+    let root_rels = read_rels(zip, "");
+    let path = root_rels.values().find(|r| r.kind.ends_with("/core-properties")).map(|r| r.target.clone()).unwrap_or_else(|| "docProps/core.xml".into());
+    let xml = read_entry(zip, &path).ok()?;
+    let doc = Document::parse(&xml).ok()?;
+    let get = |name: &str| doc.descendants().find(|n| n.is_element() && n.tag_name().name() == name).and_then(|n| n.text()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    Some(DocProps {
+        title: get("title"),
+        subject: get("subject"),
+        creator: get("creator"),
+        keywords: get("keywords"),
+        description: get("description"),
+        category: get("category"),
+        last_modified_by: get("lastModifiedBy"),
+        created: get("created"),
+        modified: get("modified"),
+    })
+}
+
+/// pivotTableN.xml (+ 캐시 정의) → 피벗 테이블
+fn read_pivot<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, part: &str, sheet_name: &str) -> Option<PivotTable> {
+    let xml = read_entry(zip, part).ok()?;
+    let doc = Document::parse(&xml).ok()?;
+    let t = doc.root_element();
+    let loc = parse_range(child(t, "location")?.attribute("ref")?)?;
+    let rels = read_rels(zip, part);
+    let cache_path = rels.values().find(|r| r.kind.ends_with("/pivotCacheDefinition"))?.target.clone();
+    let cx = read_entry(zip, &cache_path).ok()?;
+    let cdoc = Document::parse(&cx).ok()?;
+    let croot = cdoc.root_element();
+    let ws = child(croot, "cacheSource").and_then(|c| child(c, "worksheetSource"))?;
+    let src_sheet = ws.attribute("sheet").unwrap_or(sheet_name);
+    let src_ref = ws.attribute("ref")?;
+    let quote = |n: &str| if n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.') && !n.is_empty() { n.to_string() } else { format!("'{}'", n.replace('\'', "''")) };
+    let fields: Vec<(String, Vec<String>)> = child(croot, "cacheFields")
+        .map(|cf| {
+            children(cf, "cacheField")
+                .map(|f| {
+                    let items = child(f, "sharedItems").map(|si| si.children().filter(|n| n.is_element()).map(|n| n.attribute("v").unwrap_or("").to_string()).collect()).unwrap_or_default();
+                    (f.attribute("name").unwrap_or("").to_string(), items)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let name_of = |x: i64| -> Option<String> { if x < 0 { None } else { fields.get(x as usize).map(|f| f.0.clone()) } };
+    let fields_of = |list: &str| -> Vec<String> { child(t, list).map(|l| children(l, "field").filter_map(|f| f.attribute("x")?.parse::<i64>().ok()).filter_map(name_of).collect()).unwrap_or_default() };
+    let pivot_fields: Vec<Node> = child(t, "pivotFields").map(|p| children(p, "pivotField").collect()).unwrap_or_default();
+    let filters: Vec<PivotFilter> = child(t, "pageFields")
+        .map(|pf| {
+            children(pf, "pageField")
+                .filter_map(|p| {
+                    let fld = p.attribute("fld")?.parse::<usize>().ok()?;
+                    let field = fields.get(fld)?.0.clone();
+                    // item: 피벗 필드 항목 번호 → 공유 항목
+                    let item = p.attribute("item").and_then(|i| i.parse::<usize>().ok()).and_then(|i| {
+                        let pf = pivot_fields.get(fld)?;
+                        let it = child(*pf, "items").and_then(|its| children(its, "item").nth(i))?;
+                        let x = it.attribute("x")?.parse::<usize>().ok()?;
+                        fields.get(fld)?.1.get(x).cloned()
+                    });
+                    Some(PivotFilter { field, item })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let values = child(t, "dataFields")
+        .map(|d| {
+            children(d, "dataField")
+                .filter_map(|f| {
+                    let fld = f.attribute("fld")?.parse::<usize>().ok()?;
+                    let func = match f.attribute("subtotal").unwrap_or("sum") {
+                        "count" | "countNums" => "count",
+                        "average" => "average",
+                        "max" => "max",
+                        "min" => "min",
+                        "product" => "product",
+                        _ => "sum",
+                    };
+                    Some(PivotValue { field: fields.get(fld)?.0.clone(), func: func.into(), name: f.attribute("name").map(String::from) })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let filter_area = (!filters.is_empty() && loc.r1 >= 1 + filters.len() as u32).then(|| Range { r1: loc.r1 - 1 - filters.len() as u32, c1: loc.c1, r2: loc.r1 - 2, c2: loc.c1 + 1 });
+    Some(PivotTable {
+        name: t.attribute("name").unwrap_or("피벗 테이블").to_string(),
+        source: format!("{}!{}", quote(src_sheet), src_ref),
+        row: loc.r1,
+        col: loc.c1,
+        rows: fields_of("rowFields"),
+        cols: fields_of("colFields"),
+        values,
+        filters,
+        style: child(t, "pivotTableStyleInfo").and_then(|s| s.attribute("name")).map(String::from),
+        filter_area,
+        area: Some(loc),
+        raw: Some(part.to_string()),
+        edited: false,
+    })
+}
+
 /// tableN.xml → 표
 fn parse_table(xml: &str, part: &str) -> Option<SheetTable> {
     let doc = Document::parse(xml).ok()?;
@@ -966,6 +1417,17 @@ fn parse_table(xml: &str, part: &str) -> Option<SheetTable> {
         columns: child(t, "tableColumns").map(|c| children(c, "tableColumn").map(|x| x.attribute("name").unwrap_or("").to_string()).collect()).unwrap_or_default(),
         filter: child(t, "autoFilter").is_some(),
         raw: Some(part.to_string()),
+        filter_columns: child(t, "autoFilter")
+            .map(|af| {
+                children(af, "filterColumn")
+                    .filter_map(|fc| {
+                        let f = child(fc, "filters")?;
+                        Some(FilterColumn { col: attr_u32(fc, "colId")?, values: children(f, "filter").filter_map(|v| v.attribute("val")).map(String::from).collect(), blank: on(f, "blank") })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        filters_edited: false,
     })
 }
 
@@ -1041,11 +1503,24 @@ fn read_drawing<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, path: &str, theme: &T
                 images.insert(key.clone(), format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg)));
             }
             key
+        } else if let Some(sp) = anchor.children().find(|n| n.has_tag_name((XDR, "sp")) || n.has_tag_name((XDR, "cxnSp"))) {
+            // 도형 · 텍스트 상자 · 선
+            let shape = read_shape(sp, theme);
+            let (name, alt) = shape_names(sp);
+            sheet.pictures.push(SheetPicture { image: String::new(), from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), shape: Some(shape), name, alt, ..Default::default() });
+            continue;
+        } else if let Some(sl) = anchor.descendants().find(|n| n.is_element() && n.tag_name().name() == "slicer" && n.tag_name().namespace().is_some_and(|ns| ns.contains("/slicer"))) {
+            sheet.pictures.push(SheetPicture { image: String::new(), from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), slicer: sl.attribute("name").map(String::from), ..Default::default() });
+            continue;
         } else {
+            // 그룹 · OLE 개체 등: 차례만 지킨다
+            sheet.pictures.push(SheetPicture { image: String::new(), from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), opaque: true, ..Default::default() });
             continue;
         };
         let chart = key.strip_prefix("chart:").and_then(|t| read_entry(zip, t).ok()).and_then(|cx| chart::to_spec(&cx, &|holder| theme.color(holder).map(|(c, _)| c)));
-        sheet.pictures.push(SheetPicture { image: key, from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), moved: false, chart });
+        let holder = anchor.children().find(|n| n.is_element() && !matches!(n.tag_name().name(), "from" | "to" | "ext" | "pos" | "clientData"));
+        let (name, alt) = holder.map(shape_names).unwrap_or_default();
+        sheet.pictures.push(SheetPicture { image: key, from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), moved: false, chart, name, alt, ..Default::default() });
     }
 }
 

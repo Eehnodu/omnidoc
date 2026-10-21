@@ -58,6 +58,17 @@ function App() {
     [addRecent],
   );
 
+  /** 새 통합 문서 (아직 파일 없음: 저장하면 경로를 고른다) */
+  const newCount = useRef(1);
+  const newWorkbook = useCallback(async () => {
+    if (dirty.current && !(await confirmDiscard())) return;
+    dirty.current = false;
+    const name = `통합 문서${newCount.current++}.xlsx`;
+    setDoc({ path: "", name, format: "xlsx", kind: "sheet", size: 0 });
+    setDetails([]);
+    setError(null);
+  }, []);
+
   const openFromDialog = useCallback(async () => {
     const path = await pickDocumentPath();
     if (path) await openPath(path);
@@ -80,10 +91,14 @@ function App() {
         e.preventDefault();
         openFromDialog();
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        newWorkbook();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [openFromDialog]);
+  }, [openFromDialog, newWorkbook]);
 
   // 앱이 켜져 있을 때 탐색기에서 다른 문서를 열면 이 창에서 연다
   useEffect(() => {
@@ -149,9 +164,9 @@ function App() {
           )}
 
           {doc ? (
-            <ViewerHost doc={doc} onStatus={setDetails} onModified={onModified} onReopen={(path) => openPath(path, true)} />
+            <ViewerHost doc={doc} onStatus={setDetails} onModified={onModified} onReopen={(path) => openPath(path, true)} onNew={newWorkbook} />
           ) : (
-            <EmptyState onOpen={openFromDialog} />
+            <EmptyState onOpen={openFromDialog} onNew={newWorkbook} />
           )}
 
           {dragging && (

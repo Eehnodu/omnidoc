@@ -281,10 +281,14 @@ export function setPrintName(wb: Workbook, s: number, kind: "Print_Area" | "Prin
   const names = (wb.definedNames ?? []).filter((x) => !(x.name === `_xlnm.${kind}` && x.sheet === s));
   const t = text.replace(/\s+/g, "").toUpperCase();
   if (!t) return { ...wb, definedNames: names };
-  const ok = kind === "Print_Area" ? /^[A-Z]{1,3}\d+(:[A-Z]{1,3}\d+)?$/.test(t) : /^\d+:\d+$/.test(t);
-  if (!ok) return null;
-  const abs = t.replace(/([A-Z]{1,3})(\d+)/g, "$$$1$$$2").replace(/^(\d+):(\d+)$/, "$$$1:$$$2");
-  names.push({ name: `_xlnm.${kind}`, sheet: s, value: `${sheetRef(wb.sheets[s].name)}!${abs}` });
+  // 인쇄 영역: 범위들 (쉼표), 인쇄 제목: 행 "1:3" · 열 "A:B" (둘 다면 쉼표)
+  const parts = t.split(",").filter(Boolean);
+  const okPart = (x: string) => (kind === "Print_Area" ? /^[A-Z]{1,3}\d+(:[A-Z]{1,3}\d+)?$/.test(x) : /^\d+:\d+$/.test(x) || /^[A-Z]{1,3}:[A-Z]{1,3}$/.test(x));
+  if (!parts.length || !parts.every(okPart)) return null;
+  const abs = (x: string) => (/^\d+:\d+$/.test(x) ? x.replace(/^(\d+):(\d+)$/, "$$$1:$$$2") : /^[A-Z]+:[A-Z]+$/.test(x) ? x.replace(/^([A-Z]+):([A-Z]+)$/, "$$$1:$$$2") : x.replace(/([A-Z]{1,3})(\d+)/g, "$$$1$$$2"));
+  // Excel 차례: 열 제목 먼저
+  const ordered = kind === "Print_Titles" ? [...parts].sort((a, b) => Number(/^\d/.test(a)) - Number(/^\d/.test(b))) : parts;
+  names.push({ name: `_xlnm.${kind}`, sheet: s, value: ordered.map((x) => `${sheetRef(wb.sheets[s].name)}!${abs(x)}`).join(",") });
   return { ...wb, definedNames: names };
 }
 

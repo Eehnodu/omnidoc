@@ -14,6 +14,26 @@ export interface Workbook {
   images: Record<string, string>;
   /** 테마 색: dk1 · lt1 · dk2 · lt2 · accent1~6 (표 스타일 그리기용) */
   theme?: string[];
+  /** VBA 매크로 (.xlsm, 읽기 전용) */
+  macros?: VbaModule[];
+  /** 계산 옵션: manual (수동) · autoNoTable (데이터 표 제외 자동). 없으면 자동 */
+  calcMode?: "manual" | "autoNoTable";
+  /** 반복 계산 (순환 참조) */
+  iterate?: boolean;
+  iterateCount?: number;
+  iterateDelta?: number;
+  calcEdited?: boolean;
+  /** 통합 문서 보호 (구조 · 창) */
+  bookProtection?: BookProtection;
+  bookProtectionEdited?: boolean;
+  /** 슬라이서 캐시 (파일에서 읽은 것) */
+  slicerCaches?: { name: string; part: string; tableId?: number; column?: number; pivot?: boolean }[];
+  /** 스레드 메모를 쓴 사람들 */
+  persons?: Person[];
+  personsEdited?: boolean;
+  /** 문서 속성 */
+  props?: DocProps;
+  propsEdited?: boolean;
 }
 
 export interface DefinedName {
@@ -65,6 +85,83 @@ export interface Sheet {
   removedTables?: string[];
   protection?: SheetProtection;
   protectionEdited?: boolean;
+  /** 범위 편집 허용 */
+  protectedRanges?: ProtectedRange[];
+  /** 오류 검사에서 무시한 칸 */
+  ignoredErrors?: IgnoredError[];
+  ignoredEdited?: boolean;
+  /** 수동 페이지 나누기: 이 행 · 열(0부터)에서 새 페이지 */
+  rowBreaks?: number[];
+  colBreaks?: number[];
+  breaksEdited?: boolean;
+  /** 윤곽 요약 행이 데이터 위 (부분합 "데이터 아래에 요약 표시" 끔) · 요약 열이 왼쪽 */
+  summaryAbove?: boolean;
+  summaryLeft?: boolean;
+  /** 행 · 열 머리글 숨김 */
+  hideHeaders?: boolean;
+  /** 결과 대신 수식 */
+  showFormulas?: boolean;
+  /** 0 값 숨기기 */
+  hideZeros?: boolean;
+  /** 창 나누기 (pt) */
+  split?: SplitPane;
+  /** 통합 문서 보기 */
+  view?: "pageBreakPreview" | "pageLayout";
+  /** 셀 없는 시트: 차트 시트 · 매크로 시트 · 대화 상자 시트 */
+  kind?: "chart" | "macro" | "dialog";
+  /** 배경 그림 (images 의 id) */
+  background?: string;
+  backgroundEdited?: boolean;
+  /** 슬라이서 */
+  slicers?: SheetSlicer[];
+  slicersEdited?: boolean;
+  /** 스레드 메모 (답글 · 해결) */
+  threads?: CommentThread[];
+  threadsEdited?: boolean;
+  /** 시나리오 */
+  scenarios?: Scenario[];
+  scenariosEdited?: boolean;
+  sparklines?: SparklineGroup[];
+  sparklinesEdited?: boolean;
+  pivots?: PivotTable[];
+  pivotsEdited?: boolean;
+  /** 지운 원본 피벗 테이블 부분 경로 */
+  removedPivots?: string[];
+}
+
+export interface PivotTable {
+  name: string;
+  /** 원본 범위 ("시트!A1:E100", 첫 행이 필드 이름) */
+  source: string;
+  /** 표 왼쪽 위 (필터는 그 위 행들에) */
+  row: number;
+  col: number;
+  rows: string[];
+  cols: string[];
+  values: { field: string; func: string; name?: string }[];
+  filters: { field: string; item?: string }[];
+  style?: string;
+  /** 지금 그린 범위 · 필터 범위 */
+  area?: Range;
+  filterArea?: Range;
+  /** 원본 피벗 테이블 부분 경로 */
+  raw?: string;
+  edited?: boolean;
+}
+
+export interface SparklineGroup {
+  /** line · column · stacked(승패) */
+  kind: string;
+  color?: string;
+  negativeColor?: string;
+  markerColor?: string;
+  markers?: boolean;
+  high?: boolean;
+  low?: boolean;
+  first?: boolean;
+  last?: boolean;
+  negative?: boolean;
+  items: { source: string; row: number; col: number }[];
 }
 
 export interface SheetProtection {
@@ -101,8 +198,9 @@ export interface SheetTable {
   filter?: boolean;
   /** 원본 표 부분 경로 (새 표는 없음) */
   raw?: string;
-  /** 화면에서 건 필터 (저장하지 않는다: 숨긴 행만 남는다) */
+  /** 표 필터 (열 번호는 표 안에서 0부터) · 고쳤다 (저장할 때 autoFilter 를 새로 쓴다) */
   filterColumns?: FilterColumn[];
+  filtersEdited?: boolean;
 }
 
 export interface PageSetup {
@@ -121,6 +219,19 @@ export interface PageSetup {
   headings?: boolean;
   centerH?: boolean;
   centerV?: boolean;
+  /** 머리글 · 바닥글 (&L &C &R 구역, &P 쪽 · &N 전체 쪽 · &D 날짜 · &T 시간 · &F 파일 · &A 시트) */
+  header?: string;
+  footer?: string;
+  differentFirst?: boolean;
+  firstHeader?: string;
+  firstFooter?: string;
+  differentOddEven?: boolean;
+  evenHeader?: string;
+  evenFooter?: string;
+  firstPage?: number;
+  overThenDown?: boolean;
+  blackAndWhite?: boolean;
+  draft?: boolean;
 }
 
 export interface AutoFilter {
@@ -167,6 +278,8 @@ export interface Cell {
   /** 넘침(동적 배열) 자리에 사용자가 직접 넣은 값 (넘친 값으로 덮지 않는다) */
   pinned?: boolean;
   rich?: RichRun[];
+  /** 데이터 표 (가상 분석): 결과 범위 왼쪽 위 칸에만 */
+  dataTable?: DataTable;
 }
 
 export interface RichRun {
@@ -245,10 +358,47 @@ export interface SheetPicture {
   moved?: boolean;
   /** 차트 (데이터 범위로 그린다) */
   chart?: ChartSpec;
+  /** 도형 · 텍스트 상자 · 선 */
+  shape?: ShapeSpec;
+  /** 슬라이서 (Sheet.slicers 의 이름) */
+  slicer?: string;
+  /** 그리지 못하는 원본 요소 (그룹 · OLE): 차례만 지킨다 */
+  opaque?: boolean;
+  /** 대체 텍스트 · 이름 */
+  alt?: string;
+  name?: string;
+}
+
+export interface ShapeSpec {
+  prst: string;
+  textBox?: boolean;
+  connector?: boolean;
+  fill?: string;
+  line?: string;
+  /** pt */
+  lineWidth?: number;
+  dash?: string;
+  head?: string;
+  tail?: string;
+  text?: string;
+  fontSize?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  color?: string;
+  font?: string;
+  /** l · ctr · r */
+  align?: string;
+  /** t · ctr · b */
+  anchor?: string;
+  rot?: number;
+  flipH?: boolean;
+  flipV?: boolean;
+  edited?: boolean;
 }
 
 export interface ChartSpec {
-  /** column · bar · line · area · pie · doughnut · scatter */
+  /** column · bar · line · area · pie · doughnut · scatter · radar · bubble · combo · stock */
   kind: string;
   /** clustered · stacked · percentStacked */
   grouping?: string;
@@ -267,6 +417,11 @@ export interface ChartSeries {
   catRef?: string;
   valRef: string;
   color?: string;
+  /** 거품형: 거품 크기 */
+  sizeRef?: string;
+  /** 혼합형: 이 계열의 종류 (column · line · area) 와 보조 축 */
+  type?: string;
+  secondary?: boolean;
 }
 
 export interface CondFormat {
@@ -294,6 +449,9 @@ export interface CondRule {
   reverse?: boolean;
   /** 아이콘만 보이기 */
   iconOnly?: boolean;
+  /** 원본 묶음 안 몇째 규칙인지 · 고쳤다 (저장할 때 새로 쓴다) */
+  raw?: number;
+  edited?: boolean;
 }
 
 export interface CondStyle {
@@ -335,4 +493,126 @@ export interface Validation {
   promptTitle?: string;
   prompt?: string;
   raw?: number;
+}
+
+export interface VbaProc {
+  name: string;
+  kind: "sub" | "function" | "property";
+  public: boolean;
+  /** 인수 없는 Public Sub (매크로 대화 상자에 나온다) */
+  runnable: boolean;
+}
+
+export interface VbaModule {
+  name: string;
+  kind: "standard" | "document" | "form" | "class";
+  code: string;
+  procs?: VbaProc[];
+}
+
+export interface SplitPane {
+  /** 위쪽 창 높이 · 왼쪽 창 너비 (pt) */
+  y: number;
+  x: number;
+  topRow: number;
+  leftCol: number;
+}
+
+export interface ProtectedRange {
+  name: string;
+  ranges: Range[];
+  password?: string;
+  algorithm?: string;
+  hash?: string;
+  salt?: string;
+  spin?: number;
+}
+
+export interface IgnoredError {
+  ranges: Range[];
+  kinds: string[];
+}
+
+export interface ScenarioCell {
+  row: number;
+  col: number;
+  value: string;
+}
+
+export interface Scenario {
+  name: string;
+  cells: ScenarioCell[];
+  comment?: string;
+  user?: string;
+  locked?: boolean;
+  hidden?: boolean;
+}
+
+export interface BookProtection {
+  structure?: boolean;
+  windows?: boolean;
+  password?: string;
+  algorithm?: string;
+  hash?: string;
+  salt?: string;
+  spin?: number;
+}
+
+export interface DocProps {
+  title?: string;
+  subject?: string;
+  creator?: string;
+  keywords?: string;
+  description?: string;
+  category?: string;
+  lastModifiedBy?: string;
+  created?: string;
+  modified?: string;
+}
+
+export interface DataTable {
+  /** 결과 범위 ("B2:D5") */
+  ref: string;
+  /** 1변수: 입력 칸, 2변수: 행 입력 칸 */
+  r1?: string;
+  /** 2변수: 열 입력 칸 */
+  r2?: string;
+  dt2D?: boolean;
+  /** 1변수 표가 행 방향 */
+  dtr?: boolean;
+}
+
+export interface ThreadComment {
+  id: string;
+  personId: string;
+  author: string;
+  date: string;
+  text: string;
+}
+
+export interface CommentThread {
+  row: number;
+  col: number;
+  id: string;
+  done?: boolean;
+  comments: ThreadComment[];
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  userId?: string;
+  providerId?: string;
+}
+
+export interface SheetSlicer {
+  name: string;
+  caption: string;
+  cache: string;
+  table?: string;
+  column?: string;
+  style?: string;
+  columnCount?: number;
+  pivot?: boolean;
+  raw?: boolean;
 }

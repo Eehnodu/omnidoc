@@ -27,6 +27,8 @@ export interface SeriesData {
   vals: (number | null)[];
   /** 분산형 X 값 */
   xs: (number | null)[];
+  /** 거품 크기 */
+  sizes: (number | null)[];
 }
 
 const show = (v: Scalar) => (v === null ? "" : isErr(v) ? v.e : typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : String(v));
@@ -48,7 +50,8 @@ export function chartData(wb: Workbook, spec: ChartSpec, calc = new Calc(wb)): S
     const vals = read(s.valRef).map((v) => (typeof v === "number" ? v : null));
     const catVals = read(s.catRef);
     const cats = catVals.length ? catVals.map(show) : vals.map((_, k) => String(k + 1));
-    return { name: s.name ?? show(read(s.nameRef)[0] ?? null) ?? `계열 ${i + 1}`, cats, vals, xs: catVals.map((v) => (typeof v === "number" ? v : null)) };
+    const sizes = read(s.sizeRef).map((v) => (typeof v === "number" ? v : null));
+    return { name: s.name ?? show(read(s.nameRef)[0] ?? null) ?? `계열 ${i + 1}`, cats, vals, xs: catVals.map((v) => (typeof v === "number" ? v : null)), sizes };
   });
 }
 
@@ -87,6 +90,28 @@ export function buildChart(wb: Workbook, s: number, rg: Range, kind: string, gro
       });
   }
   const pie = kind === "pie" || kind === "doughnut";
+  if (kind === "bubble") {
+    // 거품형: 숫자 열 셋씩 (X · Y · 크기). 항목 열이 있으면 X 대신 1, 2, 3 …
+    const numCols = Array.from({ length: rg.c2 - rg.c1 + 1 }, (_, i) => rg.c1 + i).filter(numericCol);
+    const out: ChartSeries[] = [];
+    for (let i = 0; i + 2 < numCols.length || (i === 0 && numCols.length === 2); i += 3) {
+      const [x, y, sz] = numCols.length === 2 ? [undefined, numCols[0], numCols[1]] : [numCols[i], numCols[i + 1], numCols[i + 2]];
+      out.push({
+        nameRef: headerRow ? absRef(name, { r1: rg.r1, c1: y, r2: rg.r1, c2: y }) : undefined,
+        catRef: x !== undefined ? absRef(name, { r1: firstData, c1: x, r2: rg.r2, c2: x }) : undefined,
+        valRef: absRef(name, { r1: firstData, c1: y, r2: rg.r2, c2: y }),
+        sizeRef: absRef(name, { r1: firstData, c1: sz, r2: rg.r2, c2: sz }),
+      });
+      if (numCols.length === 2) break;
+    }
+    return { kind, title: headerRow ? undefined : "차트 제목", legend: out.length > 1 ? "b" : undefined, series: out, edited: true };
+  }
+  if (kind === "combo") {
+    // 혼합형: 마지막 계열을 꺾은선 · 보조 축으로
+    const out = series.map((x, i) => (i === series.length - 1 && series.length > 1 ? { ...x, type: "line", secondary: true } : { ...x, type: "column" }));
+    return { kind, title: undefined, legend: "b", series: out, edited: true };
+  }
+  if (kind === "stock") return { kind, title: undefined, legend: "b", series: series.slice(0, 4), edited: true };
   return { kind, grouping, title: pie || series.length === 1 ? (headerRow ? undefined : "차트 제목") : undefined, legend: pie || series.length > 1 ? "b" : undefined, series: pie ? series.slice(0, 1) : series, edited: true };
 }
 
@@ -94,7 +119,7 @@ export function buildChart(wb: Workbook, s: number, rg: Range, kind: string, gro
 export function chartRange(wb: Workbook, spec: ChartSpec): { sheet: number; range: Range } | null {
   let out: { sheet: number; range: Range } | null = null;
   for (const s of spec.series)
-    for (const ref of [s.nameRef, s.catRef, s.valRef]) {
+    for (const ref of [s.nameRef, s.catRef, s.valRef, s.sizeRef]) {
       if (!ref) continue;
       const p = parseRef(wb, ref);
       if (!p) continue;
@@ -190,8 +215,11 @@ export function chartSvg(spec: ChartSpec, data: SeriesData[], w: number, h: numb
     });
     return wrap(out.join(""), w, h);
   }
+  if (spec.kind === "radar") return wrap(out.join("") + radarSvg(spec, data, left, top, right, bottom, font), w, h);
+  if (spec.kind === "stock") return wrap(out.join("") + stockSvg(spec, data, left, top, right, bottom, font), w, h);
+  if (spec.kind === "combo") return wrap(out.join("") + comboSvg(spec, data, left, top, right, bottom, font), w, h);
   const horizontal = spec.kind === "bar";
-  const scatter = spec.kind === "scatter";
+  const scatter = spec.kind === "scatter" || spec.kind === "bubble";
   const stacked = spec.grouping === "stacked" || spec.grouping === "percentStacked";
   const percent = spec.grouping === "percentStacked";
   const n = Math.max(0, ...data.map((d) => d.vals.length));
@@ -230,12 +258,21 @@ export function chartSvg(spec: ChartSpec, data: SeriesData[], w: number, h: numb
     const [xmin, xmax, xstep] = niceAxis(Math.min(0, ...xsAll), Math.max(...xsAll, 1));
     const xPos = (v: number) => plot.x1 + ((v - xmin) / (xmax - xmin)) * (plot.x2 - plot.x1);
     for (let v = xmin; v <= xmax + xstep / 2; v += xstep) out.push(`<text x="${xPos(v).toFixed(1)}" y="${(plot.y2 + font * 1.2).toFixed(1)}" font-size="${font.toFixed(1)}" text-anchor="middle" fill="#595959">${esc(fmt(v))}</text>`);
+    // 거품형: 가장 큰 거품이 그림 영역 짧은 변의 1/8 쯤
+    const maxSize = Math.max(1e-9, ...data.flatMap((d) => d.sizes.map((v) => Math.abs(v ?? 0))));
+    const rMax = Math.min(plot.x2 - plot.x1, plot.y2 - plot.y1) / 8;
     data.forEach((d, i) => {
       const c = spec.series[i]?.color ?? PALETTE[i % PALETTE.length];
       d.vals.forEach((v, k) => {
         const x = d.xs.length ? d.xs[k] : k + 1;
         if (v === null || x === null || x === undefined) return;
-        out.push(`<circle cx="${xPos(x).toFixed(1)}" cy="${valPos(v).toFixed(1)}" r="3.5" fill="${c}"/>`);
+        if (spec.kind === "bubble") {
+          const sz = d.sizes[k];
+          if (sz === null || sz === undefined || sz <= 0) return;
+          const r = Math.max(2, Math.sqrt(sz / maxSize) * rMax);
+          out.push(`<circle cx="${xPos(x).toFixed(1)}" cy="${valPos(v).toFixed(1)}" r="${r.toFixed(1)}" fill="${c}" fill-opacity="0.75" stroke="#FFFFFF"/>`);
+          if (spec.dataLabels) out.push(`<text x="${xPos(x).toFixed(1)}" y="${(valPos(v) + font * 0.35).toFixed(1)}" font-size="${(font * 0.85).toFixed(1)}" text-anchor="middle" fill="#FFFFFF">${esc(fmt(sz))}</text>`);
+        } else out.push(`<circle cx="${xPos(x).toFixed(1)}" cy="${valPos(v).toFixed(1)}" r="3.5" fill="${c}"/>`);
       });
     });
     out.push(`<line x1="${plot.x1}" y1="${plot.y2}" x2="${plot.x2}" y2="${plot.y2}" stroke="#BFBFBF"/>`);
@@ -312,6 +349,115 @@ export function chartSvg(spec: ChartSpec, data: SeriesData[], w: number, h: numb
   return wrap(out.join(""), w, h);
 }
 
+/** 방사형: 항목마다 축, 값 고리, 계열은 닫힌 선 (filled 면 채움) */
+function radarSvg(spec: ChartSpec, data: SeriesData[], left: number, top: number, right: number, bottom: number, font: number): string {
+  const out: string[] = [];
+  const cats = data[0]?.cats ?? [];
+  const n = Math.max(3, cats.length);
+  const cx = (left + right) / 2;
+  const cy = (top + bottom) / 2 + font * 0.3;
+  const r = Math.max(10, Math.min(right - left, bottom - top) / 2 - font * 1.8);
+  const all = data.flatMap((d) => d.vals).filter((v): v is number => v !== null);
+  const [amin, amax, step] = niceAxis(Math.min(0, ...all), Math.max(0, ...all));
+  const rad = (v: number) => ((v - amin) / (amax - amin || 1)) * r;
+  const at = (k: number, rr: number) => [cx + rr * Math.sin((2 * Math.PI * k) / n), cy - rr * Math.cos((2 * Math.PI * k) / n)];
+  for (let v = amin; v <= amax + step / 2; v += step) {
+    const ring = Array.from({ length: n }, (_, k) => at(k, rad(v)).map((x) => x.toFixed(1)).join(",")).join(" ");
+    out.push(`<polygon points="${ring}" fill="none" stroke="#D9D9D9"/>`);
+    out.push(`<text x="${(cx + 3).toFixed(1)}" y="${(cy - rad(v) + font * 0.35).toFixed(1)}" font-size="${(font * 0.85).toFixed(1)}" fill="#7F7F7F">${esc(fmt(v))}</text>`);
+  }
+  for (let k = 0; k < n; k++) {
+    const [x, y] = at(k, r);
+    const [lx, ly] = at(k, r + font * 1.1);
+    out.push(`<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#D9D9D9"/>`);
+    out.push(`<text x="${lx.toFixed(1)}" y="${(ly + font * 0.35).toFixed(1)}" font-size="${font.toFixed(1)}" text-anchor="middle" fill="#595959">${esc(cats[k] ?? "")}</text>`);
+  }
+  data.forEach((d, i) => {
+    const c = spec.series[i]?.color ?? PALETTE[i % PALETTE.length];
+    const pts = Array.from({ length: n }, (_, k) => at(k, rad(d.vals[k] ?? amin)).map((x) => x.toFixed(1)).join(",")).join(" ");
+    out.push(spec.grouping === "filled" ? `<polygon points="${pts}" fill="${c}" fill-opacity="0.45" stroke="${c}" stroke-width="1.5"/>` : `<polygon points="${pts}" fill="none" stroke="${c}" stroke-width="2"/>`);
+  });
+  return out.join("");
+}
+
+/** 축 하나 (값 범위 → 눈금 · 위치) */
+function valueAxis(vals: number[], y1: number, y2: number) {
+  const [amin, amax, step] = niceAxis(Math.min(0, ...vals), Math.max(0, ...vals));
+  return { amin, amax, step, pos: (v: number) => y2 - ((v - amin) / (amax - amin || 1)) * (y2 - y1) };
+}
+
+/** 혼합형: 막대 계열은 묶은 막대, 꺾은선 계열은 선. 보조 축 계열은 오른쪽 축 */
+function comboSvg(spec: ChartSpec, data: SeriesData[], left: number, top: number, right: number, bottom: number, font: number): string {
+  const out: string[] = [];
+  const prim = data.map((d, i) => ({ d, i })).filter(({ i }) => !spec.series[i]?.secondary);
+  const sec = data.map((d, i) => ({ d, i })).filter(({ i }) => spec.series[i]?.secondary);
+  const plot = { x1: left + font * 4, x2: right - (sec.length ? font * 4 : 0), y1: top + 4, y2: bottom - font * 1.6 };
+  const A = valueAxis(prim.flatMap(({ d }) => d.vals).filter((v): v is number => v !== null), plot.y1, plot.y2);
+  const B = sec.length ? valueAxis(sec.flatMap(({ d }) => d.vals).filter((v): v is number => v !== null), plot.y1, plot.y2) : null;
+  for (let v = A.amin; v <= A.amax + A.step / 2; v += A.step) out.push(`<line x1="${plot.x1}" y1="${A.pos(v).toFixed(1)}" x2="${plot.x2}" y2="${A.pos(v).toFixed(1)}" stroke="#D9D9D9"/><text x="${plot.x1 - 4}" y="${(A.pos(v) + font * 0.35).toFixed(1)}" font-size="${font.toFixed(1)}" text-anchor="end" fill="#595959">${esc(fmt(v))}</text>`);
+  if (B) for (let v = B.amin; v <= B.amax + B.step / 2; v += B.step) out.push(`<text x="${plot.x2 + 4}" y="${(B.pos(v) + font * 0.35).toFixed(1)}" font-size="${font.toFixed(1)}" fill="#595959">${esc(fmt(v))}</text>`);
+  const cats = data[0]?.cats ?? [];
+  const n = Math.max(1, ...data.map((d) => d.vals.length));
+  const band = (plot.x2 - plot.x1) / n;
+  const catPos = (k: number) => plot.x1 + band * (k + 0.5);
+  cats.forEach((c, k) => out.push(`<text x="${catPos(k).toFixed(1)}" y="${(plot.y2 + font * 1.2).toFixed(1)}" font-size="${font.toFixed(1)}" text-anchor="middle" fill="#595959">${esc(c)}</text>`));
+  const bars = data.map((d, i) => ({ d, i })).filter(({ i }) => (spec.series[i]?.type ?? "column") === "column");
+  const barW = (band * 0.62) / Math.max(1, bars.length);
+  bars.forEach(({ d, i }, j) => {
+    const ax = spec.series[i]?.secondary && B ? B : A;
+    const c = spec.series[i]?.color ?? PALETTE[i % PALETTE.length];
+    d.vals.forEach((v, k) => {
+      if (v === null) return;
+      const a = ax.pos(Math.max(ax.amin, Math.min(0, ax.amax)));
+      const b = ax.pos(v);
+      out.push(`<rect x="${(catPos(k) - band * 0.31 + barW * j).toFixed(1)}" y="${Math.min(a, b).toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.abs(b - a).toFixed(1)}" fill="${c}"/>`);
+    });
+  });
+  data.forEach((d, i) => {
+    const type = spec.series[i]?.type ?? "column";
+    if (type === "column") return;
+    const ax = spec.series[i]?.secondary && B ? B : A;
+    const c = spec.series[i]?.color ?? PALETTE[i % PALETTE.length];
+    const pts = d.vals.map((v, k) => (v === null ? null : [catPos(k), ax.pos(v)])).filter((p): p is number[] => !!p);
+    if (type === "area") out.push(`<polygon points="${pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")} ${catPos(d.vals.length - 1).toFixed(1)},${plot.y2} ${catPos(0).toFixed(1)},${plot.y2}" fill="${c}" fill-opacity="0.6"/>`);
+    else {
+      out.push(`<polyline points="${pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")}" fill="none" stroke="${c}" stroke-width="2.25"/>`);
+      for (const [x, y] of pts) out.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.5" fill="${c}"/>`);
+    }
+  });
+  out.push(`<line x1="${plot.x1}" y1="${plot.y2}" x2="${plot.x2}" y2="${plot.y2}" stroke="#BFBFBF"/>`);
+  return out.join("");
+}
+
+/** 주식형: 계열 3개(고가 · 저가 · 종가) 또는 4개(시가 · 고가 · 저가 · 종가) */
+function stockSvg(spec: ChartSpec, data: SeriesData[], left: number, top: number, right: number, bottom: number, font: number): string {
+  const out: string[] = [];
+  const ohlc = data.length >= 4;
+  const [o, hi, lo, cl] = ohlc ? data : [null, data[0], data[1], data[2]];
+  const plot = { x1: left + font * 4, x2: right, y1: top + 4, y2: bottom - font * 1.6 };
+  const A = valueAxis(data.flatMap((d) => d.vals).filter((v): v is number => v !== null), plot.y1, plot.y2);
+  for (let v = A.amin; v <= A.amax + A.step / 2; v += A.step) out.push(`<line x1="${plot.x1}" y1="${A.pos(v).toFixed(1)}" x2="${plot.x2}" y2="${A.pos(v).toFixed(1)}" stroke="#D9D9D9"/><text x="${plot.x1 - 4}" y="${(A.pos(v) + font * 0.35).toFixed(1)}" font-size="${font.toFixed(1)}" text-anchor="end" fill="#595959">${esc(fmt(v))}</text>`);
+  const n = Math.max(1, hi?.vals.length ?? 0);
+  const band = (plot.x2 - plot.x1) / n;
+  const x = (k: number) => plot.x1 + band * (k + 0.5);
+  (hi?.cats ?? []).forEach((c, k) => out.push(`<text x="${x(k).toFixed(1)}" y="${(plot.y2 + font * 1.2).toFixed(1)}" font-size="${font.toFixed(1)}" text-anchor="middle" fill="#595959">${esc(c)}</text>`));
+  for (let k = 0; k < n; k++) {
+    const h = hi?.vals[k];
+    const l = lo?.vals[k];
+    const c = cl?.vals[k];
+    if (h != null && l != null) out.push(`<line x1="${x(k).toFixed(1)}" y1="${A.pos(h).toFixed(1)}" x2="${x(k).toFixed(1)}" y2="${A.pos(l).toFixed(1)}" stroke="#404040" stroke-width="1.2"/>`);
+    if (ohlc && o) {
+      const op = o.vals[k];
+      if (op != null && c != null) {
+        const up = c >= op;
+        out.push(`<rect x="${(x(k) - band * 0.2).toFixed(1)}" y="${A.pos(Math.max(op, c)).toFixed(1)}" width="${(band * 0.4).toFixed(1)}" height="${Math.max(1, Math.abs(A.pos(op) - A.pos(c))).toFixed(1)}" fill="${up ? "#FFFFFF" : "#404040"}" stroke="#404040"/>`);
+      }
+    } else if (c != null) out.push(`<line x1="${x(k).toFixed(1)}" y1="${A.pos(c).toFixed(1)}" x2="${(x(k) + band * 0.25).toFixed(1)}" y2="${A.pos(c).toFixed(1)}" stroke="#404040" stroke-width="1.5"/>`);
+  }
+  void spec;
+  return out.join("");
+}
+
 function wrap(body: string, w: number, h: number): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" font-family="맑은 고딕, Malgun Gothic, sans-serif">${body}</svg>`;
 }
@@ -334,4 +480,9 @@ export const CHART_KINDS: { kind: string; grouping?: string; label: string }[] =
   { kind: "pie", label: "원형" },
   { kind: "doughnut", label: "도넛형" },
   { kind: "scatter", label: "분산형" },
+  { kind: "bubble", label: "거품형" },
+  { kind: "radar", label: "방사형" },
+  { kind: "radar", grouping: "filled", label: "채워진 방사형" },
+  { kind: "combo", label: "혼합형 (묶은 세로 막대형 - 꺾은선형, 보조 축)" },
+  { kind: "stock", label: "주식형 (고가-저가-종가)" },
 ];

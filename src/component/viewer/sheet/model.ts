@@ -146,6 +146,8 @@ export class Calc implements EvalHost {
   readonly spills = new Map<string, Range | null>();
   private anchorList = new Map<number, Anchor[]>();
   private busy = new Set<string>();
+  /** 순환 참조를 만난 칸 */
+  readonly circular = new Set<string>();
   private names = new Map<string, Node | null>();
   readonly date1904: boolean;
   private nowSerial: number;
@@ -205,7 +207,11 @@ export class Calc implements EvalHost {
     const key = `${sheet}:${r}:${c}`;
     const hit = this.cache.get(key);
     if (hit !== undefined) return hit;
-    if (this.busy.has(key)) return 0; // 순환 참조: Excel처럼 0
+    if (this.busy.has(key)) {
+      // 순환 참조: 반복 계산이면 지난 값, 아니면 Excel처럼 0
+      this.circular.add(key);
+      return this.wb.iterate ? toScalar(cell.value) : 0;
+    }
     this.busy.add(key);
     let v: Scalar;
     try {
@@ -296,6 +302,31 @@ export class Calc implements EvalHost {
     return t ? pick(sheet, t) : null;
   }
 
+  /** SUBTOTAL · AGGREGATE 용: 부분합 수식 칸인지, 숨긴 행 · 필터로 거른 행인지 */
+  private filterAreas = new Map<number, Range[]>();
+  cellInfo(sheet: number, r: number, c: number) {
+    const sh = this.wb.sheets[sheet];
+    const row = sh ? getRow(sh, r) : undefined;
+    const hidden = !!row?.hidden;
+    const cell = row?.cells.find((x) => x.col === c);
+    const subtotal = !!cell?.formula && /^\s*(_xlfn\.)?(SUBTOTAL|AGGREGATE)\s*\(/i.test(cell.formula);
+    let filtered = false;
+    if (hidden && sh) {
+      let areas = this.filterAreas.get(sheet);
+      if (!areas) {
+        areas = [];
+        if (sh.autoFilter?.columns?.length) areas.push(sh.autoFilter.range);
+        for (const t of sh.tables ?? []) if (t.filterColumns?.length) areas.push(t.range);
+        const db = this.wb.definedNames?.find((n) => n.name === "_xlnm._FilterDatabase" && n.sheet === sheet);
+        const rg = db ? parseRangeName(db.value.replace(/^.*!/, "").replace(/\$/g, "")) : null;
+        if (rg) areas.push(rg);
+        this.filterAreas.set(sheet, areas);
+      }
+      filtered = areas.some((a) => r > a.r1 && r <= a.r2);
+    }
+    return { subtotal, hidden, filtered };
+  }
+
   /** 수식 하나를 계산 (입력 미리보기 등) */
   formula(formula: string, sheet: number, r: number, c: number): Scalar {
     try {
@@ -308,7 +339,56 @@ export class Calc implements EvalHost {
 }
 
 /** 모든 수식을 다시 계산해 값이 바뀐 셀을 고친다 (바뀐 시트는 dirty) */
-export function recalc(wb: Workbook): Workbook {
+/**
+ * 모든 수식을 다시 계산한다. 계산 옵션이 수동이면 force(F9 · 지금 계산) 때만.
+ * 반복 계산을 켜면 순환 참조를 이전 값으로 이어 계산하며 바뀜이 최대 변화보다 작아질 때까지 (최대 횟수만큼) 되풀이한다.
+ */
+export function recalc(wb: Workbook, force = false): Workbook {
+  if (wb.calcMode === "manual" && !force) return wb;
+  const out = recalcValues(wb);
+  // 데이터 표: "데이터 표만 제외하고 자동"이면 F9 때만
+  if ((wb.calcMode === "autoNoTable" && !force) || !out.sheets.some((sh) => sh.rows.some((row) => row.cells.some((c) => c.dataTable)))) return out;
+  const tables = computeDataTables(out);
+  return tables === out ? out : recalcValues(tables);
+}
+
+function recalcValues(wb: Workbook): Workbook {
+  if (!wb.iterate) return recalcOnce(wb);
+  const count = Math.max(1, wb.iterateCount ?? 100);
+  const delta = wb.iterateDelta ?? 0.001;
+  let cur = wb;
+  for (let i = 0; i < count; i++) {
+    const next = recalcOnce(cur);
+    if (next === cur || maxChange(cur, next) < delta) return next;
+    cur = next;
+  }
+  return cur;
+}
+
+/** 두 통합 문서의 수식 값 차이 중 가장 큰 것 */
+function maxChange(a: Workbook, b: Workbook): number {
+  let max = 0;
+  b.sheets.forEach((sh, k) => {
+    if (sh === a.sheets[k]) return;
+    for (const row of sh.rows)
+      for (const cell of row.cells) {
+        if (!cell.formula) continue;
+        const old = getCell(a.sheets[k], row.index, cell.col)?.value;
+        if (cell.value.t === "number" && old?.t === "number") max = Math.max(max, Math.abs(cell.value.v - old.v));
+        else if (!old || !sameValue(cell.value, old)) max = Infinity;
+      }
+  });
+  return max;
+}
+
+/** 순환 참조인 수식 칸들 ("시트:행:열") */
+export function circularCells(wb: Workbook, sheet: number): string[] {
+  const calc = new Calc({ ...wb, iterate: false });
+  for (const row of wb.sheets[sheet]?.rows ?? []) for (const cell of row.cells) if (cell.formula) calc.cell(sheet, row.index, cell.col);
+  return [...calc.circular];
+}
+
+function recalcOnce(wb: Workbook): Workbook {
   const calc = new Calc(wb);
   let changed = false;
   const sheets = wb.sheets.map((sheet, s) => {
@@ -511,6 +591,11 @@ export function setInput(wb: Workbook, s: number, r: number, c: number, input: s
       return { col: c, value: parsed.value, formula: parsed.formula, style, ...(pinned ? { pinned: true } : {}) };
     }),
   );
+  // 수동 계산: 다른 칸은 그대로 두고 넣은 수식만 계산한다 (Excel처럼)
+  if (book.calcMode === "manual" && parsed.formula) {
+    const v = fromScalar(new Calc(book).cell(s, r, c));
+    return updateSheet(book, s, (sh) => putCell(sh, r, c, (x) => (x ? { ...x, value: v } : x ?? null)));
+  }
   return recalc(book);
 }
 
@@ -640,6 +725,12 @@ export function insertDelete(wb: Workbook, s: number, rows: boolean, at: number,
           const i = shift(rows ? n.row : n.col);
           return i === null ? [] : [rows ? { ...n, row: i } : { ...n, col: i }];
         }),
+        threads: moved.threads?.flatMap((tr) => {
+          const i = shift(rows ? tr.row : tr.col);
+          return i === null ? [] : [rows ? { ...tr, row: i } : { ...tr, col: i }];
+        }),
+        // 지운 행 · 열의 스레드가 있으면 메모 부분을 모델에서 새로 쓴다
+        threadsEdited: moved.threadsEdited || (moved.threads ?? []).some((tr) => shift(rows ? tr.row : tr.col) === null),
         conditional: moved.conditional?.flatMap((cf) => {
           const ranges = cf.ranges.flatMap((g) => adjustRange(g, rows, at, count) ?? []);
           return ranges.length ? [{ ...cf, ranges }] : [];
@@ -690,6 +781,32 @@ export function insertDelete(wb: Workbook, s: number, rows: boolean, at: number,
           return { ...p, from, to };
         }),
       };
+    }
+    // 피벗 테이블: 자리(이 시트) · 원본 범위(모든 시트)
+    if (moved.pivots?.length) {
+      const pivots = moved.pivots.map((p) => {
+        const pos = k === s ? shift(rows ? p.row : p.col) : rows ? p.row : p.col;
+        const area = p.area && k === s ? adjustRange(p.area, rows, at, count) ?? undefined : p.area;
+        const filterArea = p.filterArea && k === s ? adjustRange(p.filterArea, rows, at, count) ?? undefined : p.filterArea;
+        return { ...p, source: adjustFormula(p.source, sh.name, change), ...(pos === null ? {} : rows ? { row: pos } : { col: pos }), area, filterArea, edited: true };
+      });
+      if (JSON.stringify(pivots) !== JSON.stringify(moved.pivots)) moved = { ...moved, pivots, pivotsEdited: true, dirty: true };
+    }
+    // 스파크라인: 그리는 칸(이 시트)과 데이터 범위(모든 시트)
+    if (moved.sparklines?.length) {
+      const sparklines = moved.sparklines
+        .map((g) => ({
+          ...g,
+          items: g.items.flatMap((it) => {
+            const pos = k === s ? shift(rows ? it.row : it.col) : rows ? it.row : it.col;
+            if (pos === null) return [];
+            const source = adjustFormula(it.source, sh.name, change);
+            if (source.includes("#REF!")) return [];
+            return [{ ...it, source, ...(rows ? { row: pos } : { col: pos }) }];
+          }),
+        }))
+        .filter((g) => g.items.length);
+      if (JSON.stringify(sparklines) !== JSON.stringify(moved.sparklines)) moved = { ...moved, sparklines, sparklinesEdited: true, dirty: true };
     }
     let touched = k === s;
     const newRows = moved.rows.map((row) => {
@@ -1041,3 +1158,54 @@ export function autoSumFormula(wb: Workbook, s: number, r: number, c: number): s
 }
 
 export { quoteSheet };
+
+// ───────── 데이터 표 (가상 분석) ─────────
+
+const cellAddr = (text: string | undefined) => {
+  if (!text) return null;
+  const rg = parseRangeName(text.replace(/\$/g, ""));
+  return rg ? { r: rg.r1, c: rg.c1 } : null;
+};
+
+/** 데이터 표 하나의 결과 값들을 채운다 */
+function fillDataTable(wb: Workbook, s: number, anchor: Cell): Workbook {
+  const dt = anchor.dataTable!;
+  const area = parseRangeName(dt.ref.replace(/\$/g, ""));
+  if (!area || area.r1 < 1 || area.c1 < 1) return wb;
+  const in1 = cellAddr(dt.r1);
+  const in2 = cellAddr(dt.r2);
+  const sheet = wb.sheets[s];
+  const raw = (r: number, c: number) => {
+    const cell = getCell(sheet, r, c);
+    return cell ? toScalar(cell.value) : null;
+  };
+  // 입력 칸에 값을 넣고 (수식이면 값으로) 수식 칸을 계산
+  const withInputs = (pairs: [{ r: number; c: number }, ReturnType<typeof raw>][]) => {
+    let book = wb;
+    for (const [p, v] of pairs) book = updateSheet(book, s, (sh) => putCell(sh, p.r, p.c, (old) => ({ col: p.c, value: fromScalar(v), style: old?.style ?? 0 })));
+    return new Calc(book);
+  };
+  const results: { r: number; c: number; v: ReturnType<typeof raw> }[] = [];
+  for (let r = area.r1; r <= area.r2; r++)
+    for (let c = area.c1; c <= area.c2; c++) {
+      let v: ReturnType<typeof raw> = null;
+      if (dt.dt2D && in1 && in2) v = withInputs([[in1, raw(area.r1 - 1, c)], [in2, raw(r, area.c1 - 1)]]).cell(s, area.r1 - 1, area.c1 - 1);
+      else if (dt.dtr && in1) v = withInputs([[in1, raw(area.r1 - 1, c)]]).cell(s, r, area.c1 - 1);
+      else if (in1) v = withInputs([[in1, raw(r, area.c1 - 1)]]).cell(s, area.r1 - 1, c);
+      results.push({ r, c, v });
+    }
+  return updateSheet(wb, s, (sh) => {
+    let x = sh;
+    for (const { r, c, v } of results) x = putCell(x, r, c, (old) => ({ ...(old ?? { col: c, style: 0 }), col: c, value: fromScalar(v), sst: undefined }));
+    return x;
+  });
+}
+
+/** 통합 문서의 모든 데이터 표를 다시 계산 */
+export function computeDataTables(wb: Workbook): Workbook {
+  let out = wb;
+  wb.sheets.forEach((sh, s) => {
+    for (const row of sh.rows) for (const cell of row.cells) if (cell.dataTable) out = fillDataTable(out, s, cell);
+  });
+  return out;
+}

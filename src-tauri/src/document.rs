@@ -53,7 +53,8 @@ impl Format {
             "hwpx" => Self::Hwpx,
             "docx" => Self::Docx,
             "doc" => Self::Doc,
-            "xlsx" => Self::Xlsx,
+            // 매크로 사용 통합 문서 · 서식 파일도 같은 SpreadsheetML 패키지
+            "xlsx" | "xlsm" | "xltx" | "xltm" => Self::Xlsx,
             "xls" => Self::Xls,
             "pptx" => Self::Pptx,
             "ppt" => Self::Ppt,

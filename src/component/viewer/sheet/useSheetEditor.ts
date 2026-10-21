@@ -60,6 +60,13 @@ export function useSheetEditor(initial: Workbook, normalize?: (wb: Workbook) => 
     if (nextSel) setSel(nextSel);
   }, []);
 
+  /** 보기 설정 바꾸기 (눈금선 · 배율 · 수식 보기 등): 되돌리기 기록은 남기지 않는다 */
+  const view = useCallback((fn: (wb: Workbook, sheet: number) => Workbook) => {
+    const { wb: cur, sheet: s } = state.current;
+    const next = fn(cur, s);
+    if (next !== cur) setWb(next);
+  }, []);
+
   const undo = useCallback(() => {
     const prev = undoStack.current.pop();
     if (!prev) return;
@@ -92,6 +99,7 @@ export function useSheetEditor(initial: Workbook, normalize?: (wb: Workbook) => 
     sel,
     setSel,
     apply,
+    view,
     undo,
     redo,
     canUndo: undoStack.current.length > 0,

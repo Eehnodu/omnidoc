@@ -424,7 +424,7 @@ fn mutate_xlsx(wb: &mut crate::workbook::Workbook, seed: u64, count: usize) {
                     }
                 };
                 let cells = &mut sheet.rows[i].cells;
-                let cell = XCell { col: c, value, formula, array: None, style, sst: None, rich: None };
+                let cell = XCell { col: c, value, formula, array: None, style, sst: None, rich: None, data_table: None };
                 match cells.binary_search_by_key(&c, |x| x.col) {
                     Ok(k) => cells[k] = cell,
                     Err(k) => cells.insert(k, cell),

@@ -79,13 +79,23 @@ async fn read_xlsx_document(path: PathBuf) -> Result<workbook::Workbook, String>
     .map_err(|e| e.to_string())?
 }
 
+/// 새 통합 문서 (빈 시트 하나). 저장할 때는 이 빈 패키지 위에 쓴다.
+#[tauri::command]
+fn new_xlsx_document() -> Result<workbook::Workbook, String> {
+    let bytes = formats::xlsx_write::blank_xlsx();
+    let mut wb = formats::xlsx::read_from(std::io::Cursor::new(bytes.clone()))?;
+    wb.source = Some(packages::keep(bytes));
+    Ok(wb)
+}
+
 /// 고친 통합 문서를 XLSX로 저장한다. 원본에서 고치지 않은 부분은 그대로 옮긴다.
 #[tauri::command]
 async fn save_xlsx_document(workbook: workbook::Workbook, path: PathBuf) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let id = workbook.source.ok_or("이 문서는 저장할 수 없습니다.")?;
         let original = packages::get(id).ok_or("원본 문서를 다시 열어 주세요. (열어 둔 지 오래되어 원본을 비웠습니다)")?;
-        let bytes = formats::xlsx_write::write(&original, &workbook)?;
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("xlsx").to_string();
+        let bytes = formats::xlsx_write::write_as(&original, &workbook, &ext)?;
         write_atomically(&path, &bytes)
     })
     .await
@@ -241,6 +251,7 @@ pub fn run() {
             save_hwpx_document,
             save_hwp_document,
             read_xlsx_document,
+            new_xlsx_document,
             save_xlsx_document,
             save_text_file,
             load_image

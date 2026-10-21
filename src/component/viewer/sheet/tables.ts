@@ -335,7 +335,9 @@ export function createTable(wb: Workbook, s: number, input: Range, header: boole
   columns.forEach((n, i) => {
     if (shownText(book, book.sheets[s], rg.r1, rg.c1 + i) !== n) book = setInput(book, s, rg.r1, rg.c1 + i, n);
   });
-  const table: SheetTable = { name: newTableName(book), range: rg, header: true, style, bandedRows: true, columns, filter: true };
+  // 표 번호: 통합 문서에서 가장 큰 번호 + 1 (슬라이서 캐시가 이 번호로 가리킨다)
+  const id = Math.max(0, ...book.sheets.flatMap((x) => x.tables?.map((tt) => tt.id ?? 0) ?? [])) + 1;
+  const table: SheetTable = { name: newTableName(book), id, range: rg, header: true, style, bandedRows: true, columns, filter: true };
   // 표와 겹치는 시트 자동 필터는 뗀다 (표가 제 필터를 가진다)
   const af = book.sheets[s].autoFilter;
   const overlap = af && !(af.range.r2 < rg.r1 || af.range.r1 > rg.r2 || af.range.c2 < rg.c1 || af.range.c1 > rg.c2);
@@ -440,7 +442,7 @@ export function filterTable(wb: Workbook, s: number, name: string, col: number, 
     const rows = sh.rows.map((row) => (row.index >= r1 && row.index <= r2 ? { ...row, hidden: hide.has(row.index) || undefined } : row));
     for (const r of hide) if (!have.has(r)) rows.push({ index: r, hidden: true, cells: [] });
     rows.sort((a, b) => a.index - b.index);
-    return { ...sh, rows, tables: (sh.tables ?? []).map((x) => (x.name === name ? { ...x, filterColumns } : x)) };
+    return { ...sh, rows, tables: (sh.tables ?? []).map((x) => (x.name === name ? { ...x, filterColumns, filtersEdited: true } : x)) };
   });
 }
 

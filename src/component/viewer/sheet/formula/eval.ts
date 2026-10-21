@@ -5,6 +5,7 @@
 import { dateToSerial, formatNumber, serialToParts } from "../numfmt";
 import { Node, parse, RefTok } from "./parse";
 import { parseSpec, resolveSpec, TableArea } from "./structured";
+import { EtsModel, etsConfint, etsForecast, etsStat, fitEts, regularize } from "./ets";
 
 export interface Err {
   e: string;
@@ -41,6 +42,8 @@ export interface EvalHost {
   now(): number;
   /** 표 (이름으로, 이름이 없으면 그 칸이 든 표) */
   table?(name: string | undefined, sheet: number, row: number, col: number): TableArea | null;
+  /** SUBTOTAL · AGGREGATE 가 건너뛸 칸인지: 부분합 수식 · 숨긴 행 · 필터로 거른 행 */
+  cellInfo?(sheet: number, row: number, col: number): { subtotal: boolean; hidden: boolean; filtered: boolean };
 }
 
 export const isErr = (v: unknown): v is Err => typeof v === "object" && v !== null && "e" in v;
@@ -58,6 +61,8 @@ export interface Area {
 class Ctx {
   /** LET으로 정한 이름들 */
   locals: Map<string, Val> | null = null;
+  /** SUBTOTAL · AGGREGATE 계산 중: 건너뛸 칸 (부분합 수식 · 필터로 거른 행 · 숨긴 행 · 오류) */
+  skip: { subtotal: boolean; hidden: boolean; errors?: boolean } | null = null;
 
   constructor(
     public host: EvalHost,
@@ -121,7 +126,17 @@ class Ctx {
     const m: Scalar[][] = [];
     for (let r = a.r1; r <= r2; r++) {
       const row: Scalar[] = [];
-      for (let c = a.c1; c <= c2; c++) row.push(this.host.cell(a.sheet, r, c));
+      for (let c = a.c1; c <= c2; c++) {
+        if (this.skip && this.host.cellInfo) {
+          const info = this.host.cellInfo(a.sheet, r, c);
+          if ((this.skip.subtotal && info.subtotal) || info.filtered || (this.skip.hidden && info.hidden)) {
+            row.push(null);
+            continue;
+          }
+        }
+        const v = this.host.cell(a.sheet, r, c);
+        row.push(this.skip?.errors && isErr(v) ? null : v);
+      }
       m.push(row);
     }
     return { m };
@@ -543,6 +558,44 @@ function dateParts(ctx: Ctx, n: Node): number[] | Err {
 
 const KNOWN_UNSUPPORTED = new Set(["GETPIVOTDATA", "CELL", "INFO", "HYPERLINK_DUMMY"]);
 
+/** AGGREGATE 계산 (옵션에 따라 ctx.skip 을 정한 뒤) */
+function aggregateCall(args: Node[], ctx: Ctx, code: number): Val {
+  const refs = code <= 13 ? args.slice(2) : args.slice(2, 3);
+  const nums: number[] = [];
+  for (const { v } of ctx.values(refs)) {
+    if (isErr(v)) return v;
+    if (typeof v === "number") nums.push(v);
+  }
+  const kinds: Record<number, string> = { 1: "AVERAGE", 2: "COUNT", 3: "COUNTA", 4: "MAX", 5: "MIN", 6: "PRODUCT", 7: "STDEV", 8: "STDEVP", 9: "SUM", 10: "VAR", 11: "VARP", 12: "MEDIAN", 13: "MODE" };
+  const k = code;
+  if (k === 2) return nums.length;
+  if (k === 3) return ctx.values(refs).filter(({ v }) => v !== null && v !== "" && !isErr(v)).length;
+  if (k === 13) {
+    const counts = new Map<number, number>();
+    let best: number | null = null;
+    let bestN = 1;
+    for (const x of nums) {
+      const c = (counts.get(x) ?? 0) + 1;
+      counts.set(x, c);
+      if (c > bestN) {
+        best = x;
+        bestN = c;
+      }
+    }
+    return best ?? ERR.na;
+  }
+  if (kinds[k]) return aggregate(nums, kinds[k]);
+  const kk = args[3] ? argNum(ctx, args[3]) : ERR.value;
+  if (isErr(kk)) return kk;
+  if (k === 14) return [...nums].sort((a, b) => b - a)[Math.ceil(kk) - 1] ?? ERR.num;
+  if (k === 15) return [...nums].sort((a, b) => a - b)[Math.ceil(kk) - 1] ?? ERR.num;
+  if (k === 16) return percentileInc(nums, kk);
+  if (k === 17) return percentileInc(nums, kk / 4);
+  if (k === 18) return percentileExc(nums, kk);
+  if (k === 19) return percentileExc(nums, kk / 4);
+  return ERR.value;
+}
+
 export const FUNCTIONS: Record<string, Fn> = {
   SUM: agg("SUM"),
   AVERAGE: agg("AVERAGE"),
@@ -593,10 +646,17 @@ export const FUNCTIONS: Record<string, Fn> = {
     if (isErr(code)) return code;
     const kinds: Record<number, string> = { 1: "AVERAGE", 2: "COUNT", 3: "COUNTA", 4: "MAX", 5: "MIN", 6: "PRODUCT", 7: "STDEV", 8: "STDEVP", 9: "SUM", 10: "VAR", 11: "VARP" };
     const kind = kinds[code % 100];
-    if (!kind) return ERR.value;
-    if (kind === "COUNTA") return FUNCTIONS.COUNTA(args.slice(1), ctx);
-    if (kind === "COUNT") return FUNCTIONS.COUNT(args.slice(1), ctx);
-    return agg(kind)(args.slice(1), ctx);
+    if (!kind || code < 1 || (code > 11 && code < 101) || code > 111) return ERR.value;
+    // 다른 부분합 · 필터로 거른 행은 늘 빼고, 101~111 은 숨긴 행도 뺀다
+    const before = ctx.skip;
+    ctx.skip = { subtotal: true, hidden: code > 100 };
+    try {
+      if (kind === "COUNTA") return FUNCTIONS.COUNTA(args.slice(1), ctx);
+      if (kind === "COUNT") return FUNCTIONS.COUNT(args.slice(1), ctx);
+      return agg(kind)(args.slice(1), ctx);
+    } finally {
+      ctx.skip = before;
+    }
   },
   SUMIF: (args, ctx) => {
     const mask = matchMask(ctx, [args[0], args[1]]);
@@ -1298,6 +1358,23 @@ function pairs(ctx: Ctx, a: Node, b: Node): [number[], number[]] | Err {
 
 const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
 
+/** FORECAST.ETS 계열 공통: 값 · 타임라인 → 고른 간격 값과 맞춘 모형 */
+function etsFit(ctx: Ctx, valuesNode: Node, timelineNode: Node, seasonNode?: Node, completionNode?: Node, aggregationNode?: Node): { model: EtsModel; reg: { values: number[]; step: number; start: number } } | Err {
+  const p = pairs(ctx, timelineNode, valuesNode);
+  if (isErr(p)) return p;
+  const completion = optNum(ctx, completionNode, 1);
+  const aggregation = optNum(ctx, aggregationNode, 1);
+  const season = seasonNode && seasonNode.k !== "missing" ? toNum(ctx.scalar(seasonNode)) : undefined;
+  if (isErr(completion)) return completion;
+  if (isErr(aggregation)) return aggregation;
+  if (isErr(season)) return season;
+  const reg = regularize(p[0], p[1], completion, aggregation);
+  if (typeof reg === "string") return { e: reg };
+  const model = fitEts(reg.values, season);
+  if (typeof model === "string") return { e: model };
+  return { model, reg };
+}
+
 function regression(xs: number[], ys: number[]) {
   const mx = mean(xs);
   const my = mean(ys);
@@ -1586,22 +1663,18 @@ Object.assign(FUNCTIONS, {
   AGGREGATE: (args, ctx) => {
     const code = argNum(ctx, args[0]);
     if (isErr(code)) return code;
-    // 오류 값은 건너뛴다 (옵션 6 등 대부분의 쓰임)
-    const nums: number[] = [];
-    for (const { v } of ctx.values(args.slice(2, 3))) if (typeof v === "number") nums.push(v);
-    const kinds: Record<number, string> = { 1: "AVERAGE", 2: "COUNT", 3: "COUNTA", 4: "MAX", 5: "MIN", 6: "PRODUCT", 7: "STDEV", 8: "STDEVP", 9: "SUM", 10: "VAR", 11: "VARP", 12: "MEDIAN" };
-    const k = Math.trunc(code);
-    if (k === 3) return ctx.values(args.slice(2, 3)).filter(({ v }) => v !== null && v !== "" && !isErr(v)).length;
-    if (kinds[k]) return aggregate(nums, kinds[k]);
-    const kk = args[3] ? argNum(ctx, args[3]) : ERR.value;
-    if (isErr(kk)) return kk;
-    if (k === 14) return [...nums].sort((a, b) => b - a)[Math.ceil(kk) - 1] ?? ERR.num;
-    if (k === 15) return [...nums].sort((a, b) => a - b)[Math.ceil(kk) - 1] ?? ERR.num;
-    if (k === 16) return percentileInc(nums, kk);
-    if (k === 17) return percentileInc(nums, kk / 4);
-    if (k === 18) return percentileExc(nums, kk);
-    if (k === 19) return percentileExc(nums, kk / 4);
-    return ERR.value;
+    // 옵션: 0~3 부분합 · AGGREGATE 빼기, 1 · 3 · 5 · 7 숨긴 행 빼기, 2 · 3 · 6 · 7 오류 빼기
+    const opt = args[1] && args[1].k !== "missing" ? argNum(ctx, args[1]) : 0;
+    if (isErr(opt)) return opt;
+    const o = Math.trunc(opt);
+    if (o < 0 || o > 7) return ERR.value;
+    const before = ctx.skip;
+    ctx.skip = { subtotal: o <= 3, hidden: o % 2 === 1, errors: [2, 3, 6, 7].includes(o) };
+    try {
+      return aggregateCall(args, ctx, Math.trunc(code));
+    } finally {
+      ctx.skip = before;
+    }
   },
   // ── 통계 ──
   MODE: (args, ctx) => FUNCTIONS["MODE.SNGL"](args, ctx),
@@ -1765,6 +1838,39 @@ Object.assign(FUNCTIONS, {
     return r.sxx ? r.my - (r.sxy / r.sxx) * r.mx : ERR.div0;
   },
   FORECAST: (args, ctx) => FUNCTIONS["FORECAST.LINEAR"](args, ctx),
+  "FORECAST.ETS": (args, ctx) => {
+    const target = argNum(ctx, args[0]);
+    if (isErr(target)) return target;
+    const fit = etsFit(ctx, args[1], args[2], args[3], args[4], args[5]);
+    if (isErr(fit)) return fit;
+    const { model, reg } = fit;
+    if (target < reg.start) return ERR.num;
+    return etsForecast(model, (target - (reg.start + (reg.values.length - 1) * reg.step)) / reg.step);
+  },
+  "FORECAST.ETS.CONFINT": (args, ctx) => {
+    const target = argNum(ctx, args[0]);
+    if (isErr(target)) return target;
+    const conf = optNum(ctx, args[3], 0.95);
+    if (isErr(conf)) return conf;
+    if (conf <= 0 || conf >= 1) return ERR.num;
+    const fit = etsFit(ctx, args[1], args[2], args[4], args[5], args[6]);
+    if (isErr(fit)) return fit;
+    const { model, reg } = fit;
+    const h = (target - (reg.start + (reg.values.length - 1) * reg.step)) / reg.step;
+    return etsConfint(model, Math.max(1, h), normInv((1 + conf) / 2));
+  },
+  "FORECAST.ETS.SEASONALITY": (args, ctx) => {
+    const fit = etsFit(ctx, args[0], args[1], undefined, args[2], args[3]);
+    return isErr(fit) ? fit : fit.model.season;
+  },
+  "FORECAST.ETS.STAT": (args, ctx) => {
+    const kind = argNum(ctx, args[2]);
+    if (isErr(kind)) return kind;
+    const fit = etsFit(ctx, args[0], args[1], args[3], args[4], args[5]);
+    if (isErr(fit)) return fit;
+    const v = etsStat(fit.model, Math.trunc(kind), fit.reg.step);
+    return typeof v === "string" ? { e: v } : v;
+  },
   "FORECAST.LINEAR": (args, ctx) => {
     const x = argNum(ctx, args[0]);
     if (isErr(x)) return x;
@@ -2509,4 +2615,9 @@ export function evaluate(formula: string, host: EvalHost, sheet: number, row: nu
   const v = ctx.eval(node);
   if (isMatrix(v)) return implicit(v, node, ctx);
   return v;
+}
+
+/** 식 나무 한 조각을 계산한다 (수식 계산 대화 상자: 한 단계씩) */
+export function evaluateNode(node: Node, host: EvalHost, sheet: number, row: number, col: number): Val {
+  return new Ctx(host, sheet, row, col).eval(node);
 }

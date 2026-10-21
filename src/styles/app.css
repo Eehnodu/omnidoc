@@ -497,3 +497,10 @@ kbd {
 .statusbar > span:last-child {
   color: var(--text-tertiary);
 }
+
+.empty__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}

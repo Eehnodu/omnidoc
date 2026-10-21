@@ -702,3 +702,307 @@
     line-height: 1.2;
   }
 }
+
+/* 오류 검사: 왼쪽 위 녹색 삼각형 */
+.sg-err-mark {
+  position: absolute;
+  width: 0;
+  height: 0;
+  border-top: 6px solid #1e8e3e;
+  border-right: 6px solid transparent;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* 추적 화살표 */
+.sg-trace {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 3;
+}
+
+/* ───────── 쪽 (인쇄 · 페이지 레이아웃 보기) ───────── */
+.sheet-paper {
+  position: relative;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: #ffffff;
+  color: #000000;
+  break-after: page;
+  page-break-after: always;
+}
+
+.sheet-paper:last-child {
+  break-after: auto;
+  page-break-after: auto;
+}
+
+.sheet-paper__body {
+  position: absolute;
+  display: flex;
+  overflow: hidden;
+}
+
+.sheet-paper table {
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.sheet-paper td {
+  padding: 0 2px;
+  overflow: hidden;
+  line-height: 1.2;
+}
+
+.sheet-paper__heads td,
+.sheet-paper__rowhead {
+  border: 0.5px solid #b0b0b0;
+  background: #f0f0f0;
+  color: #333333;
+  font-size: 9pt;
+  text-align: center !important;
+}
+
+.sheet-paper__hf {
+  position: absolute;
+  right: 0.7in;
+  left: 0.7in;
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 8px;
+  font: 10pt "Malgun Gothic", sans-serif;
+  white-space: pre-wrap;
+}
+
+.sheet-layout-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  min-height: 0;
+  overflow: auto;
+  padding: 20px;
+  background: var(--bg-sunken, #e6e6e6);
+}
+
+.sheet-paper--screen {
+  flex: none;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+}
+
+.sheet-paper__no {
+  position: absolute;
+  right: 8px;
+  bottom: 4px;
+  color: #9a9a9a;
+  font-size: 11px;
+}
+
+.sheet-paper__empty {
+  padding: 40px;
+  color: var(--text-secondary, #666666);
+}
+
+/* ───────── 창 나누기 · 셀 없는 시트 ───────── */
+.sheet-panes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sheet-panes__row {
+  display: flex;
+  min-height: 0;
+}
+
+.sheet-panes__row > .sheet-grid {
+  flex: 1;
+  min-width: 0;
+}
+
+.sheet-pane {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sheet-split-bar {
+  flex: none;
+  background: #c8c8c8;
+}
+
+.sheet-split-bar--h {
+  height: 5px;
+  cursor: row-resize;
+}
+
+.sheet-split-bar--v {
+  width: 5px;
+  cursor: col-resize;
+}
+
+.sheet-kind {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 16px;
+  background: #ffffff;
+  color: #444444;
+}
+
+.sheet-kind__chart {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* ───────── 도형 · 텍스트 상자 ───────── */
+.sg-shape {
+  position: absolute;
+  z-index: 4;
+  cursor: move;
+}
+
+.sg-shape__text,
+.sg-shape__edit {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 4px 7px;
+  overflow: hidden;
+  font-family: "Malgun Gothic", sans-serif;
+  line-height: 1.25;
+  white-space: pre-wrap;
+  word-break: break-word;
+  pointer-events: none;
+}
+
+.sg-shape__edit {
+  display: block;
+  border: 1px dashed #7a7a7a;
+  background: transparent;
+  outline: none;
+  resize: none;
+  cursor: text;
+  pointer-events: auto;
+}
+
+.sg-sel--extra {
+  background: rgba(33, 115, 70, 0.12);
+}
+
+/* 스레드 메모 표시 (보라) */
+.sg-thread-mark {
+  position: absolute;
+  width: 0;
+  height: 0;
+  border-left: 8px solid transparent;
+  border-top: 8px solid #7b3fe4;
+  pointer-events: none;
+}
+
+.sg-thread-mark.is-done {
+  border-top-color: #b9a6dd;
+}
+
+.sg-note--thread {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-color: #b9a6dd;
+  background: #ffffff;
+}
+
+.sg-note--thread div {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 슬라이서 */
+.sg-slicer {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid #b7b7b7;
+  border-radius: 3px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+  font: 12px "맑은 고딕", "Malgun Gothic", sans-serif;
+  cursor: move;
+}
+
+.sg-slicer__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-bottom: 1px solid #e3e3e3;
+  font-weight: 700;
+}
+
+.sg-slicer__head span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sg-slicer__head button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid #cfcfcf;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #c00000;
+  cursor: pointer;
+}
+
+.sg-slicer__head button:disabled {
+  color: #c8c8c8;
+  cursor: default;
+}
+
+.sg-slicer__items {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: 4px;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.sg-slicer__item {
+  height: 24px;
+  overflow: hidden;
+  padding: 0 6px;
+  border: 1px solid #d0d0d0;
+  border-radius: 2px;
+  color: #222222;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sg-slicer__item.is-empty {
+  color: #a0a0a0;
+}
+
+.sg-slicer__note {
+  color: #777777;
+}

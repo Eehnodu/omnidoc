@@ -17,6 +17,7 @@ pub mod hwpx_write;
 pub mod legacy;
 pub mod xlsx;
 pub mod xlsx_write;
+pub mod vba;
 #[cfg(test)]
 mod edit_fuzz;
 

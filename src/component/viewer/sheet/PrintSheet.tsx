@@ -1,13 +1,12 @@
-import { CSSProperties, ReactNode, useEffect, useRef } from "react";
+import { CSSProperties, ReactNode, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Sheet, Workbook } from "../../../types/sheet";
 import { CondEval } from "./conditional";
-import { Calc, colPx, digitWidth, extent, getCell, mergeAt, rowPx } from "./model";
+import { Calc, colPx, digitWidth, getCell, mergeAt, rowPx } from "./model";
 import { formatValue } from "./numfmt";
 import { fontCss } from "./SheetGrid";
-import { printName } from "./editing";
-import { PAPERS } from "./EditDialogs";
-import { parseRangeName } from "./model";
+import { colLetters } from "./formula/parse";
+import { HfRun, layoutPages, PageLayout, parseHeaderFooter, PrintPage } from "./pages";
 
 const EDGE: Record<string, string> = {
   thin: "1px solid",
@@ -19,30 +18,151 @@ const EDGE: Record<string, string> = {
   double: "3px double",
 };
 
-/** 시트 인쇄: 인쇄 영역(없으면 쓰는 범위)을 표로 그려 인쇄하고 닫는다.
- *  페이지 설정(용지 · 방향 · 여백 · 배율 · 한 페이지에 맞추기 · 반복할 행 · 눈금선 · 가운데)을 따르고, 설정이 없으면 용지 너비에 맞춘다. */
-export default function PrintSheet({ wb, sheet, sheetIndex, onDone }: { wb: Workbook; sheet: Sheet; sheetIndex: number; onDone: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
+interface PagesProps {
+  wb: Workbook;
+  sheet: Sheet;
+  sheetIndex: number;
+  /** 파일 이름 · 경로 (머리글 &F · &Z) */
+  file?: string;
+  path?: string;
+  /** 페이지 레이아웃 보기: 화면에 쪽들을 늘어놓는다 */
+  screen?: boolean;
+}
+
+/** 머리글 · 바닥글 한 줄 (왼쪽 · 가운데 · 오른쪽) */
+function HfLine({ code, page, pages, ctx, top, margin }: { code?: string; page: number; pages: number; ctx: { sheet: string; file: string; path: string }; top: boolean; margin: number }) {
+  if (!code) return null;
+  const parts = parseHeaderFooter(code, { page, pages, sheet: ctx.sheet, file: ctx.file, path: ctx.path, date: new Date() });
+  const runs = (list: HfRun[]) =>
+    list.map((r, i) => (
+      <span key={i} style={{ fontWeight: r.bold ? 700 : undefined, fontStyle: r.italic ? "italic" : undefined, textDecoration: [r.underline && "underline", r.strike && "line-through"].filter(Boolean).join(" ") || undefined, fontSize: r.size ? `${r.size}pt` : undefined, fontFamily: r.font, color: r.color }}>
+        {r.text}
+      </span>
+    ));
+  return (
+    <div className="sheet-paper__hf" style={top ? { top: `${margin}in` } : { bottom: `${margin}in` }}>
+      <span style={{ textAlign: "left" }}>{runs(parts.left)}</span>
+      <span style={{ textAlign: "center" }}>{runs(parts.center)}</span>
+      <span style={{ textAlign: "right" }}>{runs(parts.right)}</span>
+    </div>
+  );
+}
+
+/** 쪽들 (인쇄 · 페이지 레이아웃 보기 공용) */
+export function SheetPages({ wb, sheet, sheetIndex, file = "", path = "", screen }: PagesProps) {
+  const layout = useMemo(() => layoutPages(wb, sheetIndex), [wb, sheetIndex]);
+  const calc = useMemo(() => new Calc(wb), [wb]);
+  const cond = useMemo(() => (sheet.conditional?.length ? new CondEval(sheet, sheetIndex, calc) : null), [sheet, sheetIndex, calc]);
+  if (!layout) return <div className="sheet-paper__empty">인쇄할 내용이 없습니다.</div>;
+  const mdw = digitWidth(wb.defaultFont);
+  const page = layout.page;
+  const total = layout.pages.length;
+  const first = page.firstPage ?? 1;
+  const ctx = { sheet: sheet.name, file, path };
+  const cellTd = (r: number, c: number, rowEnd: number, colEnd: number): ReactNode => {
+    const m = mergeAt(sheet, r, c);
+    if (m && (m.r1 !== r || m.c1 !== c)) return null;
+    const cell = getCell(sheet, r, c);
+    const base = wb.styles[cell?.style ?? 0];
+    const cf = cond?.at(r, c);
+    const st = cf && base ? { ...base, fill: cf.fill ?? base.fill, font: { ...base.font, color: cf.color ?? base.font.color, bold: cf.bold ?? base.font.bold } } : base;
+    const f = cell ? formatValue(cell.value, st?.numFmt ?? "General", wb.date1904) : { text: "" };
+    const text = sheet.hideZeros && cell?.value.t === "number" && cell.value.v === 0 ? "" : f.text;
+    const isNum = cell?.value.t === "number";
+    const align = st?.hAlign === "center" || st?.hAlign === "centerContinuous" ? "center" : st?.hAlign === "right" ? "right" : st?.hAlign === "left" ? "left" : isNum ? "right" : "left";
+    const draft = page.draft;
+    const style: CSSProperties = {
+      ...(draft ? {} : fontCss(st, wb.defaultFont.name)),
+      ...(f.color && !draft ? { color: f.color } : {}),
+      background: draft ? undefined : st?.fill,
+      borderTop: !draft && st?.top ? `${EDGE[st.top.style] ?? "1px solid"} ${st.top.color}` : undefined,
+      borderBottom: !draft && st?.bottom ? `${EDGE[st.bottom.style] ?? "1px solid"} ${st.bottom.color}` : undefined,
+      borderLeft: !draft && st?.left ? `${EDGE[st.left.style] ?? "1px solid"} ${st.left.color}` : undefined,
+      borderRight: !draft && st?.right ? `${EDGE[st.right.style] ?? "1px solid"} ${st.right.color}` : undefined,
+      textAlign: align,
+      verticalAlign: st?.vAlign === "top" ? "top" : st?.vAlign === "center" ? "middle" : "bottom",
+      whiteSpace: st?.wrap ? "pre-wrap" : "pre",
+      ...(page.gridlines ? { outline: "0.5px solid #c8c8c8", outlineOffset: -0.5 } : {}),
+    };
+    return (
+      <td key={c} rowSpan={m ? Math.min(m.r2, rowEnd) - m.r1 + 1 : undefined} colSpan={m ? Math.min(m.c2, colEnd) - m.c1 + 1 : undefined} style={style}>
+        {text}
+      </td>
+    );
+  };
+  const renderPage = (p: PrintPage, k: number) => {
+    const rowsList: number[] = [];
+    const colsList: number[] = [];
+    const tr = layout.titleRows;
+    const tc = layout.titleCols;
+    // 인쇄 제목: 이 쪽 위 · 왼쪽에 다시 (이미 쪽 안에 있으면 그대로)
+    if (tr) for (let r = tr[0]; r <= tr[1]; r++) if (r < p.rows[0]) rowsList.push(r);
+    for (let r = p.rows[0]; r <= p.rows[1]; r++) rowsList.push(r);
+    if (tc) for (let c = tc[0]; c <= tc[1]; c++) if (c < p.cols[0]) colsList.push(c);
+    for (let c = p.cols[0]; c <= p.cols[1]; c++) colsList.push(c);
+    const widths = colsList.map((c) => colPx(sheet, c, mdw));
+    const tableW = widths.reduce((a, b) => a + b, 0) + (page.headings ? 32 : 0);
+    const pageNo = first + p.n - 1;
+    const isFirst = p.n === 1;
+    const even = pageNo % 2 === 0;
+    const header = page.differentFirst && isFirst ? page.firstHeader : page.differentOddEven && even ? page.evenHeader : page.header;
+    const footer = page.differentFirst && isFirst ? page.firstFooter : page.differentOddEven && even ? page.evenFooter : page.footer;
+    const [ml, mr, mt, mb, mh, mf] = layout.margins;
+    return (
+      <div key={k} className={`sheet-paper${screen ? " sheet-paper--screen" : ""}`} style={{ width: `${layout.paperW}in`, height: `${layout.paperH - 0.02}in`, filter: page.blackAndWhite ? "grayscale(1)" : undefined }}>
+        <HfLine code={header} page={pageNo} pages={total + first - 1} ctx={ctx} top margin={mh} />
+        <div
+          className="sheet-paper__body"
+          style={{ left: `${ml}in`, right: `${mr}in`, top: `${mt}in`, bottom: `${mb}in`, justifyContent: page.centerH ? "center" : "flex-start", alignItems: page.centerV ? "center" : "flex-start" }}
+        >
+          <table style={{ zoom: layout.scale, width: tableW } as CSSProperties}>
+            <colgroup>
+              {page.headings && <col style={{ width: 32 }} />}
+              {widths.map((w, i) => (w > 0 ? <col key={i} style={{ width: w }} /> : null))}
+            </colgroup>
+            <tbody>
+              {page.headings && (
+                <tr className="sheet-paper__heads">
+                  <td />
+                  {colsList.map((c, i) => (widths[i] > 0 ? <td key={c}>{colLetters(c)}</td> : null))}
+                </tr>
+              )}
+              {rowsList.map((r) => {
+                const h = rowPx(sheet, r);
+                if (h === 0) return null;
+                const rowEnd = r <= p.rows[1] && r >= p.rows[0] ? p.rows[1] : r;
+                return (
+                  <tr key={r} style={{ height: h }}>
+                    {page.headings && <td className="sheet-paper__rowhead">{r + 1}</td>}
+                    {colsList.map((c, i) => (widths[i] > 0 ? cellTd(r, c, rowEnd, c >= p.cols[0] ? p.cols[1] : c) : null))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <HfLine code={footer} page={pageNo} pages={total + first - 1} ctx={ctx} top={false} margin={mf} />
+        {screen && <span className="sheet-paper__no">{pageNo} 페이지</span>}
+      </div>
+    );
+  };
+  return <>{layout.pages.map(renderPage)}</>;
+}
+
+/** 페이지 레이아웃 보기 (화면) */
+export function PageLayoutView(props: Omit<PagesProps, "screen">) {
+  return (
+    <div className="sheet-layout-view">
+      <SheetPages {...props} screen />
+    </div>
+  );
+}
+
+/** 시트 인쇄: 쪽마다 머리글 · 바닥글 · 인쇄 제목을 붙여 인쇄하고 닫는다 */
+export default function PrintSheet({ wb, sheet, sheetIndex, onDone, file, path }: { wb: Workbook; sheet: Sheet; sheetIndex: number; onDone: () => void; file?: string; path?: string }) {
   const done = useRef(onDone);
   done.current = onDone;
-  const ext = extent(sheet);
-  const area = parseRangeName(printName(wb, sheetIndex, "Print_Area").split(",")[0] ?? "");
-  const rg = area ?? { r1: 0, c1: 0, r2: Math.max(0, ext.rows - 1), c2: Math.max(0, ext.cols - 1) };
-  const titles = /^(\d+):(\d+)$/.exec(printName(wb, sheetIndex, "Print_Titles"));
-  const titleRows = titles ? [Number(titles[1]) - 1, Number(titles[2]) - 1] : null;
-  const mdw = digitWidth(wb.defaultFont);
-  const widths = Array.from({ length: rg.c2 - rg.c1 + 1 }, (_, i) => colPx(sheet, rg.c1 + i, mdw));
-  const total = widths.reduce((a, b) => a + b, 0);
-  const page = sheet.page;
-  const paper = PAPERS.find((x) => x.id === (page?.paper ?? 9)) ?? PAPERS[0];
-  const m = page?.margins ?? [0.7, 0.7, 0.75, 0.75, 0.3, 0.3];
-  // 방향: 설정이 없으면 세로 너비에 안 들어갈 때 가로
-  const portraitUsable = (paper.w - m[0] - m[1]) * 96;
-  const landscape = page?.orientation ? page.orientation === "landscape" : total > portraitUsable;
-  const usable = ((landscape ? paper.h : paper.w) - m[0] - m[1]) * 96;
-  const scale = page && !page.fit && page.scale ? page.scale / 100 : page?.fit && page.fitWidth === 0 ? 1 : Math.min(1, usable / Math.max(1, total));
-  const cssPaper = paper.id === 1 ? "letter" : paper.id === 5 ? "legal" : paper.label.split(" ")[0];
-
+  const layout: PageLayout | null = useMemo(() => layoutPages(wb, sheetIndex), [wb, sheetIndex]);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -59,66 +179,10 @@ export default function PrintSheet({ wb, sheet, sheetIndex, onDone }: { wb: Work
       cancelled = true;
     };
   }, []);
-
-  const calc = new Calc(wb);
-  const cond = sheet.conditional?.length ? new CondEval(sheet, sheetIndex, calc) : null;
-  const rows: ReactNode[] = [];
-  const head: ReactNode[] = [];
-  const rowList = [...(titleRows ? Array.from({ length: titleRows[1] - titleRows[0] + 1 }, (_, i) => titleRows[0] + i).filter((r) => r < rg.r1 || r > rg.r2) : []), ...Array.from({ length: rg.r2 - rg.r1 + 1 }, (_, i) => rg.r1 + i)];
-  for (const r of rowList) {
-    const h = rowPx(sheet, r);
-    if (h === 0) continue;
-    const cells: ReactNode[] = [];
-    for (let c = rg.c1; c <= rg.c2; c++) {
-      if (widths[c - rg.c1] === 0) continue;
-      const m = mergeAt(sheet, r, c);
-      if (m && (m.r1 !== r || m.c1 !== c)) continue;
-      const cell = getCell(sheet, r, c);
-      const base = wb.styles[cell?.style ?? 0];
-      const cf = cond?.at(r, c);
-      const st = cf && base ? { ...base, fill: cf.fill ?? base.fill, font: { ...base.font, color: cf.color ?? base.font.color, bold: cf.bold ?? base.font.bold } } : base;
-      const f = cell ? formatValue(cell.value, st?.numFmt ?? "General", wb.date1904) : { text: "" };
-      const isNum = cell?.value.t === "number";
-      const align = st?.hAlign === "center" || st?.hAlign === "centerContinuous" ? "center" : st?.hAlign === "right" ? "right" : st?.hAlign === "left" ? "left" : isNum ? "right" : "left";
-      const style: CSSProperties = {
-        ...fontCss(st, wb.defaultFont.name),
-        ...(f.color ? { color: f.color } : {}),
-        background: st?.fill,
-        borderTop: st?.top ? `${EDGE[st.top.style] ?? "1px solid"} ${st.top.color}` : undefined,
-        borderBottom: st?.bottom ? `${EDGE[st.bottom.style] ?? "1px solid"} ${st.bottom.color}` : undefined,
-        borderLeft: st?.left ? `${EDGE[st.left.style] ?? "1px solid"} ${st.left.color}` : undefined,
-        borderRight: st?.right ? `${EDGE[st.right.style] ?? "1px solid"} ${st.right.color}` : undefined,
-        textAlign: align,
-        verticalAlign: st?.vAlign === "top" ? "top" : st?.vAlign === "center" ? "middle" : "bottom",
-        whiteSpace: st?.wrap ? "pre-wrap" : "pre",
-        ...(page?.gridlines ? { outline: "0.5px solid #c8c8c8", outlineOffset: -0.5 } : {}),
-      };
-      cells.push(
-        <td key={c} rowSpan={m ? m.r2 - m.r1 + 1 : undefined} colSpan={m ? m.c2 - m.c1 + 1 : undefined} style={style}>
-          {f.text}
-        </td>,
-      );
-    }
-    const tr = (
-      <tr key={r} style={{ height: h }}>
-        {cells}
-      </tr>
-    );
-    // 반복할 행은 머리 부분(쪽마다 다시 찍힌다)에
-    if (titleRows && r >= titleRows[0] && r <= titleRows[1]) head.push(tr);
-    else rows.push(tr);
-  }
-
   return createPortal(
-    <div ref={ref} className="print-root sheet-print" aria-hidden>
-      <style>{`@page { size: ${cssPaper} ${landscape ? "landscape" : "portrait"}; margin: ${m[2]}in ${m[1]}in ${m[3]}in ${m[0]}in; }`}</style>
-      <table style={{ zoom: scale, width: total, margin: page?.centerH ? "0 auto" : undefined } as CSSProperties}>
-        <colgroup>
-          {widths.map((w, c) => (w > 0 ? <col key={c} style={{ width: w }} /> : null))}
-        </colgroup>
-        {head.length > 0 && <thead>{head}</thead>}
-        <tbody>{rows}</tbody>
-      </table>
+    <div className="print-root sheet-print" aria-hidden>
+      <style>{`@page { size: ${layout?.css ?? "A4"} ${layout?.landscape ? "landscape" : "portrait"}; margin: 0; }`}</style>
+      <SheetPages wb={wb} sheet={sheet} sheetIndex={sheetIndex} file={file} path={path} />
     </div>,
     document.body,
   );

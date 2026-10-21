@@ -73,6 +73,7 @@ fn main() {
   },
   "샘플.hwpx": { format: "hwpx", size: 9_288 },
   "매출.xlsx": { format: "xlsx", size: 11_046 },
+  "매크로.xlsm": { format: "xlsx", size: 24_576 },
   "사업계획서.hwp": { format: "hwp", size: 482_304 },
   "분기보고.pptx": { format: "pptx", size: 3_211_776 },
 };
@@ -91,6 +92,35 @@ const KIND: Record<Format, DocumentInfo["kind"]> = {
   ppt: "slide",
   pdf: "pdf",
 };
+
+const MOCK_MACROS = [
+  { name: "ThisWorkbook", kind: "document", code: `Option Explicit
+
+Private Sub Workbook_Open()
+    ' 열 때 첫 시트로
+    Worksheets(1).Activate
+End Sub`, procs: [{ name: "Workbook_Open", kind: "sub", public: false, runnable: false }] },
+  {
+    name: "Module1",
+    kind: "standard",
+    code: `Option Explicit
+
+Sub 합계구하기()
+    Dim r As Long
+    r = Range("A1").CurrentRegion.Rows.Count
+    Range("H1").Value = "합계"  ' 머리글
+    Range("H2").Formula = "=SUM(F2:F" & r & ")"
+End Sub
+
+Public Function 부가세(금액 As Double) As Double
+    부가세 = 금액 * 0.1
+End Function`,
+    procs: [
+      { name: "합계구하기", kind: "sub", public: true, runnable: true },
+      { name: "부가세", kind: "function", public: true, runnable: false },
+    ],
+  },
+];
 
 const names = Object.keys(SAMPLES);
 let pickIndex = 0;
@@ -122,9 +152,20 @@ export function installMockTauri() {
           // test_file/sample.hwpx 를 Rust 파서로 읽은 결과 (cargo test export_preview_fixture -- --ignored)
           // 실제 앱처럼 원본 보관 번호를 붙여 저장 흐름도 확인할 수 있게 한다
           return import("./sample-hwpx.json").then((m) => ({ ...m.default, source: 1 }));
+        case "new_xlsx_document":
+          return {
+            sheets: [{ name: "Sheet1", part: "xl/worksheets/sheet1.xml", sheetId: 1, rows: [], cols: [], defaultColWidth: 8.43, defaultRowHeight: 16.5, merges: [], showGrid: true }],
+            styles: [{ font: { name: "맑은 고딕", size: 11 }, indent: 0, rotation: 0, numFmt: "General" }],
+            originalStyles: 1,
+            active: 0,
+            defaultFont: { name: "맑은 고딕", size: 11 },
+            images: {},
+            source: 3,
+          };
         case "read_xlsx_document":
           // test_file/sample.xlsx 를 Rust 파서로 읽은 결과 (cargo test xlsx::tests::export_preview_fixture -- --ignored)
-          return import("./sample-xlsx.json").then((m) => m.default);
+          // 매크로.xlsm 은 같은 내용에 VBA 모듈을 붙여 매크로 대화 상자를 확인한다
+          return import("./sample-xlsx.json").then((m) => (String(args?.path).endsWith(".xlsm") ? { ...m.default, macros: MOCK_MACROS } : m.default));
         case "load_image": {
           // 브라우저 미리보기: 그러데이션 그림을 만들어 돌려준다
           const canvas = document.createElement("canvas");

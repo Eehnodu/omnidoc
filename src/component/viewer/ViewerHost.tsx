@@ -17,25 +17,28 @@ interface Props {
   onModified?: (modified: boolean) => void;
   /** 다른 이름으로 저장한 뒤 그 파일로 다시 열기 */
   onReopen?: (path: string) => void;
+  /** 새 통합 문서 */
+  onNew?: () => void;
 }
 
 /** 포맷에 맞는 뷰어를 고른다. 그리기 오류는 뷰어 안에서 막는다. */
 export default function ViewerHost(props: Props) {
   return (
-    <ViewerBoundary key={props.doc.path}>
+    <ViewerBoundary key={props.doc.path || props.doc.name}>
       <PickViewer {...props} />
     </ViewerBoundary>
   );
 }
 
-function PickViewer({ doc, onStatus, onModified, onReopen }: Props) {
+function PickViewer({ doc, onStatus, onModified, onReopen, onNew }: Props) {
   switch (doc.format) {
     case "txt":
       return <TextViewer key={doc.path} doc={doc} onStatus={onStatus} />;
     case "md":
       return <MarkdownViewer key={doc.path} doc={doc} onStatus={onStatus} />;
     case "csv":
-      return <CsvViewer key={doc.path} doc={doc} onStatus={onStatus} />;
+      // CSV 도 Excel 처럼 통합 문서로 열어 고치고, 저장하면 다시 CSV 로 (아주 큰 파일은 읽기 전용 보기)
+      return doc.size > 30_000_000 ? <CsvViewer key={doc.path} doc={doc} onStatus={onStatus} /> : <SheetViewer key={doc.path} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} onNew={onNew} />;
     case "hwpx":
       return <FlowViewer key={doc.path} doc={doc} load={readHwpxDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "hwp":
@@ -43,7 +46,7 @@ function PickViewer({ doc, onStatus, onModified, onReopen }: Props) {
     case "docx":
       return <FlowViewer key={doc.path} doc={doc} load={readDocxDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "xlsx":
-      return <SheetViewer key={doc.path} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
+      return <SheetViewer key={doc.path || doc.name} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} onNew={onNew} />;
     default:
       return <ComingSoon doc={doc} />;
   }

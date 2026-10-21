@@ -1081,3 +1081,694 @@ button.sheet-formula__fx:hover {
   line-height: 1;
   pointer-events: none;
 }
+
+.sg-spark {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* 피벗 테이블 필드 목록 */
+.sheet-view {
+  position: relative;
+}
+
+.pivot-panel {
+  position: absolute;
+  top: 34px;
+  right: 0;
+  bottom: 32px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 290px;
+  padding: 10px;
+  overflow-y: auto;
+  border-left: 1px solid var(--border, #d4d4d4);
+  background: var(--bg-surface, #ffffff);
+  color: var(--text, #222222);
+  box-shadow: -4px 0 12px rgba(0, 0, 0, 0.08);
+  font-size: 12.5px;
+}
+
+.pivot-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pivot-panel__head button {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary, #555555);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.pivot-panel__hint {
+  color: var(--text-secondary, #666666);
+  font-size: 11.5px;
+}
+
+.pivot-panel__fields {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 4px 6px;
+  border: 1px solid var(--border, #d4d4d4);
+  border-radius: 4px;
+}
+
+.pivot-panel__areas {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.pivot-panel__area {
+  min-height: 46px;
+  padding: 4px 6px;
+  border: 1px solid var(--border, #d4d4d4);
+  border-radius: 4px;
+}
+
+.pivot-panel__area-title {
+  margin-bottom: 4px;
+  color: var(--text-secondary, #555555);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.pivot-panel__item {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 0;
+}
+
+.pivot-panel__item span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pivot-panel__item select {
+  height: 22px;
+  max-width: 70px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 3px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  font-size: 11px;
+}
+
+.pivot-panel__item button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text, #222222);
+  cursor: pointer;
+}
+
+.pivot-panel__item button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ───────── 매크로 · VBA 코드 보기 ───────── */
+.sheet-macro {
+  width: 420px;
+}
+
+.sheet-macro__list {
+  display: flex;
+  flex-direction: column;
+  height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+}
+
+.sheet-macro__list button,
+.sheet-vba__tree button {
+  padding: 3px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--text, #222222);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sheet-macro__list button.is-on,
+.sheet-vba__tree button.is-on {
+  background: var(--accent-soft, #dbe8fb);
+}
+
+.sheet-vba {
+  width: min(960px, calc(100vw - 32px));
+}
+
+.sheet-vba__body {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 8px;
+  height: min(560px, calc(100vh - 200px));
+}
+
+.sheet-vba__tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+}
+
+.sheet-vba__tree div {
+  display: flex;
+  flex-direction: column;
+}
+
+.sheet-vba__group {
+  margin-top: 6px;
+  color: var(--text-secondary, #555555);
+  font-size: 12px;
+}
+
+.sheet-vba__code {
+  margin: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  font: 13px/1.45 Consolas, "D2Coding", monospace;
+  user-select: text;
+}
+
+.sheet-vba__code .is-focus {
+  background: var(--accent-soft, #fff4c2);
+}
+
+.vba-kw {
+  color: #1f4fd1;
+}
+
+.vba-comment {
+  color: #2e8b3a;
+}
+
+@media (prefers-color-scheme: dark) {
+  .vba-kw {
+    color: #7aa7ff;
+  }
+
+  .vba-comment {
+    color: #7ccf86;
+  }
+}
+
+/* ───────── 수식 분석 ───────── */
+.sheet-eval {
+  width: 520px;
+}
+
+.sheet-eval__box {
+  display: block;
+  min-height: 56px;
+  max-height: 160px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  font: 13px/1.5 Consolas, "D2Coding", monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+}
+
+.sheet-eval__box u {
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.sheet-watch {
+  position: absolute;
+  right: 12px;
+  bottom: 40px;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(560px, calc(100% - 24px));
+  max-height: 260px;
+  padding: 10px;
+  border: 1px solid var(--border, #d4d4d4);
+  border-radius: 6px;
+  background: var(--bg-surface, #ffffff);
+  color: var(--text, #222222);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+  font-size: 12.5px;
+}
+
+.sheet-watch__list {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+}
+
+.sheet-watch__row {
+  display: grid;
+  grid-template-columns: 1fr 0.6fr 1fr 2fr;
+  gap: 8px;
+  padding: 3px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text, #222222);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sheet-watch__row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-watch__row.is-on {
+  background: var(--accent-soft, #dbe8fb);
+}
+
+.sheet-watch__head {
+  position: sticky;
+  top: 0;
+  background: var(--bg-chrome, #f3f3f3);
+  color: var(--text-secondary, #555555);
+  cursor: default;
+}
+
+.sheet-errtag {
+  position: absolute;
+  z-index: 20;
+}
+
+.sheet-errtag__btn {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid #c9a100;
+  border-radius: 3px;
+  background: #fff6c8;
+  color: #8a6d00;
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.sheet-errtag__menu {
+  position: absolute;
+  top: 20px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 220px;
+  padding: 4px 0;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-surface, #ffffff);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.15);
+}
+
+.sheet-errtag__title {
+  padding: 4px 12px 6px;
+  border-bottom: 1px solid var(--border, #e0e0e0);
+  color: var(--text-secondary, #555555);
+  font-size: 12px;
+}
+
+.sheet-errtag__menu button {
+  padding: 5px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text, #222222);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sheet-errtag__menu button:hover {
+  background: var(--accent-soft, #dbe8fb);
+}
+
+/* ───────── 데이터 도구 ───────── */
+.sheet-import {
+  width: min(680px, calc(100vw - 32px));
+}
+
+.sheet-import__preview {
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+}
+
+.sheet-import__preview table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.sheet-import__preview td {
+  max-width: 160px;
+  padding: 2px 8px;
+  overflow: hidden;
+  border-right: 1px solid var(--border, #e3e3e3);
+  border-bottom: 1px solid var(--border, #e3e3e3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-scen {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+}
+
+.sheet-scen__buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sheet-scen__buttons button {
+  min-width: 80px;
+  height: 28px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text, #222222);
+  cursor: pointer;
+}
+
+.sheet-scen__buttons button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.sheet-hf {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sheet-hf__parts {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 6px;
+}
+
+.sheet-hf__codes button {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text, #222222);
+  cursor: pointer;
+}
+
+.sheet-hf__codes button:disabled {
+  opacity: 0.45;
+}
+
+.xr__swatch {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  border-radius: 2px;
+}
+
+.sheet-symbol {
+  width: min(520px, calc(100vw - 32px));
+}
+
+.sheet-symbol__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(30px, 1fr));
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+}
+
+.sheet-symbol__grid button {
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text, #222222);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.sheet-symbol__grid button:hover,
+.sheet-symbol__grid button.is-on {
+  border-color: var(--accent, #2f6fde);
+  background: var(--accent-soft, #dbe8fb);
+}
+
+.sheet-stats {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.sheet-stats th,
+.sheet-stats td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border, #e3e3e3);
+  text-align: right;
+}
+
+.sheet-stats th:first-child,
+.sheet-stats td:first-child {
+  text-align: left;
+}
+
+.sheet-a11y__row {
+  grid-template-columns: 48px 2fr 1.2fr;
+}
+
+.sheet-a11y__level {
+  font-weight: 700;
+}
+
+.sheet-a11y__level.is-err {
+  color: #c62828;
+}
+
+.sheet-a11y__level.is-warn {
+  color: #b26a00;
+}
+
+.sheet-a11y__level.is-tip {
+  color: #2e7d32;
+}
+
+/* 조건부 서식 규칙 관리자 */
+.sheet-cfm {
+  width: min(760px, calc(100vw - 32px));
+}
+
+.sheet-cfm__list {
+  display: flex;
+  flex-direction: column;
+  height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+}
+
+.sheet-cfm__row {
+  display: grid;
+  grid-template-columns: 2fr 90px 1.4fr 110px;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.sheet-cfm__row > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-cfm__row.is-on {
+  background: var(--accent-soft, #dbe8fb);
+}
+
+.sheet-cfm__head {
+  position: sticky;
+  top: 0;
+  background: var(--bg-chrome, #f3f3f3);
+  color: var(--text-secondary, #555555);
+  font-size: 12px;
+  cursor: default;
+}
+
+.sheet-cfm__sample {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--border, #d0d0d0);
+  font-size: 12px;
+}
+
+.sheet-cfm__swatch {
+  width: 20px;
+  height: 20px;
+  border: 1px solid rgba(0, 0, 0, 0.3);
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.sheet-cfm__swatch.is-on {
+  outline: 2px solid var(--accent, #2f6fde);
+  outline-offset: 1px;
+}
+
+.sheet-goto {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.sheet-goto__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.sheet-goto__sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 20px;
+}
+
+/* 스레드 메모 창 */
+.sheet-comments {
+  gap: 8px;
+}
+
+.sheet-comments__user {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary, #555555);
+}
+
+.sheet-comments__user input {
+  flex: 1;
+  height: 24px;
+}
+
+.sheet-comments__card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border, #d4d4d4);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.sheet-comments__card.is-on {
+  border-color: #7b3fe4;
+  box-shadow: 0 0 0 1px #7b3fe4;
+}
+
+.sheet-comments__card.is-done {
+  opacity: 0.7;
+}
+
+.sheet-comments__head,
+.sheet-comments__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.sheet-comments__head button,
+.sheet-comments__meta button,
+.sheet-comments__reply button,
+.sheet-comments__card > button {
+  padding: 2px 6px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text, #222222);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sheet-comments__done {
+  color: #2e7d32;
+  font-size: 11px;
+}
+
+.sheet-comments__item p {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+}
+
+.sheet-comments__card textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.sheet-comments__reply {
+  display: flex;
+  gap: 6px;
+}
+
+.sheet-inspect {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border, #e3e3e3);
+}
+
+.sheet-inspect > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.sheet-inspect button {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text, #222222);
+  cursor: pointer;
+}

@@ -61,10 +61,14 @@ function extentAt(level: (i: number) => number, at: number, k: number, limit: nu
 }
 
 /** 고른 칸이 든(또는 요약 행이 가리키는) 가장 깊은 그룹 */
-function groupAt(level: (i: number) => number, at: number, limit: number): { k: number; a: number; b: number } | null {
+function groupAt(level: (i: number) => number, at: number, limit: number, summaryAbove = false): { k: number; a: number; b: number } | null {
   let k = level(at);
   let pos = at;
-  if (!k && at > 0 && level(at - 1)) {
+  if (!k && summaryAbove && level(at + 1)) {
+    // 요약 행이 위에 있으면 바로 아래 그룹
+    pos = at + 1;
+    k = level(pos);
+  } else if (!k && at > 0 && level(at - 1)) {
     // 요약 행: 바로 위 그룹
     pos = at - 1;
     k = level(pos);
@@ -82,11 +86,13 @@ export function collapseRows(wb: Workbook, s: number, at: number, hide: boolean,
   const g = k ? (() => {
     const [a, b] = extentAt(lvl, at, k, limit);
     return { k, a, b };
-  })() : groupAt(lvl, at, limit);
+  })() : groupAt(lvl, at, limit, !!sh.summaryAbove);
   if (!g) return wb;
+  // 요약 행: 그룹 아래 (요약을 위에 두었으면 위)
+  const summary = sh.summaryAbove ? g.a - 1 : g.b + 1;
   return updateSheet(wb, s, (x) => {
     let out = mapRows(x, g.a, g.b, (row) => ({ ...row, hidden: hide || undefined, collapsed: hide ? row.collapsed : undefined }));
-    out = mapRows(out, g.b + 1, g.b + 1, (row) => ({ ...row, collapsed: hide || undefined }));
+    if (summary >= 0) out = mapRows(out, summary, summary, (row) => ({ ...row, collapsed: hide || undefined }));
     return out;
   });
 }
@@ -108,14 +114,15 @@ export function showRowLevel(wb: Workbook, s: number, n: number): Workbook {
   const sh = wb.sheets[s];
   const outlined = sh.rows.filter((r) => r.outline).map((r) => r.index);
   if (!outlined.length) return wb;
-  const r1 = Math.min(...outlined);
+  const r1 = Math.max(0, Math.min(...outlined) - 1);
   const r2 = Math.max(...outlined) + 1;
-  const lvl = (r: number) => rowLevel(sh, r);
+  const lvl = (r: number) => (r < 0 ? 0 : rowLevel(sh, r));
   return updateSheet(wb, s, (x) =>
     mapRows(x, r1, r2, (row) => {
       const l = lvl(row.index);
-      const above = lvl(row.index - 1);
-      return { ...row, hidden: l >= n || undefined, collapsed: above >= n && l < above ? true : undefined };
+      // 요약 행은 그룹 아래 (요약을 위에 두었으면 위) 이웃
+      const near = sh.summaryAbove ? lvl(row.index + 1) : lvl(row.index - 1);
+      return { ...row, hidden: l >= n || undefined, collapsed: near >= n && l < near ? true : undefined };
     }),
   );
 }

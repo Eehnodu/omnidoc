@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { PageSetup } from "../../../types/sheet";
 import { Dialog } from "./DataDialogs";
+import { HF_PRESETS, joinHeaderFooter, splitHeaderFooter } from "./pages";
 import { PasteMode, PasteOptions, SortLevel, splitText, SplitOptions } from "./editing";
 
 // ───────── 선택하여 붙여넣기 ─────────
@@ -192,21 +193,68 @@ export const MARGIN_PRESETS: { label: string; m: [number, number, number, number
 
 const CM = 2.54;
 
-export function PageSetupDialog({ page, printArea, printTitles, onApply, onClose }: { page: PageSetup; printArea: string; printTitles: string; onApply: (page: PageSetup, area: string, titles: string) => void; onClose: () => void }) {
-  const [tab, setTab] = useState<"페이지" | "여백" | "시트">("페이지");
+export function PageSetupDialog({ page, printArea, printTitles, initialTab, onApply, onClose }: { page: PageSetup; printArea: string; printTitles: string; initialTab?: "페이지" | "여백" | "머리글/바닥글" | "시트"; onApply: (page: PageSetup, area: string, titles: string) => void; onClose: () => void }) {
+  const [tab, setTab] = useState<"페이지" | "여백" | "머리글/바닥글" | "시트">(initialTab ?? "페이지");
   const [p, setP] = useState<PageSetup>({ ...page, margins: page.margins ?? MARGIN_PRESETS[0].m });
   const [area, setArea] = useState(printArea);
-  const [titles, setTitles] = useState(printTitles);
+  const titleParts = printTitles.split(",");
+  const [titleRows, setTitleRows] = useState(titleParts.find((x) => /^\d+:\d+$/.test(x)) ?? "");
+  const [titleCols, setTitleCols] = useState(titleParts.find((x) => /^[A-Z]+:[A-Z]+$/i.test(x)) ?? "");
+  // 머리글 · 바닥글: 편집할 종류 (기본 · 첫 페이지 · 짝수 페이지)
+  const [hfKind, setHfKind] = useState<"odd" | "first" | "even">("odd");
+  const [focus, setFocus] = useState<{ key: keyof PageSetup; part: "left" | "center" | "right" } | null>(null);
   const m = p.margins!;
   const setM = (i: number, cm: string) => {
     const next = [...m] as typeof m;
     next[i] = Math.max(0, Number(cm) / CM || 0);
     setP({ ...p, margins: next });
   };
+  const hfKey = (head: boolean): keyof PageSetup => (hfKind === "first" ? (head ? "firstHeader" : "firstFooter") : hfKind === "even" ? (head ? "evenHeader" : "evenFooter") : head ? "header" : "footer");
+  const parts = (key: keyof PageSetup) => splitHeaderFooter(p[key] as string | undefined);
+  const setPart = (key: keyof PageSetup, part: "left" | "center" | "right", text: string) => {
+    const cur = parts(key);
+    cur[part] = text;
+    setP({ ...p, [key]: joinHeaderFooter(cur.left, cur.center, cur.right) });
+  };
+  const insertCode = (code: string) => {
+    if (!focus) return;
+    setPart(focus.key, focus.part, parts(focus.key)[focus.part] + code);
+  };
+  const hfEditor = (head: boolean) => {
+    const key = hfKey(head);
+    const cur = parts(key);
+    return (
+      <div className="sheet-hf">
+        <div className="sheet-dup__row">
+          <b>{head ? "머리글" : "바닥글"}</b>
+          <select
+            aria-label={head ? "머리글 목록" : "바닥글 목록"}
+            value={HF_PRESETS.find((x) => x.code === ((p[key] as string | undefined) ?? ""))?.code ?? "__custom"}
+            onChange={(e) => e.target.value !== "__custom" && setP({ ...p, [key]: e.target.value || undefined })}
+          >
+            {HF_PRESETS.map((x) => (
+              <option key={x.label} value={x.code}>
+                {x.label}
+              </option>
+            ))}
+            <option value="__custom">(사용자 지정)</option>
+          </select>
+        </div>
+        <div className="sheet-hf__parts">
+          {(["left", "center", "right"] as const).map((part) => (
+            <label key={part}>
+              {part === "left" ? "왼쪽 구역" : part === "center" ? "가운데 구역" : "오른쪽 구역"}
+              <input value={cur[part]} onFocus={() => setFocus({ key, part })} onChange={(e) => setPart(key, part, e.target.value)} />
+            </label>
+          ))}
+        </div>
+      </div>
+    );
+  };
   return (
-    <Dialog title="페이지 설정" className="sheet-page" onClose={onClose} onOk={() => onApply(p, area.trim(), titles.trim())}>
+    <Dialog title="페이지 설정" className="sheet-page" onClose={onClose} onOk={() => onApply(p, area.trim(), [titleCols.trim(), titleRows.trim()].filter(Boolean).join(","))}>
       <div className="sheet-format__tabs" role="tablist">
-        {(["페이지", "여백", "시트"] as const).map((t) => (
+        {(["페이지", "여백", "머리글/바닥글", "시트"] as const).map((t) => (
           <button key={t} role="tab" aria-selected={t === tab} className={t === tab ? "is-on" : ""} onClick={() => setTab(t)}>
             {t}
           </button>
@@ -251,6 +299,10 @@ export function PageSetupDialog({ page, printArea, printTitles, onApply, onClose
               ))}
             </select>
           </label>
+          <label>
+            시작 페이지 번호 (비우면 자동)
+            <input className="sheet-page__num" type="number" min={1} value={p.firstPage ?? ""} onChange={(e) => setP({ ...p, firstPage: e.target.value ? Math.max(1, Number(e.target.value) || 1) : undefined })} />
+          </label>
         </div>
       )}
       {tab === "여백" && (
@@ -283,24 +335,91 @@ export function PageSetupDialog({ page, printArea, printTitles, onApply, onClose
           </div>
         </div>
       )}
+      {tab === "머리글/바닥글" && (
+        <div className="sheet-form">
+          <div className="sheet-dup__row">
+            <label className="sheet-check">
+              <input type="checkbox" checked={!!p.differentOddEven} onChange={(e) => (setP({ ...p, differentOddEven: e.target.checked || undefined }), !e.target.checked && hfKind === "even" && setHfKind("odd"))} />
+              짝수와 홀수 페이지를 다르게 지정
+            </label>
+            <label className="sheet-check">
+              <input type="checkbox" checked={!!p.differentFirst} onChange={(e) => (setP({ ...p, differentFirst: e.target.checked || undefined }), !e.target.checked && hfKind === "first" && setHfKind("odd"))} />
+              첫 페이지를 다르게 지정
+            </label>
+          </div>
+          {(p.differentFirst || p.differentOddEven) && (
+            <div className="sheet-dup__row">
+              편집할 페이지
+              <select value={hfKind} onChange={(e) => setHfKind(e.target.value as typeof hfKind)}>
+                <option value="odd">{p.differentOddEven ? "홀수 페이지" : "모든 페이지"}</option>
+                {p.differentFirst && <option value="first">첫 페이지</option>}
+                {p.differentOddEven && <option value="even">짝수 페이지</option>}
+              </select>
+            </div>
+          )}
+          {hfEditor(true)}
+          {hfEditor(false)}
+          <div className="sheet-dup__row sheet-hf__codes">
+            넣기:
+            {[
+              ["페이지 번호", "&P"],
+              ["페이지 수", "&N"],
+              ["현재 날짜", "&D"],
+              ["현재 시간", "&T"],
+              ["파일 경로", "&Z&F"],
+              ["파일 이름", "&F"],
+              ["시트 이름", "&A"],
+            ].map(([label, code]) => (
+              <button key={code} disabled={!focus} onMouseDown={(e) => e.preventDefault()} onClick={() => insertCode(code)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="sheet-dialog__hint">구역 칸을 누른 뒤 [넣기] 단추로 코드를 넣으세요. &amp;B 굵게 · &amp;I 기울임 · &amp;U 밑줄 · &amp;12 글자 크기</span>
+        </div>
+      )}
       {tab === "시트" && (
         <div className="sheet-form">
           <label>
             인쇄 영역 (예: A1:F20, 비우면 데이터 전체)
             <input value={area} onChange={(e) => setArea(e.target.value.toUpperCase())} />
           </label>
+          <span className="sheet-dialog__hint">인쇄 제목</span>
           <label>
             반복할 행 (예: 1:2)
-            <input value={titles} onChange={(e) => setTitles(e.target.value)} />
+            <input value={titleRows} onChange={(e) => setTitleRows(e.target.value)} />
+          </label>
+          <label>
+            반복할 열 (예: A:B)
+            <input value={titleCols} onChange={(e) => setTitleCols(e.target.value.toUpperCase())} />
           </label>
           <div className="sheet-dup__row">
             <label className="sheet-check">
               <input type="checkbox" checked={!!p.gridlines} onChange={(e) => setP({ ...p, gridlines: e.target.checked || undefined })} />
-              눈금선 인쇄
+              눈금선
             </label>
             <label className="sheet-check">
               <input type="checkbox" checked={!!p.headings} onChange={(e) => setP({ ...p, headings: e.target.checked || undefined })} />
-              행/열 머리글 인쇄
+              행/열 머리글
+            </label>
+            <label className="sheet-check">
+              <input type="checkbox" checked={!!p.blackAndWhite} onChange={(e) => setP({ ...p, blackAndWhite: e.target.checked || undefined })} />
+              흑백으로
+            </label>
+            <label className="sheet-check">
+              <input type="checkbox" checked={!!p.draft} onChange={(e) => setP({ ...p, draft: e.target.checked || undefined })} />
+              간단하게 인쇄
+            </label>
+          </div>
+          <div className="sheet-dup__row">
+            페이지 순서
+            <label className="sheet-check">
+              <input type="radio" name="order" checked={!p.overThenDown} onChange={() => setP({ ...p, overThenDown: undefined })} />
+              아래쪽 다음 오른쪽
+            </label>
+            <label className="sheet-check">
+              <input type="radio" name="order" checked={!!p.overThenDown} onChange={() => setP({ ...p, overThenDown: true })} />
+              오른쪽 다음 아래쪽
             </label>
           </div>
         </div>
@@ -426,6 +545,28 @@ export function PasswordDialog({ title, onApply, onClose }: { title: string; onA
         암호
         <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} />
       </label>
+    </Dialog>
+  );
+}
+
+// ───────── 스파크라인 만들기 ─────────
+
+export function SparklineDialog({ data: initialData, place: initialPlace, onApply, onClose }: { data: string; place: string; onApply: (data: string, place: string) => void; onClose: () => void }) {
+  const [data, setData] = useState(initialData);
+  const [place, setPlace] = useState(initialPlace);
+  return (
+    <Dialog title="스파크라인 만들기" className="sheet-size" onClose={onClose} onOk={() => onApply(data, place)} okDisabled={!data.trim() || !place.trim()}>
+      <div className="sheet-form" style={{ minHeight: 0 }}>
+        <label>
+          데이터 범위
+          <input autoFocus value={data} onChange={(e) => setData(e.target.value.toUpperCase())} />
+        </label>
+        <label>
+          위치 범위
+          <input value={place} onChange={(e) => setPlace(e.target.value.toUpperCase())} />
+        </label>
+        <span className="sheet-dialog__hint">데이터 범위의 행(또는 열)마다 위치 범위의 칸 하나에 그립니다.</span>
+      </div>
     </Dialog>
   );
 }

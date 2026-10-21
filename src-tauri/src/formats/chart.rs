@@ -417,43 +417,66 @@ pub(crate) fn to_spec(xml: &str, theme: &dyn Fn(Node) -> Option<String>) -> Opti
     let chart = doc.descendants().find(|n| n.has_tag_name((C, "chart")))?;
     let plot_area = cchild(chart, "plotArea")?;
     let plots: Vec<Node> = plot_area.children().filter(|c| c.is_element() && c.tag_name().namespace() == Some(C) && c.tag_name().name().ends_with("Chart")).collect();
-    if plots.len() != 1 {
+    if plots.is_empty() {
         return None;
     }
-    let p = plots[0];
-    let kind = match p.tag_name().name() {
-        "barChart" => {
-            if val_attr(cchild(p, "barDir")) == Some("bar") {
-                "bar"
-            } else {
-                "column"
+    let kind_of = |p: Node| -> Option<&'static str> {
+        Some(match p.tag_name().name() {
+            "barChart" => {
+                if val_attr(cchild(p, "barDir")) == Some("bar") {
+                    "bar"
+                } else {
+                    "column"
+                }
             }
-        }
-        "lineChart" => "line",
-        "areaChart" => "area",
-        "pieChart" => "pie",
-        "doughnutChart" => "doughnut",
-        "scatterChart" => "scatter",
-        _ => return None,
+            "lineChart" => "line",
+            "areaChart" => "area",
+            "pieChart" => "pie",
+            "doughnutChart" => "doughnut",
+            "scatterChart" => "scatter",
+            "radarChart" => "radar",
+            "bubbleChart" => "bubble",
+            "stockChart" => "stock",
+            _ => return None,
+        })
     };
+    // 여러 그림(막대 + 꺾은선 등)은 혼합형
+    let combo = plots.len() > 1;
+    if combo && !plots.iter().all(|p| matches!(kind_of(*p), Some("column" | "line" | "area"))) {
+        return None;
+    }
+    let first_axes: Vec<String> = plots[0].children().filter(|c| c.has_tag_name((C, "axId"))).filter_map(|c| c.attribute("val").map(String::from)).collect();
     let fref = |n: Option<Node>| n.and_then(|n| n.descendants().find(|c| c.has_tag_name((C, "f")))).and_then(|f| f.text()).map(String::from);
     let mut series = Vec::new();
-    for ser in p.children().filter(|c| c.has_tag_name((C, "ser"))) {
-        let val_ref = fref(cchild(ser, "val").or_else(|| cchild(ser, "yVal")))?;
-        let tx = cchild(ser, "tx");
-        series.push(ChartSeries {
-            name_ref: fref(tx),
-            name: tx.map(|t| text_of(Some(t))).filter(|t| !t.is_empty()),
-            cat_ref: fref(cchild(ser, "cat").or_else(|| cchild(ser, "xVal"))),
-            val_ref,
-            color: series_color(ser, theme),
-        });
+    for p in &plots {
+        let pk = kind_of(*p)?;
+        let axes: Vec<String> = p.children().filter(|c| c.has_tag_name((C, "axId"))).filter_map(|c| c.attribute("val").map(String::from)).collect();
+        for ser in p.children().filter(|c| c.has_tag_name((C, "ser"))) {
+            let val_ref = fref(cchild(ser, "val").or_else(|| cchild(ser, "yVal")))?;
+            let tx = cchild(ser, "tx");
+            series.push(ChartSeries {
+                name_ref: fref(tx),
+                name: tx.map(|t| text_of(Some(t))).filter(|t| !t.is_empty()),
+                cat_ref: fref(cchild(ser, "cat").or_else(|| cchild(ser, "xVal"))),
+                val_ref,
+                color: series_color(ser, theme),
+                size_ref: fref(cchild(ser, "bubbleSize")),
+                series_type: if combo { Some(pk.to_string()) } else { None },
+                secondary: combo && axes != first_axes,
+            });
+        }
     }
     if series.is_empty() {
         return None;
     }
+    let p = plots[0];
+    let kind = if combo { "combo" } else { kind_of(p)? };
     let title = cchild(chart, "title").map(|t| text_of(cchild(t, "tx").or(Some(t)))).filter(|t| !t.is_empty());
-    let grouping = val_attr(cchild(p, "grouping")).filter(|g| *g == "stacked" || *g == "percentStacked").map(String::from);
+    let grouping = if kind == "radar" {
+        val_attr(cchild(p, "radarStyle")).filter(|g| *g == "filled").map(String::from)
+    } else {
+        val_attr(cchild(p, "grouping")).filter(|g| *g == "stacked" || *g == "percentStacked").map(String::from)
+    };
     Some(ChartSpec {
         kind: kind.into(),
         grouping,
@@ -470,19 +493,33 @@ fn xesc(s: &str) -> String {
     esc(s).replace('"', "&quot;")
 }
 
-/// 명세 + 계열 값(이름 · 항목 · 값) → 차트 XML (c:chartSpace)
-pub(crate) fn spec_to_xml(spec: &ChartSpec, data: &[(String, Vec<String>, Vec<Option<f64>>, bool)]) -> String {
-    let mut ser_xml = String::new();
+/// 계열 하나의 지금 값: 이름 · 항목 · 값 · 항목이 숫자인지 · 거품 크기
+pub(crate) struct SerData {
+    pub name: String,
+    pub cats: Vec<String>,
+    pub vals: Vec<Option<f64>>,
+    pub cats_num: bool,
+    pub sizes: Vec<Option<f64>>,
+}
+
+/// 명세 + 계열 값 → 차트 XML (c:chartSpace)
+pub(crate) fn spec_to_xml(spec: &ChartSpec, data: &[SerData]) -> String {
     let pie = matches!(spec.kind.as_str(), "pie" | "doughnut");
-    for (i, (s, (name, cats, vals, cats_num))) in spec.series.iter().zip(data).enumerate() {
+    // 계열 XML (종류별)
+    let mut sers: Vec<(String, String, bool)> = Vec::new(); // (그림 종류, ser XML, 보조 축)
+    for (i, (s, d)) in spec.series.iter().zip(data).enumerate() {
+        let (name, cats, vals, cats_num) = (&d.name, &d.cats, &d.vals, &d.cats_num);
+        let kind: &str = if spec.kind == "combo" { s.series_type.as_deref().unwrap_or("column") } else { spec.kind.as_str() };
         let tx = match &s.name_ref {
             Some(f) => format!(r#"<c:tx><c:strRef><c:f>{}</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>{}</c:v></c:pt></c:strCache></c:strRef></c:tx>"#, esc(f), esc(name)),
             None if !name.is_empty() => format!(r#"<c:tx><c:v>{}</c:v></c:tx>"#, esc(name)),
             None => String::new(),
         };
         let color = s.color.clone().unwrap_or_else(|| PALETTE[i % PALETTE.len()].to_string()).trim_start_matches('#').to_uppercase();
-        let sppr = match spec.kind.as_str() {
+        let sppr = match kind {
             "line" | "scatter" => format!(r#"<c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:round/></a:ln></c:spPr>"#),
+            "radar" if spec.grouping.as_deref() != Some("filled") => format!(r#"<c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:round/></a:ln></c:spPr>"#),
+            "stock" => r#"<c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr>"#.to_string(),
             _ if pie => String::new(),
             _ => format!(r#"<c:spPr><a:solidFill><a:srgbClr val="{color}"/></a:solidFill></c:spPr>"#),
         };
@@ -504,13 +541,24 @@ pub(crate) fn spec_to_xml(spec: &ChartSpec, data: &[(String, Vec<String>, Vec<Op
         };
         let val = format!(r#"<c:numRef><c:f>{}</c:f><c:numCache>{}</c:numCache></c:numRef>"#, esc(&s.val_ref), num_cache(vals));
         let head = format!(r#"<c:idx val="{i}"/><c:order val="{i}"/>{tx}{sppr}"#);
-        ser_xml.push_str(&match spec.kind.as_str() {
+        let catx = if cat.is_empty() { String::new() } else { format!("<c:cat>{cat}</c:cat>") };
+        let last = i + 1 == spec.series.len();
+        let xml = match kind {
             "scatter" => format!(r#"<c:ser>{head}<c:marker><c:symbol val="circle"/><c:size val="5"/></c:marker>{}<c:yVal>{val}</c:yVal><c:smooth val="0"/></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:xVal>{cat}</c:xVal>") }),
-            "line" => format!(r#"<c:ser>{head}<c:marker><c:symbol val="none"/></c:marker>{}<c:val>{val}</c:val><c:smooth val="0"/></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:cat>{cat}</c:cat>") }),
-            "column" | "bar" => format!(r#"<c:ser>{head}<c:invertIfNegative val="0"/>{}<c:val>{val}</c:val></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:cat>{cat}</c:cat>") }),
-            _ => format!(r#"<c:ser>{head}{}<c:val>{val}</c:val></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:cat>{cat}</c:cat>") }),
-        });
+            "bubble" => {
+                let size = format!(r#"<c:numRef><c:f>{}</c:f><c:numCache>{}</c:numCache></c:numRef>"#, esc(s.size_ref.as_deref().unwrap_or(&s.val_ref)), num_cache(&d.sizes));
+                format!(r#"<c:ser>{head}<c:invertIfNegative val="0"/>{}<c:yVal>{val}</c:yVal><c:bubbleSize>{size}</c:bubbleSize><c:bubble3D val="0"/></c:ser>"#, if cat.is_empty() { String::new() } else { format!("<c:xVal>{cat}</c:xVal>") })
+            }
+            "line" => format!(r#"<c:ser>{head}<c:marker><c:symbol val="none"/></c:marker>{catx}<c:val>{val}</c:val><c:smooth val="0"/></c:ser>"#),
+            "radar" => format!(r#"<c:ser>{head}<c:marker><c:symbol val="none"/></c:marker>{catx}<c:val>{val}</c:val></c:ser>"#),
+            // 주식형: 선은 없고 종가에만 표식
+            "stock" => format!(r#"<c:ser>{head}<c:marker><c:symbol val="{}"/>{}</c:marker>{catx}<c:val>{val}</c:val><c:smooth val="0"/></c:ser>"#, if last { "dash" } else { "none" }, if last { r#"<c:size val="7"/>"# } else { "" }),
+            "column" | "bar" => format!(r#"<c:ser>{head}<c:invertIfNegative val="0"/>{catx}<c:val>{val}</c:val></c:ser>"#),
+            _ => format!(r#"<c:ser>{head}{catx}<c:val>{val}</c:val></c:ser>"#),
+        };
+        sers.push((kind.to_string(), xml, s.secondary && spec.kind == "combo"));
     }
+    let ser_xml: String = sers.iter().map(|x| x.1.clone()).collect();
     let labels = if spec.data_labels {
         r#"<c:dLbls><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>"#.to_string()
     } else {
@@ -518,7 +566,30 @@ pub(crate) fn spec_to_xml(spec: &ChartSpec, data: &[(String, Vec<String>, Vec<Op
     };
     let grouping = spec.grouping.clone().unwrap_or_else(|| if matches!(spec.kind.as_str(), "line" | "area") { "standard".into() } else { "clustered".into() });
     let axes_ids = r#"<c:axId val="500000001"/><c:axId val="500000002"/>"#;
+    let has_secondary = sers.iter().any(|x| x.2);
     let plot = match spec.kind.as_str() {
+        // 혼합형: (종류, 보조 축) 마다 그림 하나
+        "combo" => {
+            let mut out = String::new();
+            for sec in [false, true] {
+                for k in ["column", "area", "line"] {
+                    let body: String = sers.iter().filter(|x| x.0 == k && x.2 == sec).map(|x| x.1.clone()).collect();
+                    if body.is_empty() {
+                        continue;
+                    }
+                    let ids = if sec { r#"<c:axId val="500000003"/><c:axId val="500000004"/>"# } else { axes_ids };
+                    out.push_str(&match k {
+                        "column" => format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/>{body}{labels}<c:gapWidth val="150"/>{ids}</c:barChart>"#),
+                        "area" => format!(r#"<c:areaChart><c:grouping val="standard"/><c:varyColors val="0"/>{body}{labels}{ids}</c:areaChart>"#),
+                        _ => format!(r#"<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>{body}{labels}<c:marker val="1"/>{ids}</c:lineChart>"#),
+                    });
+                }
+            }
+            out
+        }
+        "radar" => format!(r#"<c:radarChart><c:radarStyle val="{}"/><c:varyColors val="0"/>{ser_xml}{labels}{axes_ids}</c:radarChart>"#, if spec.grouping.as_deref() == Some("filled") { "filled" } else { "marker" }),
+        "bubble" => format!(r#"<c:bubbleChart><c:varyColors val="0"/>{ser_xml}{labels}<c:bubbleScale val="100"/><c:showNegBubbles val="0"/>{axes_ids}</c:bubbleChart>"#),
+        "stock" => format!(r#"<c:stockChart>{ser_xml}{labels}<c:hiLowLines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="404040"/></a:solidFill></a:ln></c:spPr></c:hiLowLines>{axes_ids}</c:stockChart>"#),
         "column" | "bar" => format!(
             r#"<c:barChart><c:barDir val="{}"/><c:grouping val="{grouping}"/><c:varyColors val="0"/>{ser_xml}{labels}<c:gapWidth val="150"/>{}{axes_ids}</c:barChart>"#,
             if spec.kind == "bar" { "bar" } else { "col" },
@@ -539,7 +610,13 @@ pub(crate) fn spec_to_xml(spec: &ChartSpec, data: &[(String, Vec<String>, Vec<Op
     };
     let axes = match spec.kind.as_str() {
         "pie" | "doughnut" => String::new(),
-        "scatter" => format!("{}{}", axis("500000001", "500000002", "b", "valAx", false), axis("500000002", "500000001", "l", "valAx", true)),
+        "scatter" | "bubble" => format!("{}{}", axis("500000001", "500000002", "b", "valAx", false), axis("500000002", "500000001", "l", "valAx", true)),
+        "combo" if has_secondary => {
+            // 보조 축: 숨긴 항목 축 + 오른쪽 값 축 (가장 큰 값에서 만남)
+            let sec_cat = r#"<c:catAx><c:axId val="500000003"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="1"/><c:axPos val="b"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="500000004"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>"#;
+            let sec_val = r#"<c:valAx><c:axId val="500000004"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="r"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="out"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="500000003"/><c:crosses val="max"/><c:crossBetween val="between"/></c:valAx>"#;
+            format!("{}{}{sec_cat}{sec_val}", axis("500000001", "500000002", "b", "catAx", false), axis("500000002", "500000001", "l", "valAx", true))
+        }
         "bar" => format!("{}{}", axis("500000001", "500000002", "l", "catAx", false), axis("500000002", "500000001", "b", "valAx", true)),
         _ => format!("{}{}", axis("500000001", "500000002", "b", "catAx", false), axis("500000002", "500000001", "l", "valAx", true)),
     };
