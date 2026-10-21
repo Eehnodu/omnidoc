@@ -3,6 +3,8 @@
 //! 원본 패키지를 그대로 옮기고 바뀐 부분만 새로 쓴다.
 //! - 고친 시트: 셀 데이터(sheetData) · 열 너비(cols) · 병합(mergeCells) · 틀 고정을 모델에서 새로 쓰고,
 //!   나머지(조건부 서식 · 데이터 유효성 · 인쇄 설정 · 그림 …)는 원본 XML을 두되 행 · 열을 넣고 지운 만큼 범위를 옮긴다.
+//! - 편집으로 만들거나 지운 자동 필터 · 조건부 서식 · 데이터 유효성 · 메모는 모델에서 새로 쓴다
+//!   (원본에 있던 요소는 원본 XML을 두고 범위 · 우선순위만 바꾸고, 새 조건부 서식 모양은 dxfs 뒤에 붙인다).
 //! - 공유 문자열: 원본 항목은 그대로, 새 글만 뒤에 붙인다.
 //! - 스타일: 원본 cellXfs는 그대로, 편집으로 만든 모양만 글꼴 · 채우기 · 테두리 · 숫자 모양과 함께 붙인다.
 //! - workbook.xml: 시트 목록(이름 · 순서 · 숨김) · 정의된 이름 · 활성 시트, 다시 계산 표시(fullCalcOnLoad).
@@ -780,6 +782,8 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
     let calc_chain = kind_target("/calcChain");
     let sst_original = sst_part.as_ref().and_then(|(_, p)| read_entry(&mut zip, p).ok());
     let mut sst = Sst::read(sst_original.as_deref());
+    let styles_original = styles_part.as_ref().and_then(|(_, p)| read_entry(&mut zip, p).ok());
+    let mut dxfs = Dxfs::read(styles_original.as_deref());
 
     // 시트 XML
     let mut replaced: Vec<(String, String)> = Vec::new();
@@ -816,7 +820,18 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             rels_xml.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="{R}/worksheet" Target="{target}"/>"#));
             let at = content_types.rfind("</Types>").ok_or("[Content_Types].xml이 이상합니다.")?;
             content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="{WORKSHEET_TYPE}"/>"#));
-            replaced.push((path, new_sheet_xml(sheet, &mut sst, selected)));
+            let x = new_sheet_xml(sheet, &mut sst, selected);
+            let x = rewrite_lists(&x, "", sheet, &mut dxfs);
+            let (x, rels) = rewrite_links(&mut zip, &x, &path, sheet);
+            if sheet.notes_edited || !sheet.notes.is_empty() {
+                let (x, rels_xml, parts) = rewrite_notes(&mut zip, &x, sheet, &path, k, rels.map(|r| r.1), &base_dir, &mut content_types);
+                replaced.push((rels_path(&path), rels_xml));
+                replaced.extend(parts);
+                replaced.push((path, x));
+            } else {
+                replaced.extend(rels);
+                replaced.push((path, x));
+            }
             sheet_rels.push(rid);
             continue;
         }
@@ -825,10 +840,16 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
         let original_xml = read_entry(&mut zip, &sheet.part)?;
         if sheet.dirty {
             let x = rewrite_sheet(&original_xml, sheet, &mut sst, selected)?;
-            let (x, rels) = rewrite_links(&mut zip, &x, sheet);
-            replaced.push((sheet.part.clone(), x));
-            if let Some(r) = rels {
-                replaced.push(r);
+            let x = rewrite_lists(&x, &original_xml, sheet, &mut dxfs);
+            let (x, rels) = rewrite_links(&mut zip, &x, &sheet.part, sheet);
+            if sheet.notes_edited {
+                let (x, rels_xml, parts) = rewrite_notes(&mut zip, &x, sheet, &sheet.part, k, rels.map(|r| r.1), &base_dir, &mut content_types);
+                replaced.push((sheet.part.clone(), x));
+                replaced.push((rels_path(&sheet.part), rels_xml));
+                replaced.extend(parts);
+            } else {
+                replaced.push((sheet.part.clone(), x));
+                replaced.extend(rels);
             }
         } else if active_changed {
             // 활성 시트가 바뀌면 선택 탭 표시만 고친다 (여러 시트가 함께 골라져 있지 않게)
@@ -891,8 +912,11 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
         }
     }
     // 스타일
-    let styles_original = styles_part.as_ref().and_then(|(_, p)| read_entry(&mut zip, p).ok());
-    let styles = write_styles(styles_original.as_deref(), wb);
+    let mut styles = write_styles(styles_original.as_deref(), wb);
+    if !dxfs.items.is_empty() {
+        append_list(&mut styles.xml, "dxfs", &dxfs.items, &["tableStyles", "colors", "extLst"]);
+        styles.changed = true;
+    }
     if styles.changed {
         match &styles_part {
             Some((_, p)) => replaced.push((p.clone(), styles.xml)),
@@ -1148,6 +1172,10 @@ fn shift_sheet_parts<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>
     for r in rels.values().filter(|r| !r.external) {
         let Ok(xml) = read_entry(zip, &r.target) else { continue };
         let kind = r.kind.rsplit('/').next().unwrap_or("");
+        // 모델에서 새로 쓴 메모는 이미 옮겨져 있다
+        if sheet.notes_edited && (kind == "comments" || kind == "vmlDrawing") {
+            continue;
+        }
         let next = match kind {
             "comments" => shift_cell_attrs(&xml, "ref", &sheet.ops),
             "vmlDrawing" => {
@@ -1200,9 +1228,9 @@ fn fix_charts<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, all_p
 
 
 /// 고친 시트의 하이퍼링크 목록을 모델에서 새로 쓴다 (문서 밖 주소는 시트 관계에 넣는다). → (시트 XML, 바뀐 관계 파일)
-fn rewrite_links<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xml: &str, sheet: &Sheet) -> (String, Option<(String, String)>) {
-    let rels_name = rels_path(&sheet.part);
-    let existing = read_rels(zip, &sheet.part);
+fn rewrite_links<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xml: &str, part: &str, sheet: &Sheet) -> (String, Option<(String, String)>) {
+    let rels_name = rels_path(part);
+    let existing = read_rels(zip, part);
     let mut items = String::new();
     let mut added = String::new();
     let mut n = 1;
@@ -1270,6 +1298,453 @@ fn rewrite_links<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xm
     (x, rels)
 }
 
+// ───────── 모델에서 새로 쓰는 목록: 자동 필터 · 조건부 서식 · 데이터 유효성 · 메모 ─────────
+
+/// 워크시트 요소 차례 (CT_Worksheet)
+const SHEET_ORDER: &[&str] = &[
+    "sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst",
+];
+
+/// 정해진 차례에 맞는 자리에 요소를 넣는다 (앞에 와야 하는 요소들 뒤)
+fn insert_ordered(x: &mut String, name: &str, block: &str) {
+    if block.is_empty() {
+        return;
+    }
+    let idx = SHEET_ORDER.iter().position(|n| *n == name).unwrap_or(SHEET_ORDER.len());
+    let mut at = find_element(x, "sheetData", 0).map(|(_, e)| e).unwrap_or(0);
+    for earlier in &SHEET_ORDER[..idx] {
+        let mut from = 0;
+        while let Some((_, e)) = find_element(x, earlier, from) {
+            at = at.max(e);
+            from = e;
+        }
+    }
+    if at == 0 {
+        at = x.rfind("</worksheet>").unwrap_or(x.len());
+    }
+    x.insert_str(at, block);
+}
+
+/// 요소를 모두 뺀다
+fn remove_all(x: &mut String, name: &str) {
+    while let Some((s, e)) = find_element(x, name, 0) {
+        *x = format!("{}{}", &x[..s], &x[e..]);
+    }
+}
+
+/// 요소들 (차례대로)
+fn all_elements(x: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some((s, e)) = find_element(x, name, from) {
+        out.push(x[s..e].to_string());
+        from = e;
+    }
+    out
+}
+
+/// 요소 여는 태그의 속성 하나를 바꾼다
+fn set_element_attr(el: &str, name: &str, value: &str) -> String {
+    let (ts, te) = open_tag(el, 0);
+    format!("{}{}", set_attr(&el[ts..te], name, value), &el[te..])
+}
+
+fn sqref_of(ranges: &[Range]) -> String {
+    ranges.iter().map(range_ref).collect::<Vec<_>>().join(" ")
+}
+
+/// 조건부 서식 모양 (dxf) 목록: 원본 뒤에 붙인다
+struct Dxfs {
+    base: usize,
+    items: Vec<String>,
+}
+
+impl Dxfs {
+    fn read(styles: Option<&str>) -> Dxfs {
+        let base = styles
+            .and_then(|x| find_element(x, "dxfs", 0).map(|(s, e)| x[s..e].matches("<dxf>").count() + x[s..e].matches("<dxf ").count() + x[s..e].matches("<dxf/>").count()))
+            .unwrap_or(0);
+        Dxfs { base, items: Vec::new() }
+    }
+
+    fn id(&mut self, st: &CondStyle) -> usize {
+        let mut font = String::new();
+        if st.bold == Some(true) {
+            font.push_str("<b/>");
+        }
+        if st.italic == Some(true) {
+            font.push_str("<i/>");
+        }
+        if st.strike == Some(true) {
+            font.push_str("<strike/>");
+        }
+        if st.underline == Some(true) {
+            font.push_str("<u/>");
+        }
+        if let Some(c) = &st.color {
+            font.push_str(&format!("<color {}/>", color_attr(c)));
+        }
+        let mut x = String::from("<dxf>");
+        if !font.is_empty() {
+            x.push_str(&format!("<font>{font}</font>"));
+        }
+        if let Some(c) = &st.fill {
+            x.push_str(&format!("<fill><patternFill><bgColor {}/></patternFill></fill>", color_attr(c)));
+        }
+        x.push_str("</dxf>");
+        match self.items.iter().position(|i| *i == x) {
+            Some(i) => self.base + i,
+            None => {
+                self.items.push(x);
+                self.base + self.items.len() - 1
+            }
+        }
+    }
+}
+
+fn cf_rule_xml(r: &CondRule, priority: i32, dxfs: &mut Dxfs) -> String {
+    let mut a = format!(r#"<cfRule type="{}""#, escape_attr(&r.kind));
+    let scale = matches!(r.kind.as_str(), "colorScale" | "dataBar" | "iconSet");
+    if let (Some(st), false) = (&r.style, scale) {
+        a.push_str(&format!(r#" dxfId="{}""#, dxfs.id(st)));
+    }
+    a.push_str(&format!(r#" priority="{priority}""#));
+    if r.stop {
+        a.push_str(r#" stopIfTrue="1""#);
+    }
+    if r.above == Some(false) {
+        a.push_str(r#" aboveAverage="0""#);
+    }
+    if r.kind == "top10" {
+        a.push_str(&format!(r#" rank="{}""#, r.rank.unwrap_or(10)));
+        if r.percent {
+            a.push_str(r#" percent="1""#);
+        }
+        if r.bottom {
+            a.push_str(r#" bottom="1""#);
+        }
+    }
+    if let Some(op) = &r.operator {
+        a.push_str(&format!(r#" operator="{}""#, escape_attr(op)));
+    }
+    if let Some(t) = &r.text {
+        a.push_str(&format!(r#" text="{}""#, escape_attr(t)));
+    }
+    a.push('>');
+    let cfvo = |s: &CondStop| match &s.value {
+        Some(v) => format!(r#"<cfvo type="{}" val="{}"/>"#, escape_attr(&s.kind), escape_attr(v)),
+        None => format!(r#"<cfvo type="{}"/>"#, escape_attr(&s.kind)),
+    };
+    match r.kind.as_str() {
+        "colorScale" => {
+            a.push_str("<colorScale>");
+            for s in &r.stops {
+                a.push_str(&cfvo(s));
+            }
+            for s in &r.stops {
+                a.push_str(&format!("<color {}/>", color_attr(s.color.as_deref().unwrap_or("#FFFFFF"))));
+            }
+            a.push_str("</colorScale>");
+        }
+        "dataBar" => {
+            a.push_str("<dataBar>");
+            let stops: Vec<CondStop> = if r.stops.len() >= 2 { r.stops.clone() } else { vec![CondStop { kind: "min".into(), value: None, color: None }, CondStop { kind: "max".into(), value: None, color: None }] };
+            for s in stops.iter().take(2) {
+                a.push_str(&cfvo(s));
+            }
+            let color = r.stops.iter().find_map(|s| s.color.clone()).unwrap_or_else(|| "#638EC6".into());
+            a.push_str(&format!("<color {}/>", color_attr(&color)));
+            a.push_str("</dataBar>");
+        }
+        _ => {}
+    }
+    for f in &r.formulas {
+        a.push_str(&format!("<formula>{}</formula>", escape(f)));
+    }
+    a.push_str("</cfRule>");
+    a
+}
+
+fn validation_xml(v: &Validation, sqref: &str) -> String {
+    let mut a = String::from("<dataValidation");
+    if v.kind != "none" && v.kind != "any" {
+        a.push_str(&format!(r#" type="{}""#, escape_attr(&v.kind)));
+    }
+    if let Some(es) = v.error_style.as_ref().filter(|s| *s != "stop") {
+        a.push_str(&format!(r#" errorStyle="{}""#, escape_attr(es)));
+    }
+    if let Some(op) = v.operator.as_ref().filter(|_| !matches!(v.kind.as_str(), "list" | "custom" | "none" | "any")) {
+        a.push_str(&format!(r#" operator="{}""#, escape_attr(op)));
+    }
+    if v.allow_blank {
+        a.push_str(r#" allowBlank="1""#);
+    }
+    a.push_str(r#" showInputMessage="1" showErrorMessage="1""#);
+    for (name, val) in [("errorTitle", &v.error_title), ("error", &v.error), ("promptTitle", &v.prompt_title), ("prompt", &v.prompt)] {
+        if let Some(t) = val {
+            a.push_str(&format!(r#" {name}="{}""#, escape_attr(t)));
+        }
+    }
+    a.push_str(&format!(r#" sqref="{sqref}">"#));
+    if let Some(f) = &v.source {
+        a.push_str(&format!("<formula1>{}</formula1>", escape(f)));
+    }
+    if let Some(f) = &v.formula2 {
+        a.push_str(&format!("<formula2>{}</formula2>", escape(f)));
+    }
+    a.push_str("</dataValidation>");
+    a
+}
+
+fn auto_filter_xml(af: &AutoFilter) -> String {
+    let mut cols = String::new();
+    for c in &af.columns {
+        let vals: String = c.values.iter().map(|v| format!(r#"<filter val="{}"/>"#, escape_attr(v))).collect();
+        cols.push_str(&format!(r#"<filterColumn colId="{}"><filters{}>{vals}</filters></filterColumn>"#, c.col, if c.blank { r#" blank="1""# } else { "" }));
+    }
+    if cols.is_empty() {
+        format!(r#"<autoFilter ref="{}"/>"#, range_ref(&af.range))
+    } else {
+        format!(r#"<autoFilter ref="{}">{cols}</autoFilter>"#, range_ref(&af.range))
+    }
+}
+
+/// 편집으로 바꾼 자동 필터 · 조건부 서식 · 데이터 유효성을 모델에서 새로 쓴다.
+/// 원본에 있던 요소(raw 번호)는 원본 XML을 두고 범위만 모델 것으로 바꾼다.
+fn rewrite_lists(xml: &str, original: &str, sheet: &Sheet, dxfs: &mut Dxfs) -> String {
+    let mut x = xml.to_string();
+    if sheet.filter_edited {
+        remove_all(&mut x, "autoFilter");
+        if let Some(af) = &sheet.auto_filter {
+            insert_ordered(&mut x, "autoFilter", &auto_filter_xml(af));
+        }
+    }
+    if sheet.cond_edited {
+        let originals = all_elements(original, "conditionalFormatting");
+        remove_all(&mut x, "conditionalFormatting");
+        let mut priority = sheet.conditional.iter().flat_map(|c| c.rules.iter().map(|r| r.priority)).max().unwrap_or(0);
+        let mut block = String::new();
+        for cf in &sheet.conditional {
+            let sqref = sqref_of(&cf.ranges);
+            if sqref.is_empty() {
+                continue;
+            }
+            match cf.raw.and_then(|i| originals.get(i as usize)) {
+                Some(el) => {
+                    // 우선순위는 모델 것으로 (새 규칙을 위에 더하면 원본 규칙들이 밀린다)
+                    let mut el = set_element_attr(el, "sqref", &sqref);
+                    let mut from = 0;
+                    for r in &cf.rules {
+                        let Some((rs, _)) = find_element(&el, "cfRule", from) else { break };
+                        let (ts, te) = open_tag(&el, rs);
+                        let tag = set_attr(&el[ts..te], "priority", &r.priority.to_string());
+                        el = format!("{}{tag}{}", &el[..ts], &el[te..]);
+                        from = ts + tag.len();
+                    }
+                    block.push_str(&el);
+                }
+                None => {
+                    let rules: String = cf
+                        .rules
+                        .iter()
+                        .map(|r| {
+                            let p = if r.priority > 0 {
+                                r.priority
+                            } else {
+                                priority += 1;
+                                priority
+                            };
+                            cf_rule_xml(r, p, dxfs)
+                        })
+                        .collect();
+                    if !rules.is_empty() {
+                        block.push_str(&format!(r#"<conditionalFormatting sqref="{sqref}">{rules}</conditionalFormatting>"#));
+                    }
+                }
+            }
+        }
+        insert_ordered(&mut x, "conditionalFormatting", &block);
+    }
+    if sheet.valid_edited {
+        let originals = all_elements(original, "dataValidation");
+        remove_all(&mut x, "dataValidations");
+        let mut items = Vec::new();
+        for v in &sheet.validations {
+            let sqref = sqref_of(&v.ranges);
+            if sqref.is_empty() {
+                continue;
+            }
+            items.push(match v.raw.and_then(|i| originals.get(i as usize)) {
+                Some(el) => set_element_attr(el, "sqref", &sqref),
+                None => validation_xml(v, &sqref),
+            });
+        }
+        if !items.is_empty() {
+            insert_ordered(&mut x, "dataValidations", &format!(r#"<dataValidations count="{}">{}</dataValidations>"#, items.len(), items.concat()));
+        }
+    }
+    x
+}
+
+fn ensure_r_namespace(x: &mut String) {
+    if x.contains("xmlns:r=") {
+        return;
+    }
+    if let Some((ws, _)) = find_element(x, "worksheet", 0) {
+        let (ts, te) = open_tag(x, ws);
+        let tag = set_attr(&x[ts..te], "xmlns:r", R);
+        *x = format!("{}{tag}{}", &x[..ts], &x[te..]);
+    }
+}
+
+const VML_HEAD: &str = r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">"#;
+const NOTE_SHAPETYPE: &str = r#"<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>"#;
+
+fn note_shape(id: u32, n: &SheetNote, z: usize) -> String {
+    format!(
+        r##"<v:shape id="_x0000_s{id}" type="#_x0000_t202" style="position:absolute;margin-left:80pt;margin-top:2pt;width:120pt;height:60pt;z-index:{z};visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>{}, 15, {}, 2, {}, 15, {}, 16</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>{}</x:Row><x:Column>{}</x:Column></x:ClientData></v:shape>"##,
+        n.col + 1,
+        n.row,
+        n.col + 3,
+        n.row + 4,
+        n.row,
+        n.col
+    )
+}
+
+/// VML에서 메모 모양만 뺀다
+fn strip_note_shapes(vml: &str) -> String {
+    let mut out = String::with_capacity(vml.len());
+    let mut i = 0;
+    while let Some(p) = vml[i..].find("<v:shape") {
+        let at = i + p;
+        let next = vml.as_bytes().get(at + 8).copied().unwrap_or(b'>');
+        if next == b' ' || next == b'>' {
+            if let Some(end) = vml[at..].find("</v:shape>").map(|e| at + e + "</v:shape>".len()) {
+                out.push_str(&vml[i..at]);
+                if !vml[at..end].contains("ObjectType=\"Note\"") {
+                    out.push_str(&vml[at..end]);
+                }
+                i = end;
+                continue;
+            }
+        }
+        out.push_str(&vml[i..at + 8]);
+        i = at + 8;
+    }
+    out.push_str(&vml[i..]);
+    out
+}
+
+/// 메모를 모델에서 새로 쓴다: comments 부분 · VML 메모 모양 · 시트 관계 · 내용 형식.
+/// → (시트 XML, 시트 관계 XML, 새로 쓸 부분들)
+#[allow(clippy::too_many_arguments)]
+fn rewrite_notes<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xml: &str, sheet: &Sheet, part: &str, sheet_index: usize, rels_in: Option<String>, base_dir: &str, content_types: &mut String) -> (String, String, Vec<(String, String)>) {
+    let mut x = xml.to_string();
+    let mut rels_xml = rels_in.or_else(|| read_entry(zip, &rels_path(part)).ok()).unwrap_or_else(|| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
+    let existing = read_rels(zip, part);
+    let mut parts = Vec::new();
+    let new_id = |rels: &str, stem: &str| (1..).map(|n| format!("rIdOmni{stem}{n}")).find(|id| !rels.contains(&format!("Id=\"{id}\""))).unwrap_or_default();
+    // 새 형식 메모(스레드 메모)는 옛 메모와 어긋나므로 관계를 뗀다
+    for id in existing.iter().filter(|(_, r)| r.kind.ends_with("/threadedComment")).map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+        if let Some((s, e)) = find_relationship(&rels_xml, &id) {
+            rels_xml = format!("{}{}", &rels_xml[..s], &rels_xml[e..]);
+        }
+    }
+    // comments
+    let comments_path = match existing.values().find(|r| r.kind.ends_with("/comments")) {
+        Some(r) => r.target.clone(),
+        None => {
+            let path = (0..).map(|k| if k == 0 { format!("{base_dir}/comments_omni{sheet_index}.xml") } else { format!("{base_dir}/comments_omni{sheet_index}_{k}.xml") }).find(|p| zip.by_name(p).is_err()).unwrap_or_default();
+            let id = new_id(&rels_xml, "C");
+            let at = rels_xml.rfind("</Relationships>").unwrap_or(rels_xml.len());
+            rels_xml.insert_str(at, &format!(r#"<Relationship Id="{id}" Type="{R}/comments" Target="/{path}"/>"#));
+            if let Some(at) = content_types.rfind("</Types>") {
+                content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>"#));
+            }
+            path
+        }
+    };
+    let mut authors: Vec<String> = Vec::new();
+    let mut list = String::new();
+    for n in &sheet.notes {
+        let a = match authors.iter().position(|x| *x == n.author) {
+            Some(i) => i,
+            None => {
+                authors.push(n.author.clone());
+                authors.len() - 1
+            }
+        };
+        list.push_str(&format!(
+            r#"<comment ref="{}" authorId="{a}"><text><r><rPr><sz val="9"/><color indexed="81"/><rFont val="맑은 고딕"/><family val="3"/><charset val="129"/></rPr><t xml:space="preserve">{}</t></r></text></comment>"#,
+            cell_ref(n.row, n.col),
+            escape(&n.text)
+        ));
+    }
+    if authors.is_empty() {
+        authors.push(String::new());
+    }
+    let authors_xml: String = authors.iter().map(|a| format!("<author>{}</author>", escape(a))).collect();
+    parts.push((comments_path, format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><comments xmlns="{S}"><authors>{authors_xml}</authors><commentList>{list}</commentList></comments>"#)));
+    // VML (legacyDrawing)
+    let legacy = find_element(&x, "legacyDrawing", 0).and_then(|(s, e)| {
+        let tag = &x[s..e];
+        let id = tag.split("id=\"").nth(1)?.split('"').next()?.to_string();
+        existing.get(&id).map(|r| r.target.clone())
+    });
+    let (vml_path, vml_body) = match legacy.as_ref().and_then(|p| read_entry(zip, p).ok().map(|v| (p.clone(), v))) {
+        Some((p, v)) => (p, strip_note_shapes(&v)),
+        None => {
+            // 다른 VML과 겹치지 않는 모양 번호 묶음
+            let names: Vec<String> = zip.file_names().filter(|n| n.ends_with(".vml")).map(String::from).collect();
+            let mut used = 0u32;
+            for n in names {
+                if let Ok(v) = read_entry(zip, &n) {
+                    for chunk in v.split("data=\"").skip(1) {
+                        for d in chunk.split('"').next().unwrap_or("").split(',') {
+                            used = used.max(d.trim().parse().unwrap_or(0));
+                        }
+                    }
+                }
+            }
+            let data = used.max(sheet_index as u32) + 1;
+            let path = (0..).map(|k| if k == 0 { format!("{base_dir}/drawings/vmlDrawing_omni{sheet_index}.vml") } else { format!("{base_dir}/drawings/vmlDrawing_omni{sheet_index}_{k}.vml") }).find(|p| zip.by_name(p).is_err()).unwrap_or_default();
+            let id = new_id(&rels_xml, "V");
+            let at = rels_xml.rfind("</Relationships>").unwrap_or(rels_xml.len());
+            rels_xml.insert_str(at, &format!(r#"<Relationship Id="{id}" Type="{R}/vmlDrawing" Target="/{path}"/>"#));
+            if !content_types.contains("Extension=\"vml\"") {
+                if let Some(at) = content_types.find("<Default ").or_else(|| content_types.rfind("</Types>")) {
+                    content_types.insert_str(at, r#"<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>"#);
+                }
+            }
+            insert_ordered(&mut x, "legacyDrawing", &format!(r#"<legacyDrawing r:id="{id}"/>"#));
+            ensure_r_namespace(&mut x);
+            (path, format!(r#"{VML_HEAD}<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="{data}"/></o:shapelayout></xml>"#))
+        }
+    };
+    let mut vml = vml_body;
+    if !vml.contains("_x0000_t202") {
+        if let Some(at) = vml.rfind("</xml>") {
+            vml.insert_str(at, NOTE_SHAPETYPE);
+        }
+    }
+    let data: u32 = vml.split("data=\"").nth(1).and_then(|p| p.split(|c: char| !c.is_ascii_digit()).next()).and_then(|d| d.parse().ok()).unwrap_or(1);
+    let mut next = data * 1024 + 1;
+    let mut shapes = String::new();
+    for (z, n) in sheet.notes.iter().enumerate() {
+        while vml.contains(&format!("_x0000_s{next}\"")) {
+            next += 1;
+        }
+        shapes.push_str(&note_shape(next, n, z + 1));
+        next += 1;
+    }
+    if let Some(at) = vml.rfind("</xml>") {
+        vml.insert_str(at, &shapes);
+    }
+    parts.push((vml_path, vml));
+    (x, rels_xml, parts)
+}
+
 fn find_relationship(xml: &str, id: &str) -> Option<(usize, usize)> {
     let key = format!("Id=\"{id}\"");
     let p = xml.find(&key)?;
@@ -1306,6 +1781,78 @@ mod tests {
         let saved = write(&bytes, &wb).unwrap();
         let back = xlsx::read_from(Cursor::new(saved)).unwrap();
         assert_eq!(serde_json::to_value(&back.sheets[0].rows).unwrap(), serde_json::to_value(&wb.sheets[0].rows).unwrap());
+    }
+
+    #[test]
+    fn lists_round_trip() {
+        // 자동 필터 · 조건부 서식 · 데이터 유효성 · 메모를 새로 만들고, 원본 것은 지운다
+        for (k, bytes) in [sample(), std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/private/external/xlsx/excel_rich.xlsx")).unwrap_or_default()].into_iter().enumerate() {
+            if bytes.is_empty() {
+                continue;
+            }
+            let mut wb = xlsx::read_from(Cursor::new(bytes.clone())).unwrap();
+            let before_cf = wb.sheets[0].conditional.len();
+            let s0 = &mut wb.sheets[0];
+            s0.auto_filter = Some(AutoFilter { range: Range { r1: 0, c1: 0, r2: 12, c2: 5 }, columns: vec![FilterColumn { col: 1, values: vec!["서울".into(), "부산".into()], blank: false }] });
+            s0.filter_edited = true;
+            s0.conditional.push(CondFormat {
+                ranges: vec![Range { r1: 1, c1: 3, r2: 12, c2: 3 }],
+                rules: vec![CondRule { kind: "cellIs".into(), operator: Some("greaterThan".into()), formulas: vec!["77".into()], style: Some(CondStyle { color: Some("#9C0006".into()), fill: Some("#FFC7CE".into()), ..Default::default() }), ..Default::default() }],
+                raw: None,
+            });
+            s0.conditional.push(CondFormat {
+                ranges: vec![Range { r1: 1, c1: 5, r2: 12, c2: 5 }],
+                rules: vec![CondRule { kind: "dataBar".into(), stops: vec![CondStop { kind: "min".into(), value: None, color: Some("#638EC6".into()) }, CondStop { kind: "max".into(), value: None, color: Some("#638EC6".into()) }], ..Default::default() }],
+                raw: None,
+            });
+            s0.conditional.push(CondFormat {
+                ranges: vec![Range { r1: 1, c1: 4, r2: 12, c2: 4 }],
+                rules: vec![CondRule { kind: "colorScale".into(), stops: vec![CondStop { kind: "min".into(), value: None, color: Some("#F8696B".into()) }, CondStop { kind: "max".into(), value: None, color: Some("#63BE7B".into()) }], ..Default::default() }],
+                raw: None,
+            });
+            s0.cond_edited = true;
+            s0.validations.retain(|v| v.kind != "list");
+            s0.validations.push(Validation { ranges: vec![Range { r1: 1, c1: 2, r2: 20, c2: 2 }], kind: "list".into(), source: Some("\"노트북,모니터,키보드\"".into()), allow_blank: true, error: Some("목록에서 고르세요".into()), ..Default::default() });
+            s0.validations.push(Validation { ranges: vec![Range { r1: 1, c1: 3, r2: 20, c2: 3 }], kind: "whole".into(), operator: Some("between".into()), source: Some("0".into()), formula2: Some("1000".into()), prompt: Some("0~1000".into()), ..Default::default() });
+            s0.valid_edited = true;
+            s0.notes.push(SheetNote { row: 2, col: 1, author: "omnidoc".into(), text: "새 메모 <확인>".into() });
+            s0.notes_edited = true;
+            s0.dirty = true;
+            let saved = write(&bytes, &wb).unwrap();
+            let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
+            let b0 = &back.sheets[0];
+            let af = b0.auto_filter.as_ref().unwrap();
+            assert_eq!(af.range, Range { r1: 0, c1: 0, r2: 12, c2: 5 });
+            assert_eq!(af.columns[0].values, vec!["서울".to_string(), "부산".to_string()]);
+            assert_eq!(b0.conditional.len(), before_cf + 3, "{k}");
+            let cell_is = b0.conditional.iter().find(|c| c.rules[0].kind == "cellIs" && c.rules[0].formulas == ["77"]).unwrap();
+            assert_eq!(cell_is.rules[0].style.as_ref().unwrap().fill.as_deref(), Some("#FFC7CE"));
+            assert!(b0.conditional.iter().any(|c| c.rules[0].kind == "dataBar"));
+            assert!(b0.validations.iter().any(|v| v.kind == "list" && v.source.as_deref() == Some("\"노트북,모니터,키보드\"") && v.error.as_deref() == Some("목록에서 고르세요")));
+            assert!(b0.validations.iter().any(|v| v.kind == "whole" && v.formula2.as_deref() == Some("1000")));
+            assert!(b0.notes.iter().any(|n| n.row == 2 && n.col == 1 && n.text.contains("새 메모 <확인>")));
+            // 다 지우기
+            let mut wb2 = back.clone();
+            let t0 = &mut wb2.sheets[0];
+            t0.auto_filter = None;
+            t0.filter_edited = true;
+            t0.conditional.clear();
+            t0.cond_edited = true;
+            t0.validations.clear();
+            t0.valid_edited = true;
+            t0.notes.clear();
+            t0.notes_edited = true;
+            t0.dirty = true;
+            let saved2 = write(&saved, &wb2).unwrap();
+            let back2 = xlsx::read_from(Cursor::new(saved2.clone())).unwrap();
+            let c0 = &back2.sheets[0];
+            assert!(c0.auto_filter.is_none() && c0.conditional.is_empty() && c0.validations.is_empty() && c0.notes.is_empty());
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/private");
+            if dir.exists() {
+                std::fs::write(dir.join(format!("lists_out{k}.xlsx")), &saved).unwrap();
+                std::fs::write(dir.join(format!("lists_cleared{k}.xlsx")), &saved2).unwrap();
+            }
+        }
     }
 
     #[test]

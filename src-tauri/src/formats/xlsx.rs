@@ -697,7 +697,7 @@ fn ranges_of(sqref: &str) -> Vec<Range> {
 }
 
 fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[CondStyle], theme: &Theme, sheet: &mut Sheet) {
-    for cf in children(root, "conditionalFormatting") {
+    for (raw, cf) in children(root, "conditionalFormatting").enumerate() {
         let ranges = ranges_of(cf.attribute("sqref").unwrap_or(""));
         if ranges.is_empty() {
             continue;
@@ -736,7 +736,7 @@ fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[Con
                 }
             })
             .collect();
-        sheet.conditional.push(CondFormat { ranges, rules });
+        sheet.conditional.push(CondFormat { ranges, rules, raw: Some(raw as u32) });
     }
     if let Some(list) = child(root, "hyperlinks") {
         for h in children(list, "hyperlink") {
@@ -749,14 +749,40 @@ fn read_extras(root: Node, rels: &HashMap<String, super::docx::Rel>, dxfs: &[Con
         }
     }
     if let Some(list) = child(root, "dataValidations") {
-        for v in children(list, "dataValidation") {
+        for (raw, v) in children(list, "dataValidation").enumerate() {
             let ranges = ranges_of(v.attribute("sqref").unwrap_or(""));
-            let kind = v.attribute("type").unwrap_or("any").to_string();
-            if ranges.is_empty() || kind == "any" {
+            let kind = v.attribute("type").unwrap_or("none").to_string();
+            if ranges.is_empty() {
                 continue;
             }
-            let source = children(v, "formula1").next().and_then(|f| f.text()).map(String::from);
-            sheet.validations.push(Validation { ranges, kind, source });
+            let text = |name: &'static str| children(v, name).next().and_then(|f| f.text()).map(String::from);
+            let attr = |name: &str| v.attribute(name).map(String::from);
+            sheet.validations.push(Validation {
+                ranges,
+                kind,
+                source: text("formula1"),
+                operator: attr("operator"),
+                formula2: text("formula2"),
+                allow_blank: on(v, "allowBlank"),
+                error_style: attr("errorStyle"),
+                error_title: attr("errorTitle"),
+                error: attr("error"),
+                prompt_title: attr("promptTitle"),
+                prompt: attr("prompt"),
+                raw: Some(raw as u32),
+            });
+        }
+    }
+    if let Some(af) = child(root, "autoFilter") {
+        if let Some(range) = af.attribute("ref").and_then(parse_range) {
+            let columns = children(af, "filterColumn")
+                .filter_map(|fc| {
+                    let col = attr_u32(fc, "colId")?;
+                    let filters = child(fc, "filters")?;
+                    Some(FilterColumn { col, values: children(filters, "filter").filter_map(|f| f.attribute("val")).map(String::from).collect(), blank: on(filters, "blank") })
+                })
+                .collect();
+            sheet.auto_filter = Some(AutoFilter { range, columns });
         }
     }
 }

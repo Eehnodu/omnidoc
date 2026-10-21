@@ -483,6 +483,20 @@ export function insertDelete(wb: Workbook, s: number, rows: boolean, at: number,
           const ranges = v.ranges.flatMap((g) => adjustRange(g, rows, at, count) ?? []);
           return ranges.length ? [{ ...v, ranges }] : [];
         }),
+        autoFilter: (() => {
+          const af = moved.autoFilter;
+          if (!af) return af;
+          const range = adjustRange(af.range, rows, at, count);
+          // 머리글 행이 지워지면 필터도 없어진다
+          if (!range || (rows && shift(af.range.r1) === null)) return undefined;
+          const columns = rows
+            ? af.columns
+            : af.columns?.flatMap((fc) => {
+                const c = shift(af.range.c1 + fc.col);
+                return c === null ? [] : [{ ...fc, col: c - range.c1 }];
+              });
+          return { ...af, range, columns };
+        })(),
         pictures: moved.pictures?.map((p) => {
           const idx = rows ? 2 : 0;
           const from = [...p.from] as typeof p.from;

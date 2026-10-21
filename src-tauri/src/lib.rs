@@ -161,6 +161,14 @@ fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> 
     })
 }
 
+/// 글 파일로 저장한다 (CSV 내보내기 등). bom이면 UTF-8 BOM을 붙인다 (Excel이 한글을 바로 읽게).
+#[tauri::command]
+fn save_text_file(path: PathBuf, text: String, bom: bool) -> Result<(), String> {
+    let mut bytes = if bom { vec![0xEF, 0xBB, 0xBF] } else { Vec::new() };
+    bytes.extend_from_slice(text.as_bytes());
+    write_atomically(&path, &bytes)
+}
+
 /// 문서에 넣을 그림 파일을 읽어 보관한다. 화면은 받은 열쇠로 그림을 그리고, 저장할 때 패키지에 넣는다.
 #[derive(serde::Serialize)]
 struct LoadedImage {
@@ -234,6 +242,7 @@ pub fn run() {
             save_hwp_document,
             read_xlsx_document,
             save_xlsx_document,
+            save_text_file,
             load_image
         ])
         .run(tauri::generate_context!())

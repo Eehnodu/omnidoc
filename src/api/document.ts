@@ -53,6 +53,19 @@ export function saveHwpDocument(doc: FlowDocument, path: string): Promise<void> 
   return invoke<void>("save_hwp_document", { doc, path });
 }
 
+/** 글 파일로 저장 (CSV 내보내기). bom이면 UTF-8 BOM을 붙인다. */
+export function saveTextFile(path: string, text: string, bom: boolean): Promise<void> {
+  return invoke<void>("save_text_file", { path, text, bom });
+}
+
+/** 다른 형식으로 내보낼 경로 고르기 */
+export async function pickExportPath(current: string, ext: string, label: string): Promise<string | null> {
+  const base = current.replace(/\.[^.\\/]+$/, "");
+  const path = await save({ defaultPath: `${base}.${ext}`, filters: [{ name: label, extensions: [ext] }] });
+  if (!path) return null;
+  return path.toLowerCase().endsWith(`.${ext}`) ? path : `${path}.${ext}`;
+}
+
 /** 그림 파일을 읽어 보관하고 열쇠와 픽셀 크기를 받는다 */
 export function loadImage(path: string): Promise<{ image: string; width: number; height: number }> {
   return invoke("load_image", { path });

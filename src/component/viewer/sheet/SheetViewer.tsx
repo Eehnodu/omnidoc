@@ -29,11 +29,50 @@ import {
   X,
   Printer,
   Link2,
+  Scissors,
+  Copy,
+  ClipboardPaste,
+  Eraser,
+  FunctionSquare,
+  Calculator,
+  Eye,
+  FileDown,
+  FileSpreadsheet,
+  Table2,
+  Paintbrush,
+  PanelLeftClose,
+  ListOrdered,
+  Landmark,
+  ToggleLeft,
+  Type,
+  CalendarClock,
+  BookOpen,
+  Pi,
+  BarChart3,
+  Info,
+  Filter,
+  RefreshCw,
+  CopyMinus,
+  ShieldCheck,
+  Highlighter,
+  MessageSquarePlus,
+  MessageSquareX,
+  MessagesSquare,
+  ChevronLeft,
+  ChevronRight,
+  Tags,
 } from "lucide-react";
+import { addConditional, applyFilter, clearConditional, filterChoices, noteAt, refilter, removeDuplicates, setAutoFilter, setNote, setValidation, shownText, validationAt } from "./data";
+import { CondDialog, CondKind, DuplicatesDialog, FilterMenu, NameManager, NoteDialog, ValidationDialog } from "./DataDialogs";
+import Papa from "papaparse";
+import SheetRibbon, { RibbonItem, RibbonTab } from "./SheetRibbon";
+import FunctionDialog from "./FunctionDialog";
+import FormatDialog from "./FormatDialog";
+import { CATALOG, CATEGORIES, formulaContext, functionInfo, suggest, syntaxOf } from "./formula/catalog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import PrintSheet from "./PrintSheet";
 import { autoFill, currentRegion, findAll, FindHit, hideCols, hideRows, looksLikeHeader, replaceIn, sortRange } from "./ops";
-import { pickSavePath, readXlsxDocument, saveXlsxDocument } from "../../../api/document";
+import { pickExportPath, pickSavePath, readXlsxDocument, saveTextFile, saveXlsxDocument } from "../../../api/document";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { DocumentInfo } from "../../../types/document";
 import { CellStyle, Workbook } from "../../../types/sheet";
@@ -73,6 +112,8 @@ import {
   toScalar,
   unmergeRange,
   PT_TO_PX,
+  recalc,
+  parseInput,
 } from "./model";
 import { formatValue } from "./numfmt";
 import SheetGrid, { fontCss, HEADER_H, useGeometry } from "./SheetGrid";
@@ -80,6 +121,7 @@ import { CondEval } from "./conditional";
 import { tokenize } from "./formula/parse";
 import { Pos, SheetSel, selRange, useSheetEditor } from "./useSheetEditor";
 import "../../../styles/sheet.css";
+import "../../../styles/sheet-ribbon.css";
 
 interface Props {
   doc: DocumentInfo;
@@ -111,6 +153,8 @@ interface Editing {
 }
 
 const ZOOMS = [50, 75, 90, 100, 125, 150, 200];
+/** 새 메모 작성자 */
+const NOTE_AUTHOR = "omnidoc";
 
 function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props & { initial: Workbook }) {
   const ed = useSheetEditor(initial);
@@ -120,6 +164,20 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const [zoom, setZoom] = useState((sheet.zoom ?? 100) / 100);
   const [notice, setNotice] = useState<string | null>(null);
   const [printing, setPrinting] = useState(false);
+  const [fnDialog, setFnDialog] = useState<{ category?: (typeof CATEGORIES)[number] } | null>(null);
+  const [formatDialog, setFormatDialog] = useState(false);
+  const [showFormulas, setShowFormulas] = useState(false);
+  const [suggestIndex, setSuggestIndex] = useState(0);
+  const [caret, setCaret] = useState<number | null>(null);
+  const [filterMenu, setFilterMenu] = useState<{ col: number; left: number; top: number } | null>(null);
+  const [dupDialog, setDupDialog] = useState(false);
+  const [validDialog, setValidDialog] = useState(false);
+  const [condDialog, setCondDialog] = useState<CondKind | null>(null);
+  const [noteDialog, setNoteDialog] = useState<{ r: number; c: number } | null>(null);
+  const [nameDialog, setNameDialog] = useState(false);
+  const [showNotes, setShowNotes] = useState(false);
+  /** 입력을 마칠 때 데이터 유효성 검사 (계산기가 뒤에서 만들어지므로 ref로) */
+  const validateRef = useRef<(r: number, c: number, text: string) => boolean>(() => true);
   const [linkDialog, setLinkDialog] = useState<{ url: string } | null>(null);
   const currentLink = sheet.links?.find((l) => sel.focus.r >= l.range.r1 && sel.focus.r <= l.range.r2 && sel.focus.c >= l.range.c1 && sel.focus.c <= l.range.c2);
   const [clip, setClip] = useState<{ clip: Clip; cut: boolean; sheet: number } | null>(null);
@@ -131,6 +189,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const range = selRange(sel);
   const focusCell = getCell(sheet, sel.focus.r, sel.focus.c);
   const focusStyle: CellStyle | undefined = wb.styles[focusCell?.style ?? 0];
+  const focusNote = noteAt(sheet, sel.focus.r, sel.focus.c);
 
   useEffect(() => {
     onModified?.(ed.modified);
@@ -175,6 +234,11 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   }, [sheet, range.r1, range.r2, range.c1, range.c2, wb.sheets.length, wb.date1904, focusStyle, onStatus]);
 
   const refocus = useCallback(() => inputRef.current?.focus({ preventScroll: true }), []);
+  const deleteNote = () => {
+    if (!focusNote) return;
+    ed.apply((book, sh) => setNote(book, sh, sel.focus.r, sel.focus.c, null, ""));
+    refocus();
+  };
   useEffect(() => {
     if (!editing?.bar) refocus();
   }, [s, refocus, editing?.bar]);
@@ -208,8 +272,9 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
     (move?: { dr: number; dc: number }) => {
       if (!editing) return;
       const { r, c, text } = editing;
-      setEditing(null);
       const original = inputOf(getCell(wb.sheets[s], r, c), wb.styles[getCell(wb.sheets[s], r, c)?.style ?? 0]);
+      if (text !== original && !validateRef.current(r, c, text)) return;
+      setEditing(null);
       const next = move ? clampPos({ r: r + move.dr, c: c + move.dc }) : { r, c };
       const nextSel = { anchor: next, focus: next };
       if (text !== original) {
@@ -237,6 +302,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       const cell = getCell(sheet, p.r, p.c);
       const initialText = text ?? inputOf(cell, wb.styles[cell?.style ?? 0]);
       setEditing({ r: p.r, c: p.c, text: initialText, mode });
+      setCaret(null);
       requestAnimationFrame(() => {
         const el = inputRef.current;
         if (!el) return;
@@ -298,15 +364,6 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
     const at = rows ? range.r1 : range.c1;
     const n = rows ? Math.min(range.r2 - range.r1 + 1, 1000) : Math.min(range.c2 - range.c1 + 1, 200);
     ed.apply((book, sh) => insertDelete(book, sh, rows, at, insert ? n : -n));
-    refocus();
-  };
-  const freeze = () => {
-    ed.apply((book, sh) => {
-      const sheets = [...book.sheets];
-      const cur = sheets[sh];
-      sheets[sh] = { ...cur, freeze: cur.freeze ? undefined : sel.focus.r + sel.focus.c > 0 ? [sel.focus.r, sel.focus.c] : undefined, dirty: true };
-      return { ...book, sheets };
-    });
     refocus();
   };
   const borders = (kind: BorderKind) => {
@@ -377,6 +434,48 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
     reveal(target);
   };
 
+  // ───── 수식 자동 완성 ─────
+  const caretOf = () => Math.min(caret ?? editing?.text.length ?? 0, editing?.text.length ?? 0);
+  const trackCaret = (e: React.SyntheticEvent<HTMLInputElement | HTMLTextAreaElement>) => setCaret(e.currentTarget.selectionStart);
+  const fctx = editing && editing.text.startsWith("=") ? formulaContext(editing.text.slice(0, Math.min(caretOf(), editing.text.length))) : null;
+  const suggestions = fctx?.typing ? suggest(fctx.typing).slice(0, 8) : [];
+  const hint = !suggestions.length && fctx?.inside ? functionInfo(fctx.inside.name) : null;
+  const acceptSuggest = (name: string) => {
+    if (!editing || !fctx?.typing) return;
+    const at = caretOf();
+    const text = editing.text.slice(0, fctx.typingStart) + name + "(" + editing.text.slice(at);
+    const pos = fctx.typingStart + name.length + 1;
+    setEditing({ ...editing, text, pickFrom: undefined, pick: null });
+    setCaret(pos);
+    setSuggestIndex(0);
+    requestAnimationFrame(() => {
+      const el = editing.bar ? barRef.current : inputRef.current;
+      el?.focus({ preventScroll: true });
+      el?.setSelectionRange(pos, pos);
+      // 같은 키 이벤트에서 React onSelect가 옛 커서 자리를 다시 넣으므로 한 번 더
+      setCaret(pos);
+    });
+  };
+  /** 자동 완성 목록이 열려 있을 때 키 처리. 처리했으면 true */
+  const suggestKey = (e: React.KeyboardEvent) => {
+    if (!suggestions.length) return false;
+    const i = Math.min(suggestIndex, suggestions.length - 1);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      e.stopPropagation();
+      setSuggestIndex((i + (e.key === "ArrowDown" ? 1 : suggestions.length - 1)) % suggestions.length);
+      return true;
+    }
+    if (e.key === "Tab" || (e.key === "Enter" && suggestIndex > 0)) {
+      e.preventDefault();
+      e.stopPropagation();
+      acceptSuggest(suggestions[i].name);
+      return true;
+    }
+    return false;
+  };
+  useEffect(() => setSuggestIndex(0), [fctx?.typing]);
+
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key;
@@ -386,6 +485,9 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       e.stopPropagation();
       fn();
     };
+    if (ctrl && (key === "`" || e.code === "Backquote")) return stop(() => setShowFormulas((v) => !v));
+    if (editing && suggestKey(e)) return;
+    if (editing && e.shiftKey && key === "F3") return stop(() => setFnDialog({}));
     if (editing) {
       if (key === "Enter" && e.altKey) return stop(() => {
         const el = e.currentTarget;
@@ -407,6 +509,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
     if (ctrl && !e.altKey) {
       const k = key.toLowerCase();
       if (k === "s") return stop(() => (e.shiftKey ? saveAs() : save()));
+      if (key === "1") return stop(() => setFormatDialog(true));
+      if (k === "l" && e.shiftKey) return stop(toggleFilter);
+      if (key === "F3") return stop(() => setNameDialog(true));
+      if (k === "p") return stop(() => setPrinting(true));
       if (k === "z") return stop(ed.undo);
       if (k === "y") return stop(ed.redo);
       if (k === "c") return stop(() => doCopy(false));
@@ -458,8 +564,14 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
         const rows = Math.max(1, Math.floor((view.h - HEADER_H) / 20) - 1);
         return stop(() => move(key === "PageDown" ? rows : -rows, 0, e.shiftKey, false));
       }
+      case "F3":
+        if (e.shiftKey) return stop(() => setFnDialog({}));
+        return;
       case "F2":
+        if (e.shiftKey) return stop(() => setNoteDialog({ r: sel.focus.r, c: sel.focus.c }));
         return stop(() => startEdit(sel.focus, null, "edit"));
+      case "F9":
+        return stop(() => ed.apply((book) => recalc(book)));
       case "Delete":
       case "Backspace":
         return stop(() => {
@@ -498,6 +610,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
       const from = editing.pickFrom ?? editing.text.length;
       const ref = (s !== editing.r ? "" : "") + rangeName(rg);
       setEditing({ ...editing, text: editing.text.slice(0, from) + ref, pickFrom: from, pick: rg });
+      setCaret(null);
       if (!dragging) requestAnimationFrame(() => (editing.bar ? barRef.current : inputRef.current)?.focus({ preventScroll: true }));
       return;
     }
@@ -651,6 +764,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
         ...(cellMenu.kind !== "row" ? [{ label: "열 삽입", run: () => structure(false, true) }, { label: "열 삭제", run: () => structure(false, false) }] : []),
         { label: "내용 지우기", run: () => ed.apply((book, sh) => clearRange(book, sh, clipRange(range, sheet))) },
         { label: "-", run: () => {} },
+        { label: focusNote ? "메모 편집" : "새 메모", run: () => setNoteDialog({ r: sel.focus.r, c: sel.focus.c }) },
+        ...(focusNote ? [{ label: "메모 삭제", run: deleteNote }] : []),
+        { label: "셀 서식…", run: () => setFormatDialog(true) },
+        { label: "-", run: () => {} },
         { label: "오름차순 정렬", run: () => sortSelection(false) },
         { label: "내림차순 정렬", run: () => sortSelection(true) },
         ...(cellMenu.kind === "row"
@@ -697,112 +814,653 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
   const currentFmt = focusStyle?.numFmt ?? "General";
   const fmtOption = NUMBER_FORMATS.find((f) => f.code === currentFmt);
 
+  // ───── 데이터 유효성 검사 ─────
+  validateRef.current = (r, c, t) => {
+    const v = validationAt(sheet, r, c);
+    if (!v || ["none", "any", "custom"].includes(v.kind) || t === "" || t.startsWith("=")) return true;
+    const num = (f?: string) => {
+      if (f === undefined || f.trim() === "") return NaN;
+      const x = parseInput(f.trim()).value;
+      return x.t === "number" ? x.v : NaN;
+    };
+    const cmp = (x: number) => {
+      const a = num(v.source);
+      const b = num(v.formula2);
+      if (isNaN(a)) return true;
+      switch (v.operator ?? "between") {
+        case "between":
+          return x >= a && (isNaN(b) || x <= b);
+        case "notBetween":
+          return x < a || (!isNaN(b) && x > b);
+        case "equal":
+          return x === a;
+        case "notEqual":
+          return x !== a;
+        case "greaterThan":
+          return x > a;
+        case "lessThan":
+          return x < a;
+        case "greaterThanOrEqual":
+          return x >= a;
+        case "lessThanOrEqual":
+          return x <= a;
+      }
+      return true;
+    };
+    let ok = true;
+    if (v.kind === "list") {
+      const opts = v.source ? listOptions(wb, s, v.source, calc) : [];
+      ok = !opts.length || opts.some((o) => o.toLowerCase() === t.trim().toLowerCase());
+    } else if (v.kind === "textLength") ok = cmp(t.length);
+    else {
+      const x = parseInput(t).value;
+      ok = x.t === "number" && (v.kind !== "whole" || Number.isInteger(x.v)) && cmp(x.v);
+    }
+    if (ok) return true;
+    const msg = `${v.errorTitle ? `${v.errorTitle}\n\n` : ""}${v.error || "이 값은 이 셀에 정의된 데이터 유효성 검사 제한과 일치하지 않습니다."}`;
+    if (v.errorStyle === "warning") return window.confirm(`${msg}\n\n그래도 넣을까요?`);
+    window.alert(msg);
+    return v.errorStyle === "information";
+  };
+
+  // ───── 필터 · 중복 · 조건부 서식 · 메모 ─────
+  const af = sheet.autoFilter;
+  const toggleFilter = () => {
+    if (editing) commit();
+    if (af) {
+      ed.apply((book, sh) => setAutoFilter(book, sh, null));
+      setNotice("필터를 껐어요");
+    } else {
+      const multi = range.r1 !== range.r2 || range.c1 !== range.c2;
+      const rg = multi ? clipRange(range, sheet) : currentRegion(sheet, sel.focus.r, sel.focus.c);
+      if (rg.r1 === rg.r2) {
+        setNotice("필터를 걸 데이터 범위를 고르세요 (머리글 행과 데이터)");
+        return;
+      }
+      ed.apply((book, sh) => setAutoFilter(book, sh, rg));
+    }
+    refocus();
+  };
+  const clearFilters = () => {
+    if (!af?.columns?.length) return;
+    ed.apply((book, sh) => {
+      let next = book;
+      for (const fc of af.columns ?? []) next = applyFilter(next, sh, af.range.c1 + fc.col, null);
+      return next;
+    });
+    refocus();
+  };
+  const reapplyFilter = () => {
+    if (!af) return;
+    const region = currentRegion(sheet, af.range.r1, af.range.c1);
+    const grown = { ...af.range, r2: Math.max(af.range.r2, region.r2) };
+    ed.apply((book, sh) => {
+      const sheets = [...book.sheets];
+      sheets[sh] = { ...sheets[sh], autoFilter: { ...af, range: grown }, filterEdited: true, dirty: true };
+      return refilter({ ...book, sheets }, sh);
+    });
+    refocus();
+  };
+  const openFilterMenu = (col: number, left: number, top: number) => {
+    if (editing) commit();
+    setFilterMenu({ col, left, top });
+  };
+  const dupColumns = useMemo(() => {
+    if (!dupDialog) return [];
+    const multi = range.r1 !== range.r2 || range.c1 !== range.c2;
+    const rg = multi ? clipRange(range, sheet) : currentRegion(sheet, sel.focus.r, sel.focus.c);
+    return Array.from({ length: rg.c2 - rg.c1 + 1 }, (_, i) => ({ col: rg.c1 + i, name: cellName(0, rg.c1 + i).replace(/\d+$/, ""), headerName: shownText(wb, sheet, rg.r1, rg.c1 + i) }));
+  }, [dupDialog, range, sheet, sel.focus, wb]);
+  const dupRange = () => {
+    const multi = range.r1 !== range.r2 || range.c1 !== range.c2;
+    return multi ? clipRange(range, sheet) : currentRegion(sheet, sel.focus.r, sel.focus.c);
+  };
+  const dataBar = (color: string) => {
+    const rg = clipRange(range, sheet);
+    ed.apply((book, sh) => addConditional(book, sh, rg, { kind: "dataBar", stops: [{ kind: "min", color }, { kind: "max", color }] }));
+    refocus();
+  };
+  const colorScale = (colors: string[]) => {
+    const rg = clipRange(range, sheet);
+    const stops = colors.length === 3 ? [{ kind: "min", color: colors[0] }, { kind: "percentile", value: "50", color: colors[1] }, { kind: "max", color: colors[2] }] : [{ kind: "min", color: colors[0] }, { kind: "max", color: colors[1] }];
+    ed.apply((book, sh) => addConditional(book, sh, rg, { kind: "colorScale", stops }));
+    refocus();
+  };
+  const jumpNote = (dir: 1 | -1) => {
+    const list = [...(sheet.notes ?? [])].sort((a, b) => a.row - b.row || a.col - b.col);
+    if (!list.length) return setNotice("이 시트에는 메모가 없어요");
+    const key = (n: { row: number; col: number }) => n.row * 20000 + n.col;
+    const cur = sel.focus.r * 20000 + sel.focus.c;
+    const next = dir > 0 ? list.find((n) => key(n) > cur) ?? list[0] : [...list].reverse().find((n) => key(n) < cur) ?? list[list.length - 1];
+    const p = { r: next.row, c: next.col };
+    ed.setSel({ anchor: p, focus: p });
+    reveal(p);
+    setNoteDialog(p);
+  };
+  const condMenu: (RibbonItem | "-")[] = [
+    { label: "셀 강조 규칙", disabled: true },
+    { label: "  보다 큼…", run: () => setCondDialog("greaterThan") },
+    { label: "  보다 작음…", run: () => setCondDialog("lessThan") },
+    { label: "  다음 값의 사이에 있음…", run: () => setCondDialog("between") },
+    { label: "  같음…", run: () => setCondDialog("equal") },
+    { label: "  텍스트 포함…", run: () => setCondDialog("containsText") },
+    { label: "  발생 날짜 (오늘)…", run: () => setCondDialog("dateToday") },
+    { label: "  중복 값…", run: () => setCondDialog("duplicateValues") },
+    "-",
+    { label: "상위/하위 규칙", disabled: true },
+    { label: "  상위 10개 항목…", run: () => setCondDialog("top") },
+    { label: "  상위 10%…", run: () => setCondDialog("topPercent") },
+    { label: "  하위 10개 항목…", run: () => setCondDialog("bottom") },
+    { label: "  하위 10%…", run: () => setCondDialog("bottomPercent") },
+    { label: "  평균 초과…", run: () => setCondDialog("aboveAverage") },
+    { label: "  평균 미만…", run: () => setCondDialog("belowAverage") },
+    "-",
+    { label: "데이터 막대", disabled: true },
+    { label: "  파랑 데이터 막대", run: () => dataBar("#638EC6") },
+    { label: "  녹색 데이터 막대", run: () => dataBar("#63C384") },
+    { label: "  빨강 데이터 막대", run: () => dataBar("#FF555A") },
+    { label: "  주황 데이터 막대", run: () => dataBar("#FFB628") },
+    "-",
+    { label: "색조", disabled: true },
+    { label: "  녹색 - 노랑 - 빨강", run: () => colorScale(["#63BE7B", "#FFEB84", "#F8696B"]) },
+    { label: "  빨강 - 노랑 - 녹색", run: () => colorScale(["#F8696B", "#FFEB84", "#63BE7B"]) },
+    { label: "  흰색 - 녹색", run: () => colorScale(["#FCFCFF", "#63BE7B"]) },
+    { label: "  흰색 - 빨강", run: () => colorScale(["#FCFCFF", "#F8696B"]) },
+    "-",
+    { label: "새 규칙 (수식 사용)…", run: () => setCondDialog("formula") },
+    { label: "규칙 지우기: 선택한 셀", run: () => ed.apply((book, sh) => clearConditional(book, sh, clipRange(range, sheet))) },
+    { label: "규칙 지우기: 시트 전체", disabled: !sheet.conditional?.length, run: () => ed.apply((book, sh) => clearConditional(book, sh, null)) },
+  ];
+
+  // ───── 함수 넣기 · 자동 합계 종류 ─────
+  const insertFunction = (name: string) => {
+    setFnDialog(null);
+    const base = editing ? editing.text : "=";
+    const text = (base.startsWith("=") ? base : "=") + `${name}(`;
+    setEditing({ r: editing?.r ?? sel.focus.r, c: editing?.c ?? sel.focus.c, text, mode: "edit", bar: editing?.bar });
+    setCaret(null);
+    requestAnimationFrame(() => {
+      const el = editing?.bar ? barRef.current : inputRef.current;
+      el?.focus({ preventScroll: true });
+      el?.setSelectionRange(text.length, text.length);
+    });
+  };
+  const autoFn = (fn: string) => {
+    if (editing) return;
+    const formula = autoSumFormula(wb, s, sel.focus.r, sel.focus.c).replace(/^SUM/, fn);
+    startEdit(sel.focus, `=${formula}`, "edit");
+  };
+  const clearKind = (kind: "all" | "formats" | "contents") => {
+    if (editing) commit();
+    const rg = clipRange(range, sheet);
+    ed.apply((book, sh) => {
+      let next = book;
+      if (kind !== "formats") next = clearRange(next, sh, rg);
+      if (kind !== "contents") next = applyStyle(next, sh, rg, () => ({ ...book.styles[0] }));
+      return next;
+    });
+    refocus();
+  };
+  const setFreeze = (f: [number, number] | undefined) => {
+    ed.apply((book, sh) => {
+      const sheets = [...book.sheets];
+      sheets[sh] = { ...sheets[sh], freeze: f, dirty: true };
+      return { ...book, sheets };
+    });
+    refocus();
+  };
+  const exportCsv = async () => {
+    const path = await pickExportPath(doc.path, "csv", "CSV (쉼표로 분리)");
+    if (!path) return;
+    const ext = extent(sheet);
+    const rows: string[][] = [];
+    for (let r = 0; r < ext.rows; r++) {
+      const row: string[] = [];
+      for (let c = 0; c < ext.cols; c++) {
+        const cell = getCell(sheet, r, c);
+        row.push(cell ? formatValue(cell.value, wb.styles[cell.style]?.numFmt ?? "General", wb.date1904).text : "");
+      }
+      rows.push(row);
+    }
+    try {
+      await saveTextFile(path, Papa.unparse(rows, { newline: "\r\n" }), true);
+      setNotice(`"${sheet.name}" 시트를 CSV로 저장했어요`);
+    } catch (e) {
+      setNotice(`CSV로 저장하지 못했어요: ${String(e)}`);
+    }
+  };
+  const toggleGrid = () =>
+    ed.apply((book, sh) => {
+      const sheets = [...book.sheets];
+      sheets[sh] = { ...sheets[sh], showGrid: !sheets[sh].showGrid, dirty: true };
+      return { ...book, sheets };
+    });
+
+  const quickTools = (
+    <>
+      {tool("저장 (Ctrl+S)", <Save size={15} />, save, { active: ed.modified })}
+      {tool("되돌리기 (Ctrl+Z)", <Undo2 size={15} />, ed.undo, { disabled: !ed.canUndo })}
+      {tool("다시 실행 (Ctrl+Y)", <Redo2 size={15} />, ed.redo, { disabled: !ed.canRedo })}
+    </>
+  );
+  const ribbonRight = (
+    <>
+      {notice && <span className="viewer__bar-note">{notice}</span>}
+      <select className="ribbon__select" title="확대/축소" aria-label="확대/축소" value={Math.round(zoom * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)}>
+        {ZOOMS.map((z) => (
+          <option key={z} value={z}>
+            {z}%
+          </option>
+        ))}
+      </select>
+    </>
+  );
+  const FN_ICONS: Record<(typeof CATEGORIES)[number], React.ReactNode> = {
+    재무: <Landmark size={20} />,
+    논리: <ToggleLeft size={20} />,
+    텍스트: <Type size={20} />,
+    "날짜/시간": <CalendarClock size={20} />,
+    "찾기/참조": <BookOpen size={20} />,
+    "수학/삼각": <Pi size={20} />,
+    통계: <BarChart3 size={20} />,
+    정보: <Info size={20} />,
+  };
+  const fnMenu = (cat: (typeof CATEGORIES)[number]): RibbonItem => ({
+    label: cat,
+    icon: FN_ICONS[cat],
+    big: true,
+    menu: [
+      ...CATALOG.filter((x) => x.category === cat).map((x) => ({ label: x.name, title: `${syntaxOf(x)} — ${x.desc}`, run: () => insertFunction(x.name) })),
+      "-" as const,
+      { label: "함수 삽입…", run: () => setFnDialog({ category: cat }) },
+    ],
+  });
+  const autoSumMenu: (RibbonItem | "-")[] = [
+    { label: "합계", run: () => autoFn("SUM") },
+    { label: "평균", run: () => autoFn("AVERAGE") },
+    { label: "숫자 개수", run: () => autoFn("COUNT") },
+    { label: "최대값", run: () => autoFn("MAX") },
+    { label: "최소값", run: () => autoFn("MIN") },
+    "-",
+    { label: "기타 함수…", run: () => setFnDialog({}) },
+  ];
+  const fontNode = (
+    <span className="xr__row">
+      <select className="ribbon__select" title="글꼴" aria-label="글꼴" value={focusStyle?.font.name ?? ""} onChange={(e) => font({ name: e.target.value })}>
+        {!SHEET_FONTS.includes(focusStyle?.font.name ?? "") && <option value={focusStyle?.font.name ?? ""}>{focusStyle?.font.name}</option>}
+        {SHEET_FONTS.map((f) => (
+          <option key={f} value={f}>
+            {f}
+          </option>
+        ))}
+      </select>
+      <select className="ribbon__select ribbon__size" title="글꼴 크기" aria-label="글꼴 크기" value={focusStyle?.font.size ?? 11} onChange={(e) => font({ size: Number(e.target.value) })}>
+        {!SHEET_SIZES.includes(focusStyle?.font.size ?? 11) && <option value={focusStyle?.font.size}>{focusStyle?.font.size}</option>}
+        {SHEET_SIZES.map((v) => (
+          <option key={v} value={v}>
+            {v}
+          </option>
+        ))}
+      </select>
+    </span>
+  );
+  const colorNode = (
+    <span className="xr__row">
+      <label className="ribbon__color" title="글꼴 색">
+        <span style={{ borderColor: focusStyle?.font.color ?? "#000000" }}>가</span>
+        <input type="color" value={focusStyle?.font.color ?? "#000000"} onChange={(e) => font({ color: e.target.value.toUpperCase() })} />
+      </label>
+      <label className="ribbon__color" title="채우기 색">
+        <span className="ribbon__fill" style={{ borderColor: focusStyle?.fill ?? "#FFFF00" }}>
+          ▧
+        </span>
+        <input type="color" value={focusStyle?.fill ?? "#FFFF00"} onChange={(e) => style((st) => ({ ...st, fill: e.target.value.toUpperCase() }))} />
+      </label>
+    </span>
+  );
+  const numFmtNode = (
+    <select className="ribbon__select" title="표시 형식" aria-label="표시 형식" value={fmtOption ? fmtOption.code : "__custom"} onChange={(e) => (e.target.value === "__more" ? setFormatDialog(true) : style((st) => ({ ...st, numFmt: e.target.value })))}>
+      {!fmtOption && <option value="__custom">사용자 지정</option>}
+      {NUMBER_FORMATS.map((f) => (
+        <option key={f.code} value={f.code}>
+          {f.label}
+        </option>
+      ))}
+      <option value="__more">기타 표시 형식…</option>
+    </select>
+  );
+  const ribbonTabs: RibbonTab[] = [
+    {
+      name: "파일",
+      groups: [
+        {
+          name: "저장",
+          items: [
+            { label: "저장", icon: <Save size={20} />, big: true, run: save, dot: ed.modified, title: "저장 (Ctrl+S)" },
+            { label: "다른 이름으로 저장", icon: <SaveAll size={20} />, big: true, run: saveAs, title: "다른 이름으로 저장 (Ctrl+Shift+S)" },
+            { label: "CSV로 저장", icon: <FileDown size={20} />, big: true, run: exportCsv, title: "지금 시트를 CSV(쉼표로 분리)로 저장" },
+          ],
+        },
+        { name: "인쇄", items: [{ label: "인쇄", icon: <Printer size={20} />, big: true, run: () => setPrinting(true), title: "인쇄 (Ctrl+P)" }] },
+      ],
+    },
+    {
+      name: "홈",
+      groups: [
+        {
+          name: "클립보드",
+          items: [
+            { label: "붙여넣기", icon: <ClipboardPaste size={20} />, big: true, run: pasteFromClipboard, title: "붙여넣기 (Ctrl+V)" },
+            { label: "잘라내기", icon: <Scissors size={15} />, run: () => doCopy(true), title: "잘라내기 (Ctrl+X)" },
+            { label: "복사", icon: <Copy size={15} />, run: () => doCopy(false), title: "복사 (Ctrl+C)" },
+          ],
+        },
+        {
+          name: "글꼴",
+          items: [
+            { node: fontNode },
+            { label: "굵게", icon: <Bold size={15} />, run: () => font({ bold: !focusStyle?.font.bold }), on: !!focusStyle?.font.bold, title: "굵게 (Ctrl+B)" },
+            { label: "기울임꼴", icon: <Italic size={15} />, run: () => font({ italic: !focusStyle?.font.italic }), on: !!focusStyle?.font.italic, title: "기울임꼴 (Ctrl+I)" },
+            {
+              label: "밑줄",
+              icon: <Underline size={15} />,
+              run: () => font({ underline: focusStyle?.font.underline ? undefined : "single" }),
+              on: !!focusStyle?.font.underline,
+              title: "밑줄 (Ctrl+U)",
+              menu: [
+                { label: "밑줄", run: () => font({ underline: "single" }) },
+                { label: "이중 밑줄", run: () => font({ underline: "double" }) },
+                { label: "밑줄 없음", run: () => font({ underline: undefined }) },
+              ],
+            },
+            { label: "취소선", icon: <Strikethrough size={15} />, run: () => font({ strike: !focusStyle?.font.strike }), on: !!focusStyle?.font.strike },
+            {
+              label: "테두리",
+              icon: <Table2 size={15} />,
+              menu: [
+                { label: "아래쪽 테두리", run: () => borders("bottom") },
+                { label: "위쪽 테두리", run: () => borders("top") },
+                { label: "왼쪽 테두리", run: () => borders("left") },
+                { label: "오른쪽 테두리", run: () => borders("right") },
+                "-",
+                { label: "모든 테두리", run: () => borders("all") },
+                { label: "바깥쪽 테두리", run: () => borders("outside") },
+                { label: "굵은 바깥쪽 테두리", run: () => borders("thickOutside") },
+                { label: "굵은 아래쪽 테두리", run: () => borders("thickBottom") },
+                "-",
+                { label: "테두리 없음", run: () => borders("none") },
+                { label: "다른 테두리…", run: () => setFormatDialog(true) },
+              ],
+            },
+            { node: colorNode },
+          ],
+        },
+        {
+          name: "맞춤",
+          items: [
+            { label: "위쪽 맞춤", icon: <ArrowUpToLine size={15} />, run: () => style((st) => ({ ...st, vAlign: "top" })), on: focusStyle?.vAlign === "top" },
+            { label: "가운데 맞춤", icon: <FoldVertical size={15} />, run: () => style((st) => ({ ...st, vAlign: "center" })), on: focusStyle?.vAlign === "center", title: "세로 가운데 맞춤" },
+            { label: "아래쪽 맞춤", icon: <ArrowDownToLine size={15} />, run: () => style((st) => ({ ...st, vAlign: undefined })), on: !focusStyle?.vAlign || focusStyle.vAlign === "bottom" },
+            { label: "왼쪽", icon: <AlignLeft size={15} />, run: () => style((st) => ({ ...st, hAlign: st.hAlign === "left" ? undefined : "left" })), on: focusStyle?.hAlign === "left", title: "텍스트 왼쪽 맞춤" },
+            { label: "가운데", icon: <AlignCenter size={15} />, run: () => style((st) => ({ ...st, hAlign: st.hAlign === "center" ? undefined : "center" })), on: focusStyle?.hAlign === "center", title: "가운데 맞춤" },
+            { label: "오른쪽", icon: <AlignRight size={15} />, run: () => style((st) => ({ ...st, hAlign: st.hAlign === "right" ? undefined : "right" })), on: focusStyle?.hAlign === "right", title: "텍스트 오른쪽 맞춤" },
+            { label: "자동 줄 바꿈", icon: <WrapText size={15} />, run: () => style((st) => ({ ...st, wrap: !st.wrap || undefined })), on: !!focusStyle?.wrap },
+            {
+              label: "병합하고 가운데 맞춤",
+              icon: <Merge size={15} />,
+              run: toggleMerge,
+              on: merged,
+              menu: [
+                { label: "병합하고 가운데 맞춤", run: toggleMerge },
+                { label: "셀 병합", run: () => ed.apply((book, sh) => mergeRange(book, sh, range)) },
+                { label: "셀 분할", run: () => ed.apply((book, sh) => unmergeRange(book, sh, range)) },
+              ],
+            },
+          ],
+        },
+        {
+          name: "표시 형식",
+          items: [
+            { node: numFmtNode },
+            { label: "통화", icon: <span className="ribbon__text">₩</span>, run: () => style((st) => ({ ...st, numFmt: '"₩"#,##0' })), title: "통화 표시 형식" },
+            { label: "백분율", icon: <span className="ribbon__text">%</span>, run: () => style((st) => ({ ...st, numFmt: "0%" })), title: "백분율 스타일" },
+            { label: "쉼표", icon: <span className="ribbon__text">,</span>, run: () => style((st) => ({ ...st, numFmt: "#,##0" })), title: "쉼표 스타일" },
+            { label: "자릿수 늘림", icon: <span className="ribbon__text">.0+</span>, run: () => style((st) => ({ ...st, numFmt: changeDecimals(st.numFmt, 1) })) },
+            { label: "자릿수 줄임", icon: <span className="ribbon__text">.0−</span>, run: () => style((st) => ({ ...st, numFmt: changeDecimals(st.numFmt, -1) })) },
+          ],
+        },
+        {
+          name: "스타일",
+          items: [{ label: "조건부 서식", icon: <Highlighter size={20} />, big: true, menu: condMenu }],
+        },
+        {
+          name: "셀",
+          items: [
+            {
+              label: "삽입",
+              icon: <Plus size={18} />,
+              big: true,
+              menu: [
+                { label: "시트 행 삽입", run: () => structure(true, true) },
+                { label: "시트 열 삽입", run: () => structure(false, true) },
+                { label: "시트 삽입", run: () => {
+                  const at = s + 1;
+                  ed.apply((book) => addSheet(book, at));
+                  switchSheet(at);
+                } },
+              ],
+            },
+            {
+              label: "삭제",
+              icon: <Minus size={18} />,
+              big: true,
+              menu: [
+                { label: "시트 행 삭제", run: () => structure(true, false) },
+                { label: "시트 열 삭제", run: () => structure(false, false) },
+                { label: "시트 삭제", disabled: visibleSheets.length <= 1, run: () => {
+                  if (!window.confirm(`"${sheet.name}" 시트를 지울까요? 이 시트를 가리키는 수식은 #REF!가 됩니다.`)) return;
+                  const k = s;
+                  ed.apply((book) => deleteSheet(book, k));
+                  ed.setSheet(Math.max(0, k - 1));
+                } },
+              ],
+            },
+            {
+              label: "서식",
+              icon: <Paintbrush size={18} />,
+              big: true,
+              menu: [
+                { label: "셀 서식… (Ctrl+1)", run: () => setFormatDialog(true) },
+                "-",
+                { label: "행 높이 자동 맞춤", run: () => ed.apply((book, sh) => setRowHeight(book, sh, range.r1, Math.min(range.r2, extent(sheet).rows), null)) },
+                { label: "열 너비 자동 맞춤", run: () => { for (let c = range.c1; c <= Math.min(range.c2, extent(sheet).cols); c++) onAutoFitCol(c); } },
+                "-",
+                { label: "행 숨기기", run: () => ed.apply((book, sh) => hideRows(book, sh, range.r1, range.r2, true)) },
+                { label: "행 숨기기 취소", run: () => ed.apply((book, sh) => hideRows(book, sh, Math.max(0, range.r1 - 1), range.r2 + 1, false)) },
+                { label: "열 숨기기", run: () => ed.apply((book, sh) => hideCols(book, sh, range.c1, range.c2, true)) },
+                { label: "열 숨기기 취소", run: () => ed.apply((book, sh) => hideCols(book, sh, Math.max(0, range.c1 - 1), range.c2 + 1, false)) },
+                "-",
+                { label: "시트 이름 바꾸기", run: () => setRenaming({ k: s, text: sheet.name }) },
+              ],
+            },
+          ],
+        },
+        {
+          name: "편집",
+          items: [
+            { label: "자동 합계", icon: <Sigma size={15} />, run: autoSum, menu: autoSumMenu, title: "자동 합계 (Alt+=)" },
+            {
+              label: "채우기",
+              icon: <ListOrdered size={15} />,
+              menu: [
+                { label: "아래쪽 (Ctrl+D)", run: () => ed.apply((book, sh) => fill(book, sh, range, true)) },
+                { label: "오른쪽 (Ctrl+R)", run: () => ed.apply((book, sh) => fill(book, sh, range, false)) },
+              ],
+            },
+            {
+              label: "지우기",
+              icon: <Eraser size={15} />,
+              menu: [
+                { label: "모두 지우기", run: () => clearKind("all") },
+                { label: "서식 지우기", run: () => clearKind("formats") },
+                { label: "내용 지우기 (Delete)", run: () => clearKind("contents") },
+              ],
+            },
+            {
+              label: "정렬 및 필터",
+              icon: <ArrowDownAZ size={15} />,
+              menu: [
+                { label: "텍스트 오름차순 정렬", run: () => sortSelection(false) },
+                { label: "텍스트 내림차순 정렬", run: () => sortSelection(true) },
+              ],
+            },
+            { label: "찾기 및 선택", icon: <Search size={15} />, run: () => setFind({ replace: false, query: find?.query ?? "", with: find?.with ?? "", matchCase: false, all: false, at: 0 }), title: "찾기 (Ctrl+F) · 바꾸기 (Ctrl+H)" },
+          ],
+        },
+      ],
+    },
+    {
+      name: "삽입",
+      groups: [
+        {
+          name: "셀 · 시트",
+          items: [
+            { label: "행", icon: <Rows3 size={20} />, big: true, run: () => structure(true, true), title: "행 삽입" },
+            { label: "열", icon: <Columns3 size={20} />, big: true, run: () => structure(false, true), title: "열 삽입" },
+            { label: "시트", icon: <FileSpreadsheet size={20} />, big: true, run: () => {
+              const at = s + 1;
+              ed.apply((book) => addSheet(book, at));
+              switchSheet(at);
+            }, title: "새 시트" },
+          ],
+        },
+        { name: "링크", items: [{ label: "링크", icon: <Link2 size={20} />, big: true, run: () => setLinkDialog({ url: currentLink?.url ?? "https://" }), title: "하이퍼링크 (Ctrl+K)" }] },
+        { name: "함수", items: [{ label: "함수", icon: <FunctionSquare size={20} />, big: true, run: () => setFnDialog({}), title: "함수 삽입 (Shift+F3)" }] },
+      ],
+    },
+    {
+      name: "수식",
+      groups: [
+        {
+          name: "함수 라이브러리",
+          items: [
+            { label: "함수 삽입", icon: <FunctionSquare size={20} />, big: true, run: () => setFnDialog({}), title: "함수 삽입 (Shift+F3)" },
+            { label: "자동 합계", icon: <Sigma size={20} />, big: true, run: autoSum, menu: autoSumMenu },
+            fnMenu("재무"),
+            fnMenu("논리"),
+            fnMenu("텍스트"),
+            fnMenu("날짜/시간"),
+            fnMenu("찾기/참조"),
+            fnMenu("수학/삼각"),
+            fnMenu("통계"),
+            fnMenu("정보"),
+          ],
+        },
+        {
+          name: "정의된 이름",
+          items: [
+            { label: "이름 관리자", icon: <Tags size={20} />, big: true, run: () => setNameDialog(true), title: "이름 관리자 (Ctrl+F3)" },
+          ],
+        },
+        {
+          name: "수식 분석",
+          items: [{ label: "수식 표시", icon: <Eye size={20} />, big: true, run: () => setShowFormulas((v) => !v), on: showFormulas, title: "칸에 결과 대신 수식 보이기 (Ctrl+`)" }],
+        },
+        {
+          name: "계산",
+          items: [{ label: "지금 계산", icon: <Calculator size={20} />, big: true, run: () => ed.apply((book) => recalc(book)), title: "모든 수식을 다시 계산 (F9)" }],
+        },
+      ],
+    },
+    {
+      name: "데이터",
+      groups: [
+        {
+          name: "정렬 및 필터",
+          items: [
+            { label: "오름차순", icon: <ArrowDownAZ size={20} />, big: true, run: () => sortSelection(false), title: "텍스트 오름차순 정렬" },
+            { label: "내림차순", icon: <ArrowDownZA size={20} />, big: true, run: () => sortSelection(true), title: "텍스트 내림차순 정렬" },
+            { label: "필터", icon: <Filter size={20} />, big: true, run: toggleFilter, on: !!af, title: "필터 (Ctrl+Shift+L)" },
+            { label: "지우기", icon: <Eraser size={20} />, big: true, run: clearFilters, disabled: !af?.columns?.length, title: "필터 조건 모두 지우기" },
+            { label: "다시 적용", icon: <RefreshCw size={20} />, big: true, run: reapplyFilter, disabled: !af },
+          ],
+        },
+        {
+          name: "데이터 도구",
+          items: [
+            { label: "중복된 항목 제거", icon: <CopyMinus size={20} />, big: true, run: () => setDupDialog(true) },
+            {
+              label: "데이터 유효성 검사",
+              icon: <ShieldCheck size={20} />,
+              big: true,
+              run: () => setValidDialog(true),
+              menu: [
+                { label: "데이터 유효성 검사…", run: () => setValidDialog(true) },
+                { label: "유효성 지우기 (고른 칸)", run: () => ed.apply((book, sh) => setValidation(book, sh, clipRange(range, sheet), null)) },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "검토",
+      groups: [
+        {
+          name: "메모",
+          items: [
+            { label: focusNote ? "메모 편집" : "새 메모", icon: <MessageSquarePlus size={20} />, big: true, run: () => setNoteDialog({ r: sel.focus.r, c: sel.focus.c }), title: "메모 (Shift+F2)" },
+            { label: "삭제", icon: <MessageSquareX size={20} />, big: true, run: deleteNote, disabled: !focusNote },
+            { label: "이전 메모", icon: <ChevronLeft size={20} />, big: true, run: () => jumpNote(-1), disabled: !sheet.notes?.length },
+            { label: "다음 메모", icon: <ChevronRight size={20} />, big: true, run: () => jumpNote(1), disabled: !sheet.notes?.length },
+            { label: "메모 모두 표시", icon: <MessagesSquare size={20} />, big: true, run: () => setShowNotes((v) => !v), on: showNotes },
+          ],
+        },
+        { name: "찾기", items: [{ label: "찾기 · 바꾸기", icon: <Search size={20} />, big: true, run: () => setFind({ replace: true, query: find?.query ?? "", with: find?.with ?? "", matchCase: false, all: false, at: 0 }) }] },
+      ],
+    },
+    {
+      name: "보기",
+      groups: [
+        {
+          name: "표시",
+          items: [
+            { label: "눈금선", icon: <Grid2x2 size={20} />, big: true, run: toggleGrid, on: sheet.showGrid },
+            { label: "수식 표시", icon: <Eye size={20} />, big: true, run: () => setShowFormulas((v) => !v), on: showFormulas },
+          ],
+        },
+        {
+          name: "창",
+          items: [
+            {
+              label: "틀 고정",
+              icon: <PanelTopClose size={20} />,
+              big: true,
+              on: !!sheet.freeze,
+              menu: [
+                { label: sheet.freeze ? "틀 고정 취소" : "틀 고정 (고른 칸 위 · 왼쪽)", run: () => setFreeze(sheet.freeze ? undefined : sel.focus.r + sel.focus.c > 0 ? [sel.focus.r, sel.focus.c] : undefined) },
+                { label: "첫 행 고정", run: () => setFreeze([1, 0]) },
+                { label: "첫 열 고정", icon: <PanelLeftClose size={14} />, run: () => setFreeze([0, 1]) },
+              ],
+            },
+          ],
+        },
+        {
+          name: "확대/축소",
+          items: [
+            { label: "100%", icon: <span className="ribbon__text">100</span>, big: true, run: () => setZoom(1) },
+            { label: "확대", icon: <Plus size={20} />, big: true, run: () => setZoom((z) => (ZOOMS.find((v) => v / 100 > z + 0.001) ?? 200) / 100) },
+            { label: "축소", icon: <Minus size={20} />, big: true, run: () => setZoom((z) => ([...ZOOMS].reverse().find((v) => v / 100 < z - 0.001) ?? 50) / 100) },
+          ],
+        },
+      ],
+    },
+  ];
+
   return (
     <ViewerShell
       layout="fill"
-      bar={
-        <div className="ribbon" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "SELECT" && (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()}>
-          {tool("저장 (Ctrl+S)", <Save size={16} />, save, { active: ed.modified })}
-          {tool("다른 이름으로 저장 (Ctrl+Shift+S)", <SaveAll size={16} />, saveAs)}
-          {tool("되돌리기 (Ctrl+Z)", <Undo2 size={16} />, ed.undo, { disabled: !ed.canUndo })}
-          {tool("다시 실행 (Ctrl+Y)", <Redo2 size={16} />, ed.redo, { disabled: !ed.canRedo })}
-          <span className="ribbon__sep" />
-          <select className="ribbon__select" title="글꼴" aria-label="글꼴" value={focusStyle?.font.name ?? ""} onChange={(e) => font({ name: e.target.value })}>
-            {!SHEET_FONTS.includes(focusStyle?.font.name ?? "") && <option value={focusStyle?.font.name ?? ""}>{focusStyle?.font.name}</option>}
-            {SHEET_FONTS.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </select>
-          <select className="ribbon__select ribbon__size" title="글자 크기" aria-label="글자 크기" value={focusStyle?.font.size ?? 11} onChange={(e) => font({ size: Number(e.target.value) })}>
-            {!SHEET_SIZES.includes(focusStyle?.font.size ?? 11) && <option value={focusStyle?.font.size}>{focusStyle?.font.size}</option>}
-            {SHEET_SIZES.map((v) => (
-              <option key={v} value={v}>
-                {v}
-              </option>
-            ))}
-          </select>
-          {tool("진하게 (Ctrl+B)", <Bold size={16} />, () => font({ bold: !focusStyle?.font.bold }), { on: !!focusStyle?.font.bold })}
-          {tool("기울임 (Ctrl+I)", <Italic size={16} />, () => font({ italic: !focusStyle?.font.italic }), { on: !!focusStyle?.font.italic })}
-          {tool("밑줄 (Ctrl+U)", <Underline size={16} />, () => font({ underline: focusStyle?.font.underline ? undefined : "single" }), { on: !!focusStyle?.font.underline })}
-          {tool("취소선", <Strikethrough size={16} />, () => font({ strike: !focusStyle?.font.strike }), { on: !!focusStyle?.font.strike })}
-          <label className="ribbon__color" title="글자 색">
-            <span style={{ borderColor: focusStyle?.font.color ?? "#000000" }}>가</span>
-            <input type="color" value={focusStyle?.font.color ?? "#000000"} onChange={(e) => font({ color: e.target.value.toUpperCase() })} />
-          </label>
-          <label className="ribbon__color" title="채우기 색">
-            <span className="ribbon__fill" style={{ borderColor: focusStyle?.fill ?? "#FFFF00" }}>
-              ▧
-            </span>
-            <input type="color" value={focusStyle?.fill ?? "#FFFF00"} onChange={(e) => style((st) => ({ ...st, fill: e.target.value.toUpperCase() }))} />
-          </label>
-          {tool("채우기 없음", <span className="ribbon__text">⊘</span>, () => style((st) => ({ ...st, fill: undefined })))}
-          <span className="ribbon__sep" />
-          {tool("왼쪽 맞춤", <AlignLeft size={16} />, () => style((st) => ({ ...st, hAlign: st.hAlign === "left" ? undefined : "left" })), { on: focusStyle?.hAlign === "left" })}
-          {tool("가운데 맞춤", <AlignCenter size={16} />, () => style((st) => ({ ...st, hAlign: st.hAlign === "center" ? undefined : "center" })), { on: focusStyle?.hAlign === "center" })}
-          {tool("오른쪽 맞춤", <AlignRight size={16} />, () => style((st) => ({ ...st, hAlign: st.hAlign === "right" ? undefined : "right" })), { on: focusStyle?.hAlign === "right" })}
-          {tool("위쪽 맞춤", <ArrowUpToLine size={16} />, () => style((st) => ({ ...st, vAlign: "top" })), { on: focusStyle?.vAlign === "top" })}
-          {tool("세로 가운데 맞춤", <FoldVertical size={16} />, () => style((st) => ({ ...st, vAlign: "center" })), { on: focusStyle?.vAlign === "center" })}
-          {tool("아래쪽 맞춤", <ArrowDownToLine size={16} />, () => style((st) => ({ ...st, vAlign: undefined })), { on: !focusStyle?.vAlign || focusStyle.vAlign === "bottom" })}
-          {tool("자동 줄 바꿈", <WrapText size={16} />, () => style((st) => ({ ...st, wrap: !st.wrap || undefined })), { on: !!focusStyle?.wrap })}
-          {tool("병합하고 가운데 맞춤", <Merge size={16} />, toggleMerge, { on: merged })}
-          <span className="ribbon__sep" />
-          <select
-            className="ribbon__select"
-            title="표시 형식"
-            aria-label="표시 형식"
-            value={fmtOption ? fmtOption.code : "__custom"}
-            onChange={(e) => style((st) => ({ ...st, numFmt: e.target.value }))}
-          >
-            {!fmtOption && <option value="__custom">사용자 지정</option>}
-            {NUMBER_FORMATS.map((f) => (
-              <option key={f.code} value={f.code}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-          {tool("쉼표 스타일", <span className="ribbon__text">,</span>, () => style((st) => ({ ...st, numFmt: "#,##0" })))}
-          {tool("백분율", <span className="ribbon__text">%</span>, () => style((st) => ({ ...st, numFmt: "0%" })))}
-          {tool("자릿수 늘림", <span className="ribbon__text">.0+</span>, () => style((st) => ({ ...st, numFmt: changeDecimals(st.numFmt, 1) })))}
-          {tool("자릿수 줄임", <span className="ribbon__text">.0−</span>, () => style((st) => ({ ...st, numFmt: changeDecimals(st.numFmt, -1) })))}
-          <span className="ribbon__sep" />
-          <select className="ribbon__select" title="테두리" aria-label="테두리" value="" onChange={(e) => e.target.value && borders(e.target.value as BorderKind)}>
-            <option value="">테두리</option>
-            <option value="all">모든 테두리</option>
-            <option value="outside">바깥쪽 테두리</option>
-            <option value="thickOutside">굵은 바깥쪽 테두리</option>
-            <option value="bottom">아래쪽 테두리</option>
-            <option value="thickBottom">굵은 아래쪽 테두리</option>
-            <option value="top">위쪽 테두리</option>
-            <option value="left">왼쪽 테두리</option>
-            <option value="right">오른쪽 테두리</option>
-            <option value="none">테두리 없음</option>
-          </select>
-          <span className="ribbon__sep" />
-          {tool("행 삽입", <span className="ribbon__icon2"><Rows3 size={15} /><Plus size={10} /></span>, () => structure(true, true))}
-          {tool("행 삭제", <span className="ribbon__icon2"><Rows3 size={15} /><Minus size={10} /></span>, () => structure(true, false))}
-          {tool("열 삽입", <span className="ribbon__icon2"><Columns3 size={15} /><Plus size={10} /></span>, () => structure(false, true))}
-          {tool("열 삭제", <span className="ribbon__icon2"><Columns3 size={15} /><Minus size={10} /></span>, () => structure(false, false))}
-          {tool("자동 합계 (Alt+=)", <Sigma size={16} />, autoSum)}
-          {tool("오름차순 정렬", <ArrowDownAZ size={16} />, () => sortSelection(false))}
-          {tool("내림차순 정렬", <ArrowDownZA size={16} />, () => sortSelection(true))}
-          {tool("하이퍼링크 (Ctrl+K)", <Link2 size={16} />, () => setLinkDialog({ url: currentLink?.url ?? "https://" }), { on: !!currentLink })}
-          {tool("인쇄 (Ctrl+P)", <Printer size={16} />, () => setPrinting(true), { disabled: printing })}
-          {tool("찾기 (Ctrl+F) · 바꾸기 (Ctrl+H)", <Search size={16} />, () => setFind({ replace: false, query: find?.query ?? "", with: find?.with ?? "", matchCase: false, all: false, at: 0 }))}
-          {tool(sheet.freeze ? "틀 고정 취소" : "틀 고정 (고른 칸 위 · 왼쪽)", <PanelTopClose size={16} />, freeze, { on: !!sheet.freeze })}
-          {tool("눈금선", <Grid2x2 size={16} />, () => ed.apply((book, sh) => { const sheets = [...book.sheets]; sheets[sh] = { ...sheets[sh], showGrid: !sheets[sh].showGrid, dirty: true }; return { ...book, sheets }; }), { on: sheet.showGrid })}
-          {notice && <span className="viewer__bar-note">{notice}</span>}
-          <span className="viewer__bar-spacer" />
-          <select className="ribbon__select" title="확대/축소" aria-label="확대/축소" value={Math.round(zoom * 100)} onChange={(e) => setZoom(Number(e.target.value) / 100)}>
-            {ZOOMS.map((z) => (
-              <option key={z} value={z}>
-                {z}%
-              </option>
-            ))}
-          </select>
-        </div>
-      }
+      bar={<SheetRibbon tabs={ribbonTabs} quick={quickTools} right={ribbonRight} />}
     >
       <div className="sheet-view" data-link={currentLink?.url ?? ""}>
         <div className="sheet-formula">
@@ -831,7 +1489,9 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
               }
             }}
           />
-          <span className="sheet-formula__fx">fx</span>
+          <button className="sheet-formula__fx" title="함수 삽입 (Shift+F3)" aria-label="함수 삽입" onMouseDown={(e) => e.preventDefault()} onClick={() => setFnDialog({})}>
+            fx
+          </button>
           <input
             ref={barRef}
             className="sheet-formula__input"
@@ -841,10 +1501,18 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
               if (!editing) setEditing({ r: sel.focus.r, c: sel.focus.c, text: barText, mode: "edit", bar: true });
               else setEditing({ ...editing, bar: true, mode: "edit" });
             }}
-            onChange={(e) => setEditing({ ...(editing ?? { r: sel.focus.r, c: sel.focus.c, mode: "edit" }), text: e.target.value, bar: true, pickFrom: undefined, pick: null })}
+            onChange={(e) => {
+              trackCaret(e);
+              setEditing({ ...(editing ?? { r: sel.focus.r, c: sel.focus.c, mode: "edit" }), text: e.target.value, bar: true, pickFrom: undefined, pick: null });
+            }}
+            onSelect={trackCaret}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
-              if (e.key === "Enter" && !e.altKey) {
+              if (suggestKey(e)) return;
+              if (e.key === "F3" && e.shiftKey) {
+                e.preventDefault();
+                setFnDialog({});
+              } else if (e.key === "Enter" && !e.altKey) {
                 e.preventDefault();
                 commit({ dr: 1, dc: 0 });
               } else if (e.key === "Escape") {
@@ -867,6 +1535,8 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             zoom={zoom}
             pickRange={editing?.pick ?? null}
             cond={cond}
+            showFormulas={showFormulas}
+            showNotes={showNotes}
             onFill={(src, target) => {
               if (editing) commit();
               ed.apply((book, sh) => autoFill(book, sh, src, target), { anchor: { r: target.r1, c: target.c1 }, focus: { r: target.r2, c: target.c2 } });
@@ -982,6 +1652,37 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
               )}
             </div>
           )}
+          {af &&
+            Array.from({ length: af.range.c2 - af.range.c1 + 1 }, (_, i) => af.range.c1 + i).map((c) => {
+              const { rows, cols, headerW, fr, fc } = geo;
+              if (c + 1 >= cols.length || af.range.r1 + 1 >= rows.length) return null;
+              const left = (headerW + cols[c + 1] - (c >= fc ? view.left : 0)) * zoom - 17;
+              const top = (HEADER_H + rows[af.range.r1 + 1] - (af.range.r1 >= fr ? view.top : 0)) * zoom - 17;
+              if (left < headerW * zoom || top < HEADER_H * zoom - 2) return null;
+              const on = af.columns?.some((x) => x.col === c - af.range.c1);
+              return (
+                <button
+                  key={c}
+                  className={`sheet-filter-btn${on ? " is-on" : ""}`}
+                  style={{ left, top }}
+                  title={on ? "필터 적용됨" : "필터"}
+                  aria-label={`${cellName(0, c).replace(/\d+$/, "")}열 필터`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    openFilterMenu(c, Math.min(rect.left, window.innerWidth - 260), rect.bottom + 2);
+                  }}
+                >
+                  {on ? <Filter size={10} /> : "▾"}
+                </button>
+              );
+            })}
+          {!editing && validationAt(sheet, sel.focus.r, sel.focus.c)?.prompt && (
+            <div className="sheet-prompt" style={{ left: editBox.left as number, top: (editBox.top as number) + (editBox.minHeight as number) + 4 }}>
+              {validationAt(sheet, sel.focus.r, sel.focus.c)?.promptTitle && <b>{validationAt(sheet, sel.focus.r, sel.focus.c)?.promptTitle}</b>}
+              <span>{validationAt(sheet, sel.focus.r, sel.focus.c)?.prompt}</span>
+            </div>
+          )}
           {clip?.sheet === s && <ClipMarquee geo={geo} range={clip.clip.from} view={view} zoom={zoom} />}
           <textarea
             ref={inputRef}
@@ -990,7 +1691,11 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
             value={editing && !editing.bar ? editing.text : ""}
             spellCheck={false}
             aria-label="셀 입력"
-            onChange={onInput}
+            onChange={(e) => {
+              trackCaret(e);
+              onInput(e);
+            }}
+            onSelect={trackCaret}
             onCompositionStart={onCompositionStart}
             onKeyDown={onKeyDown}
             onCopy={(e) => {
@@ -1004,6 +1709,36 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
               doCopy(true);
             }}
           />
+          {editing && (suggestions.length > 0 || hint) && (
+            <div className="sheet-suggest" style={editing.bar ? { left: 0, top: 0 } : { left: (editBox.left as number) ?? 0, top: ((editBox.top as number) ?? 0) + ((editBox.height as number) ?? 20) + 2 }}>
+              {suggestions.length > 0 ? (
+                <ul role="listbox" aria-label="함수 자동 완성">
+                  {suggestions.map((f, i) => (
+                    <li key={f.name} role="option" aria-selected={i === Math.min(suggestIndex, suggestions.length - 1)} className={i === Math.min(suggestIndex, suggestions.length - 1) ? "is-on" : ""} onMouseDown={(e) => {
+                      e.preventDefault();
+                      acceptSuggest(f.name);
+                    }}>
+                      <b>{f.name}</b>
+                      <span>{f.desc}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                hint && (
+                  <div className="sheet-suggest__hint">
+                    <b>{hint.name}</b>(
+                    {hint.args.map((a, i) => (
+                      <span key={i}>
+                        {i > 0 && ", "}
+                        <span className={i === Math.min(fctx!.inside!.arg, hint.args.length - 1) ? "is-on" : ""}>{a}</span>
+                      </span>
+                    ))}
+                    )
+                  </div>
+                )
+              )}
+            </div>
+          )}
         </div>
         <div className="sheet-tabs" role="tablist">
           <button
@@ -1109,6 +1844,159 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen }: Props
           </div>
         )}
         {printing && <PrintSheet wb={wb} sheet={sheet} sheetIndex={s} onDone={() => setPrinting(false)} />}
+        {filterMenu && af && (
+          <FilterMenu
+            left={filterMenu.left}
+            top={filterMenu.top}
+            choices={filterChoices(wb, s, filterMenu.col)}
+            current={(() => {
+              const fc = af.columns?.find((x) => x.col === filterMenu.col - af.range.c1);
+              return fc ? [...fc.values, ...(fc.blank ? [""] : [])] : null;
+            })()}
+            onClose={() => {
+              setFilterMenu(null);
+              refocus();
+            }}
+            onSort={(desc) => {
+              const col = filterMenu.col;
+              setFilterMenu(null);
+              ed.apply((book, sh) => refilter(sortRange(book, sh, af.range, col, desc, true), sh));
+              refocus();
+            }}
+            onClear={() => {
+              const col = filterMenu.col;
+              setFilterMenu(null);
+              ed.apply((book, sh) => applyFilter(book, sh, col, null));
+              refocus();
+            }}
+            onApply={(values) => {
+              const col = filterMenu.col;
+              setFilterMenu(null);
+              ed.apply((book, sh) => applyFilter(book, sh, col, values));
+              refocus();
+            }}
+          />
+        )}
+        {dupDialog && (
+          <DuplicatesDialog
+            columns={dupColumns}
+            header={looksLikeHeader(wb, s, dupRange(), dupRange().c1)}
+            onClose={() => {
+              setDupDialog(false);
+              refocus();
+            }}
+            onApply={(cols, header) => {
+              setDupDialog(false);
+              const rg = dupRange();
+              const res = removeDuplicates(wb, s, rg, cols, header);
+              if (res.removed) ed.apply(() => res.wb);
+              window.alert(res.removed ? `중복된 값 ${res.removed}개를 찾아 지웠습니다. 고유한 값 ${res.kept}개가 남아 있습니다.` : "중복된 값이 없습니다.");
+              refocus();
+            }}
+          />
+        )}
+        {validDialog && (
+          <ValidationDialog
+            initial={validationAt(sheet, sel.focus.r, sel.focus.c)}
+            onClose={() => {
+              setValidDialog(false);
+              refocus();
+            }}
+            onClear={() => {
+              setValidDialog(false);
+              ed.apply((book, sh) => setValidation(book, sh, clipRange(range, sheet), null));
+              refocus();
+            }}
+            onApply={(v) => {
+              setValidDialog(false);
+              ed.apply((book, sh) => setValidation(book, sh, clipRange(range, sheet), v.kind === "none" && !v.prompt ? null : v));
+              refocus();
+            }}
+          />
+        )}
+        {condDialog && (
+          <CondDialog
+            kind={condDialog}
+            topLeft={cellName(clipRange(range, sheet).r1, clipRange(range, sheet).c1)}
+            onClose={() => {
+              setCondDialog(null);
+              refocus();
+            }}
+            onApply={(rule) => {
+              setCondDialog(null);
+              ed.apply((book, sh) => addConditional(book, sh, clipRange(range, sheet), rule));
+              refocus();
+            }}
+          />
+        )}
+        {noteDialog && (
+          <NoteDialog
+            cell={cellName(noteDialog.r, noteDialog.c)}
+            initial={noteAt(sheet, noteDialog.r, noteDialog.c)?.text ?? ""}
+            author={noteAt(sheet, noteDialog.r, noteDialog.c)?.author ?? NOTE_AUTHOR}
+            onClose={() => {
+              setNoteDialog(null);
+              refocus();
+            }}
+            onDelete={
+              noteAt(sheet, noteDialog.r, noteDialog.c)
+                ? () => {
+                    const at = noteDialog;
+                    setNoteDialog(null);
+                    ed.apply((book, sh) => setNote(book, sh, at.r, at.c, null, ""));
+                    refocus();
+                  }
+                : undefined
+            }
+            onApply={(text) => {
+              const at = noteDialog;
+              setNoteDialog(null);
+              ed.apply((book, sh) => setNote(book, sh, at.r, at.c, text, NOTE_AUTHOR));
+              refocus();
+            }}
+          />
+        )}
+        {nameDialog && (
+          <NameManager
+            names={wb.definedNames ?? []}
+            sheets={wb.sheets.map((x) => x.name)}
+            defaultRef={`=${quoteSheet(sheet.name)}!${rangeName(clipRange(range, sheet)).replace(/([A-Z]+)(\d+)/g, "$$$1$$$2")}`}
+            onClose={() => {
+              setNameDialog(false);
+              refocus();
+            }}
+            onApply={(names) => {
+              setNameDialog(false);
+              ed.apply((book) => recalc({ ...book, definedNames: names }));
+              refocus();
+            }}
+          />
+        )}
+        {fnDialog && <FunctionDialog initialCategory={fnDialog.category} onClose={() => {
+          setFnDialog(null);
+          if (editing) requestAnimationFrame(() => (editing.bar ? barRef.current : inputRef.current)?.focus({ preventScroll: true }));
+          else refocus();
+        }} onInsert={(f) => insertFunction(f.name)} />}
+        {formatDialog && focusStyle && (
+          <FormatDialog
+            style={focusStyle}
+            sample={focusCell?.value}
+            onClose={() => {
+              setFormatDialog(false);
+              refocus();
+            }}
+            onApply={(res) => {
+              setFormatDialog(false);
+              if (editing) commit();
+              ed.apply((book, sh) => {
+                let next = applyStyle(book, sh, range, res.patch);
+                if (res.border) next = applyBorders(next, sh, range, res.border.kind, res.border.edge);
+                return next;
+              });
+              refocus();
+            }}
+          />
+        )}
         {cellMenu && menuItems && (
           <div className="sheet-menu-backdrop" onMouseDown={() => setCellMenu(null)} onContextMenu={(e) => e.preventDefault()}>
             <div className="sheet-menu" style={{ left: Math.min(cellMenu.x, window.innerWidth - 170), top: Math.min(cellMenu.y, window.innerHeight - 360) }} onMouseDown={(e) => e.stopPropagation()}>

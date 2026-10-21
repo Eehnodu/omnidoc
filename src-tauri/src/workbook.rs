@@ -9,7 +9,7 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Workbook {
     pub sheets: Vec<Sheet>,
@@ -47,7 +47,7 @@ pub struct DefinedName {
     pub sheet: Option<usize>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sheet {
     pub name: String,
@@ -95,6 +95,37 @@ pub struct Sheet {
     /// 고친 시트 (저장할 때 셀 데이터를 새로 쓴다)
     #[serde(default, skip_serializing_if = "is_false")]
     pub dirty: bool,
+    /// 자동 필터
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_filter: Option<AutoFilter>,
+    /// 편집으로 바꾼 목록: 저장할 때 이 부분은 모델에서 새로 쓴다 (원본 요소는 raw 번호로 옮긴다)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cond_edited: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub valid_edited: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub notes_edited: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub filter_edited: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoFilter {
+    pub range: Range,
+    /// 거른 열 (범위 안 몇째 열 · 보일 값들)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<FilterColumn>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterColumn {
+    pub col: u32,
+    pub values: Vec<String>,
+    /// 빈 칸도 보인다
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub blank: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,6 +285,9 @@ pub struct CellStyle {
 pub struct CondFormat {
     pub ranges: Vec<Range>,
     pub rules: Vec<CondRule>,
+    /// 원본 시트 XML의 몇째 conditionalFormatting인지 (새로 만든 것은 없음)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -339,15 +373,35 @@ pub struct SheetNote {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Validation {
     pub ranges: Vec<Range>,
     /// list · whole · decimal · date · textLength …
     pub kind: String,
-    /// 목록 원본 ("\"가,나\"" 또는 범위 "$A$1:$A$5")
+    /// 목록 원본 ("\"가,나\"" 또는 범위 "$A$1:$A$5"), 또는 첫째 값 (formula1)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// between · notBetween · equal · notEqual · greaterThan · lessThan · greaterThanOrEqual · lessThanOrEqual
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formula2: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_blank: bool,
+    /// stop · warning · information
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<u32>,
 }
 
 /// 시트 위 그림 · 차트 (보기 전용)

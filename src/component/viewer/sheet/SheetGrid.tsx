@@ -108,6 +108,10 @@ interface Props {
   pickRange?: Range | null;
   /** 조건부 서식 계산기 */
   cond?: CondEval | null;
+  /** 결과 대신 수식 보이기 (Ctrl+`) */
+  showFormulas?: boolean;
+  /** 메모를 모두 펼쳐 보인다 */
+  showNotes?: boolean;
   onSelect: (sel: SheetSel, extend: boolean, kind: "cell" | "row" | "col" | "all", dragging: boolean) => void;
   onDoubleClick: (p: Pos) => void;
   /** 채우기 핸들을 끌어 놓았다: 원본 범위 → 늘린 범위 */
@@ -123,7 +127,7 @@ interface Props {
 }
 
 /** 시트 격자: 보이는 칸만 그리고, 틀 고정은 위 · 왼쪽 · 모서리 층으로 붙여 둔다 */
-export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
+export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
   const [scroll, setScroll] = useState({ left: 0, top: 0, w: 800, h: 600 });
   const frame = useRef(0);
   const report = useCallback(() => {
@@ -350,7 +354,7 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
   const selectedRows = (r: number) => r >= range.r1 && r <= range.r2;
 
   const region = (r1: number, r2: number, c1: number, c2: number) => (
-    <CellsLayer wb={wb} sheet={sheet} geo={geo} r1={r1} r2={r2} c1={c1} c2={c2} fontName={fontName} cond={cond ?? null} />
+    <CellsLayer wb={wb} sheet={sheet} geo={geo} r1={r1} r2={r2} c1={c1} c2={c2} fontName={fontName} cond={cond ?? null} showFormulas={!!showFormulas} />
   );
   const selection = (r1: number, r2: number, c1: number, c2: number) => (
     <SelectionLayer geo={geo} sel={sel} pick={pickRange ?? null} sheet={sheet} r1={r1} r2={r2} c1={c1} c2={c2} fill={fillTarget} handle={!!onFill} />
@@ -382,13 +386,16 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
     }
     return out;
   };
+  // 필터로 거른 범위의 행 번호는 파랗게 (Excel처럼)
+  const af = sheet.autoFilter;
+  const filtered = (r: number) => !!af?.columns?.length && r > af.range.r1 && r <= af.range.r2;
   const rowHeaders = (r1: number, r2: number) => {
     const out: ReactNode[] = [];
     for (let r = r1; r <= r2; r++) {
       const h = rows[r + 1] - rows[r];
       if (h <= 0) continue;
       out.push(
-        <div key={r} className={`sg-rowhead${selectedRows(r) ? " is-sel" : ""}`} style={{ top: HEADER_H + rows[r], height: h, width: HW }}>
+        <div key={r} className={`sg-rowhead${selectedRows(r) ? " is-sel" : ""}${filtered(r) ? " is-filtered" : ""}`} style={{ top: HEADER_H + rows[r], height: h, width: HW }}>
           {r + 1}
         </div>,
       );
@@ -453,7 +460,9 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
           {children}
         </div>
       </div>
-      {hoverNote && <NoteBubble sheet={sheet} geo={geo} at={hoverNote} scroll={scroll} zoom={zoom} />}
+      {showNotes
+        ? sheet.notes?.map((n) => <NoteBubble key={`${n.row}:${n.col}`} sheet={sheet} geo={geo} at={{ r: n.row, c: n.col }} scroll={scroll} zoom={zoom} />)
+        : hoverNote && <NoteBubble sheet={sheet} geo={geo} at={hoverNote} scroll={scroll} zoom={zoom} />}
       {guide && <div className={`sg-guide sg-guide--${guide.col ? "col" : "row"}`} style={guide.col ? { left: guide.at * zoom } : { top: guide.at * zoom }} />}
     </div>
   );
@@ -461,7 +470,7 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
 
 // ───────── 칸 그리기 ─────────
 
-function CellsLayer({ wb, sheet, geo, r1, r2, c1, c2, fontName, cond }: { wb: Workbook; sheet: Sheet; geo: Geometry; r1: number; r2: number; c1: number; c2: number; fontName: string; cond: CondEval | null }) {
+function CellsLayer({ wb, sheet, geo, r1, r2, c1, c2, fontName, cond, showFormulas }: { wb: Workbook; sheet: Sheet; geo: Geometry; r1: number; r2: number; c1: number; c2: number; fontName: string; cond: CondEval | null; showFormulas: boolean }) {
   const { rows, cols, headerW: HW } = geo;
   const back: ReactNode[] = [];
   const borderLayer: ReactNode[] = [];
@@ -519,10 +528,11 @@ function CellsLayer({ wb, sheet, geo, r1, r2, c1, c2, fontName, cond }: { wb: Wo
       borderLayer.push(<div key={`b${r}:${c}`} className="sg-cell" style={{ left: HW + x - 1, top: HEADER_H + y - 1, width: w + 1, height: h + 1, ...borders }} />);
     }
     if (!cell || (cell.value.t === "empty" && !cell.formula)) return;
-    const f = formatValue(cell.value, st?.numFmt ?? "General", wb.date1904);
+    const asFormula = showFormulas && !!cell.formula;
+    const f = asFormula ? { text: `=${cell.formula}`, color: undefined } : formatValue(cell.value, st?.numFmt ?? "General", wb.date1904);
     if (!f.text) return;
-    const isNum = cell.value.t === "number";
-    let align = st?.hAlign ?? (isNum ? "right" : cell.value.t === "bool" || cell.value.t === "error" ? "center" : "left");
+    const isNum = cell.value.t === "number" && !asFormula;
+    let align = asFormula ? "left" : st?.hAlign ?? (isNum ? "right" : cell.value.t === "bool" || cell.value.t === "error" ? "center" : "left");
     if (align === "fill" || align === "justify" || align === "distributed") align = "left";
     if (align === "centerContinuous") align = "center";
     const wrap = !!st?.wrap;

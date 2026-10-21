@@ -44,6 +44,25 @@ export interface Sheet {
   validations?: Validation[];
   ops?: StructOp[];
   dirty?: boolean;
+  autoFilter?: AutoFilter;
+  /** 편집으로 바꾼 목록 (저장할 때 모델에서 새로 쓴다) */
+  condEdited?: boolean;
+  validEdited?: boolean;
+  notesEdited?: boolean;
+  filterEdited?: boolean;
+}
+
+export interface AutoFilter {
+  range: Range;
+  /** 거른 열 (범위 안 몇째 열 · 보일 값들) */
+  columns?: FilterColumn[];
+}
+
+export interface FilterColumn {
+  col: number;
+  values: string[];
+  /** 빈 칸도 보인다 */
+  blank?: boolean;
 }
 
 export interface Row {
@@ -142,6 +161,8 @@ export interface SheetPicture {
 export interface CondFormat {
   ranges: Range[];
   rules: CondRule[];
+  /** 원본 XML의 몇째 묶음인지 (새로 만든 것은 없음) */
+  raw?: number;
 }
 
 export interface CondRule {
@@ -184,6 +205,18 @@ export interface SheetNote {
 
 export interface Validation {
   ranges: Range[];
+  /** list · whole · decimal · date · time · textLength · custom · none */
   kind: string;
+  /** 첫째 값 (formula1) */
   source?: string;
+  operator?: string;
+  formula2?: string;
+  allowBlank?: boolean;
+  /** stop · warning · information */
+  errorStyle?: string;
+  errorTitle?: string;
+  error?: string;
+  promptTitle?: string;
+  prompt?: string;
+  raw?: number;
 }

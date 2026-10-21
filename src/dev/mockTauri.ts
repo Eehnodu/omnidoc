@@ -142,6 +142,7 @@ export function installMockTauri() {
         case "save_hwpx_document":
         case "save_docx_document":
         case "save_xlsx_document":
+        case "save_text_file":
           // 브라우저 미리보기에서는 파일을 쓰지 않고, 확인용으로 마지막 저장 요청만 남긴다
           (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;
           return null;

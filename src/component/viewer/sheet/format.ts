@@ -2,13 +2,15 @@
 import { CellStyle, Edge, Range, Workbook } from "../../../types/sheet";
 import { applyStyle, extent, MAX_COLS, MAX_ROWS } from "./model";
 
-export type BorderKind = "all" | "outside" | "bottom" | "top" | "left" | "right" | "thickOutside" | "thickBottom" | "none";
+export type BorderKind = "all" | "outside" | "inside" | "bottom" | "top" | "left" | "right" | "thickOutside" | "thickBottom" | "none";
 
-const thin: Edge = { style: "thin", color: "#000000" };
-const medium: Edge = { style: "medium", color: "#000000" };
+const thinEdge: Edge = { style: "thin", color: "#000000" };
+const mediumEdge: Edge = { style: "medium", color: "#000000" };
 
 /** 범위에 테두리 (열 · 행 전체를 고르면 쓰는 칸까지만) */
-export function applyBorders(wb: Workbook, s: number, input: Range, kind: BorderKind): Workbook {
+export function applyBorders(wb: Workbook, s: number, input: Range, kind: BorderKind, line?: Edge): Workbook {
+  const thin: Edge = line ?? thinEdge;
+  const medium: Edge = line ?? mediumEdge;
   const ext = extent(wb.sheets[s]);
   const rg: Range = {
     ...input,
@@ -27,6 +29,15 @@ export function applyBorders(wb: Workbook, s: number, input: Range, kind: Border
       return set(rg, { top: undefined, bottom: undefined, left: undefined, right: undefined }, wb);
     case "all":
       return set(rg, { top: thin, bottom: thin, left: thin, right: thin }, wb);
+    case "inside": {
+      // 안쪽 선: 칸 사이 경계만
+      let book = wb;
+      if (rg.r2 > rg.r1) book = set({ ...rg, r2: rg.r2 - 1 }, { bottom: thin }, book);
+      if (rg.r2 > rg.r1) book = set({ ...rg, r1: rg.r1 + 1 }, { top: thin }, book);
+      if (rg.c2 > rg.c1) book = set({ ...rg, c2: rg.c2 - 1 }, { right: thin }, book);
+      if (rg.c2 > rg.c1) book = set({ ...rg, c1: rg.c1 + 1 }, { left: thin }, book);
+      return book;
+    }
     case "bottom":
       return set(row(rg.r2), { bottom: thin }, wb);
     case "thickBottom":
