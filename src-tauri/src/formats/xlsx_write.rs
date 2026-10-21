@@ -787,6 +787,7 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
 
     // 시트 XML
     let mut replaced: Vec<(String, String)> = Vec::new();
+    let mut binaries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut sheet_rels: Vec<String> = Vec::new();
     let mut next_rel = 1;
     let mut next_part = 1;
@@ -822,16 +823,13 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="{WORKSHEET_TYPE}"/>"#));
             let x = new_sheet_xml(sheet, &mut sst, selected);
             let x = rewrite_lists(&x, "", sheet, &mut dxfs);
+            let x = patch_sheet_pr(&rewrite_page(&x, sheet), sheet);
             let (x, rels) = rewrite_links(&mut zip, &x, &path, sheet);
-            if sheet.notes_edited || !sheet.notes.is_empty() {
-                let (x, rels_xml, parts) = rewrite_notes(&mut zip, &x, sheet, &path, k, rels.map(|r| r.1), &base_dir, &mut content_types);
-                replaced.push((rels_path(&path), rels_xml));
-                replaced.extend(parts);
-                replaced.push((path, x));
-            } else {
-                replaced.extend(rels);
-                replaced.push((path, x));
+            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &path, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, true);
+            if let Some(r) = rels_xml {
+                replaced.push((rels_path(&path), r));
             }
+            replaced.push((path, x));
             sheet_rels.push(rid);
             continue;
         }
@@ -841,15 +839,12 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
         if sheet.dirty {
             let x = rewrite_sheet(&original_xml, sheet, &mut sst, selected)?;
             let x = rewrite_lists(&x, &original_xml, sheet, &mut dxfs);
+            let x = patch_sheet_pr(&rewrite_page(&x, sheet), sheet);
             let (x, rels) = rewrite_links(&mut zip, &x, &sheet.part, sheet);
-            if sheet.notes_edited {
-                let (x, rels_xml, parts) = rewrite_notes(&mut zip, &x, sheet, &sheet.part, k, rels.map(|r| r.1), &base_dir, &mut content_types);
-                replaced.push((sheet.part.clone(), x));
-                replaced.push((rels_path(&sheet.part), rels_xml));
-                replaced.extend(parts);
-            } else {
-                replaced.push((sheet.part.clone(), x));
-                replaced.extend(rels);
+            let (x, rels_xml) = rewrite_attached(&mut zip, x, rels.map(|r| r.1), sheet, &sheet.part, k, &base_dir, &mut content_types, &wb.images, &mut replaced, &mut binaries, false);
+            replaced.push((sheet.part.clone(), x));
+            if let Some(r) = rels_xml {
+                replaced.push((rels_path(&sheet.part), r));
             }
         } else if active_changed {
             // 활성 시트가 바뀌면 선택 탭 표시만 고친다 (여러 시트가 함께 골라져 있지 않게)
@@ -979,6 +974,14 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
         }
         out.start_file(name.clone(), SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).map_err(|e| e.to_string())?;
         out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        written.push(name.clone());
+    }
+    for (name, bytes) in &binaries {
+        if written.contains(name) {
+            continue;
+        }
+        out.start_file(name.clone(), SimpleFileOptions::default().compression_method(CompressionMethod::Stored)).map_err(|e| e.to_string())?;
+        out.write_all(bytes).map_err(|e| e.to_string())?;
         written.push(name.clone());
     }
     Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
@@ -1173,7 +1176,7 @@ fn shift_sheet_parts<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>
         let Ok(xml) = read_entry(zip, &r.target) else { continue };
         let kind = r.kind.rsplit('/').next().unwrap_or("");
         // 모델에서 새로 쓴 메모는 이미 옮겨져 있다
-        if sheet.notes_edited && (kind == "comments" || kind == "vmlDrawing") {
+        if (sheet.notes_edited && (kind == "comments" || kind == "vmlDrawing")) || (sheet.pics_edited && kind == "drawing") {
             continue;
         }
         let next = match kind {
@@ -1509,6 +1512,100 @@ fn auto_filter_xml(af: &AutoFilter) -> String {
     }
 }
 
+/// sheetPr: 탭 색 (모델대로), 페이지 설정을 바꿨으면 한 페이지에 맞추기
+fn patch_sheet_pr(xml: &str, sheet: &Sheet) -> String {
+    let mut x = xml.to_string();
+    let had = find_element(&x, "sheetPr", 0);
+    let original_color = had.and_then(|(s, e)| find_element(&x[s..e], "tabColor", 0).map(|(a, b)| x[s + a..s + b].to_string()));
+    let fit = sheet.page.as_ref().map(|p| p.fit).unwrap_or(false);
+    // 아무것도 바꿀 게 없으면 그대로 (원본 tabColor가 테마 색이라 모델과 다른 꼴이어도 같은 색이면 둔다)
+    let model_color = sheet.tab_color.as_ref().map(|c| format!("<tabColor {}/>", color_attr(c)));
+    let color_xml = match (&original_color, &model_color) {
+        (Some(o), Some(_)) if !sheet.tab_color_edited => Some(o.clone()),
+        (_, m) => m.clone(),
+    };
+    if had.is_none() && color_xml.is_none() && !(sheet.page_edited && fit) {
+        return x;
+    }
+    let (s, e) = match had {
+        Some(r) => r,
+        None => {
+            let (ws, _) = find_element(&x, "worksheet", 0).unwrap_or((0, 0));
+            let (_, te) = open_tag(&x, ws);
+            x.insert_str(te, "<sheetPr/>");
+            (te, te + "<sheetPr/>".len())
+        }
+    };
+    let el = &x[s..e];
+    let (ts, te) = open_tag(el, 0);
+    let open = &el[ts..te];
+    let self_closing = open.ends_with("/>");
+    let mut inner = if self_closing { String::new() } else { el[te..el.len() - "</sheetPr>".len()].to_string() };
+    remove_all(&mut inner, "tabColor");
+    if sheet.page_edited {
+        match find_element(&inner, "pageSetUpPr", 0) {
+            Some((ps, pe)) => {
+                let (a, b) = open_tag(&inner, ps);
+                let tag = if fit { set_attr(&inner[a..b], "fitToPage", "1") } else { remove_attr(&inner[a..b], "fitToPage") };
+                inner = format!("{}{tag}{}", &inner[..a], &inner[b..]);
+                let _ = pe;
+            }
+            None if fit => inner.push_str(r#"<pageSetUpPr fitToPage="1"/>"#),
+            None => {}
+        }
+    }
+    if let Some(c) = color_xml {
+        inner.insert_str(0, &c);
+    }
+    let open = if self_closing { format!("{}>", &open[..open.len() - 2]) } else { open.to_string() };
+    format!("{}{open}{inner}</sheetPr>{}", &x[..s], &x[e..])
+}
+
+/// 페이지 설정을 모델에서 새로 쓴다 (printOptions · pageMargins · pageSetup)
+fn rewrite_page(xml: &str, sheet: &Sheet) -> String {
+    let mut x = xml.to_string();
+    if !sheet.page_edited {
+        return x;
+    }
+    let page = sheet.page.clone().unwrap_or_default();
+    // pageSetup의 프린터 설정 관계(r:id)는 둔다
+    let rid = find_element(&x, "pageSetup", 0).and_then(|(s, e)| x[s..e].split("r:id=\"").nth(1).and_then(|v| v.split('"').next()).map(String::from));
+    for name in ["printOptions", "pageMargins", "pageSetup"] {
+        remove_all(&mut x, name);
+    }
+    let mut po = String::new();
+    for (on, name) in [(page.center_h, "horizontalCentered"), (page.center_v, "verticalCentered"), (page.headings, "headings"), (page.gridlines, "gridLines")] {
+        if on {
+            po.push_str(&format!(r#" {name}="1""#));
+        }
+    }
+    if !po.is_empty() {
+        insert_ordered(&mut x, "printOptions", &format!("<printOptions{po}/>"));
+    }
+    let m = page.margins.unwrap_or([0.7, 0.7, 0.75, 0.75, 0.3, 0.3]);
+    insert_ordered(&mut x, "pageMargins", &format!(r#"<pageMargins left="{}" right="{}" top="{}" bottom="{}" header="{}" footer="{}"/>"#, m[0], m[1], m[2], m[3], m[4], m[5]));
+    let mut ps = String::new();
+    if let Some(p) = page.paper {
+        ps.push_str(&format!(r#" paperSize="{p}""#));
+    }
+    if let Some(v) = page.scale {
+        ps.push_str(&format!(r#" scale="{v}""#));
+    }
+    if page.fit {
+        ps.push_str(&format!(r#" fitToWidth="{}" fitToHeight="{}""#, page.fit_width.unwrap_or(1), page.fit_height.unwrap_or(0)));
+    }
+    if let Some(o) = &page.orientation {
+        ps.push_str(&format!(r#" orientation="{}""#, escape_attr(o)));
+    }
+    if let Some(id) = rid {
+        ps.push_str(&format!(r#" r:id="{}""#, escape_attr(&id)));
+    }
+    if !ps.is_empty() {
+        insert_ordered(&mut x, "pageSetup", &format!("<pageSetup{ps}/>"));
+    }
+    x
+}
+
 /// 편집으로 바꾼 자동 필터 · 조건부 서식 · 데이터 유효성을 모델에서 새로 쓴다.
 /// 원본에 있던 요소(raw 번호)는 원본 XML을 두고 범위만 모델 것으로 바꾼다.
 fn rewrite_lists(xml: &str, original: &str, sheet: &Sheet, dxfs: &mut Dxfs) -> String {
@@ -1745,6 +1842,222 @@ fn rewrite_notes<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xm
     (x, rels_xml, parts)
 }
 
+// ───────── 그림: 넣기 · 옮기기 · 크기 · 지우기 ─────────
+
+const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+const DML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const EMU: f64 = 9525.0;
+
+/// 뿌리 요소 바로 아래 요소들 [(이름, 시작, 끝)]
+fn top_children(xml: &str) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let Some(root_at) = xml.find("<xdr:wsDr").or_else(|| xml.find("<wsDr")) else { return out };
+    let (_, mut i) = open_tag(xml, root_at);
+    while let Some(rel) = xml[i..].find('<') {
+        let at = i + rel;
+        if xml[at..].starts_with("</") {
+            break;
+        }
+        if xml[at..].starts_with("<?") || xml[at..].starts_with("<!--") {
+            i = at + xml[at..].find('>').map(|e| e + 1).unwrap_or(1);
+            continue;
+        }
+        let name = xml[at + 1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("").to_string();
+        let Some((_, end)) = find_element(xml, &name, at) else { break };
+        out.push((name, at, end));
+        i = end;
+    }
+    out
+}
+
+fn marker_xml(tag: &str, m: &[f64; 4]) -> String {
+    format!(
+        "<xdr:{tag}><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
+        m[0].max(0.0) as u32,
+        (m[1].max(0.0) * EMU).round() as i64,
+        m[2].max(0.0) as u32,
+        (m[3].max(0.0) * EMU).round() as i64
+    )
+}
+
+/// 원본 고정 위치 요소를 새 값으로 (접두어가 xdr가 아닌 문서도 있어 이름을 찾아 바꾼다)
+fn replace_marker(anchor: &str, tag: &str, m: &[f64; 4]) -> String {
+    for name in [format!("xdr:{tag}"), tag.to_string()] {
+        if let Some((s, e)) = find_element(anchor, &name, 0) {
+            let prefix = name.strip_suffix(tag).unwrap_or("");
+            let x = marker_xml(tag, m).replace("xdr:", prefix);
+            return format!("{}{x}{}", &anchor[..s], &anchor[e..]);
+        }
+    }
+    anchor.to_string()
+}
+
+/// 시트에 딸린 메모 · 그림을 모델대로 새로 쓴다 (바꾼 것만). 시트 관계 XML은 이어서 고친다.
+#[allow(clippy::too_many_arguments)]
+fn rewrite_attached<Rd: std::io::Read + std::io::Seek>(
+    zip: &mut ZipArchive<Rd>,
+    xml: String,
+    rels: Option<String>,
+    sheet: &Sheet,
+    part: &str,
+    k: usize,
+    base_dir: &str,
+    content_types: &mut String,
+    images: &HashMap<String, String>,
+    replaced: &mut Vec<(String, String)>,
+    binaries: &mut Vec<(String, Vec<u8>)>,
+    new_sheet: bool,
+) -> (String, Option<String>) {
+    let mut x = xml;
+    let mut rels_xml = rels;
+    if sheet.notes_edited || (new_sheet && !sheet.notes.is_empty()) {
+        let (nx, r, parts) = rewrite_notes(zip, &x, sheet, part, k, rels_xml.take(), base_dir, content_types);
+        x = nx;
+        rels_xml = Some(r);
+        replaced.extend(parts);
+    }
+    if sheet.pics_edited || (new_sheet && !sheet.pictures.is_empty()) {
+        let (nx, r, texts, bins) = rewrite_pictures(zip, &x, sheet, part, k, rels_xml.take(), base_dir, content_types, images);
+        x = nx;
+        rels_xml = Some(r);
+        replaced.extend(texts);
+        binaries.extend(bins);
+    }
+    (x, rels_xml)
+}
+
+/// 그림을 모델대로: 옮긴(moved) 그림은 위치 · 크기를 고치고, 지운 그림은 빼고, 새 그림은 붙인다.
+/// → (시트 XML, 시트 관계 XML, 새로 쓸 글 부분들, 새로 쓸 그림 파일들)
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
+    zip: &mut ZipArchive<Rd>,
+    xml: &str,
+    sheet: &Sheet,
+    part: &str,
+    sheet_index: usize,
+    rels_in: Option<String>,
+    base_dir: &str,
+    content_types: &mut String,
+    images: &HashMap<String, String>,
+) -> (String, String, Vec<(String, String)>, Vec<(String, Vec<u8>)>) {
+    let mut x = xml.to_string();
+    let mut rels_xml = rels_in.or_else(|| read_entry(zip, &rels_path(part)).ok()).unwrap_or_else(|| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
+    let existing = read_rels(zip, part);
+    let mut texts = Vec::new();
+    let mut bins = Vec::new();
+    let new_id = |rels: &str, stem: &str| (1..).map(|n| format!("rIdOmni{stem}{n}")).find(|id| !rels.contains(&format!("Id=\"{id}\""))).unwrap_or_default();
+    // 그림 부분 (없으면 만든다)
+    let current = find_element(&x, "drawing", 0).and_then(|(s, e)| {
+        let tag = &x[s..e];
+        let id = tag.split("id=\"").nth(1)?.split('"').next()?.to_string();
+        existing.get(&id).map(|r| r.target.clone())
+    });
+    let (drawing_path, mut d) = match current.as_ref().and_then(|p| read_entry(zip, p).ok().map(|v| (p.clone(), v))) {
+        Some((p, v)) => {
+            // 행 · 열을 넣고 지운 만큼 먼저 옮긴다 (모델에 없는 도형도)
+            let v = shift_numbers(&v, "xdr:row", true, &sheet.ops);
+            (p.clone(), shift_numbers(&v, "xdr:col", false, &sheet.ops))
+        }
+        None => {
+            if sheet.pictures.iter().all(|p| p.raw.is_some()) {
+                return (x, rels_xml, texts, bins);
+            }
+            let path = (0..).map(|k| if k == 0 { format!("{base_dir}/drawings/drawing_omni{sheet_index}.xml") } else { format!("{base_dir}/drawings/drawing_omni{sheet_index}_{k}.xml") }).find(|p| zip.by_name(p).is_err()).unwrap_or_default();
+            let id = new_id(&rels_xml, "D");
+            let at = rels_xml.rfind("</Relationships>").unwrap_or(rels_xml.len());
+            rels_xml.insert_str(at, &format!(r#"<Relationship Id="{id}" Type="{R}/drawing" Target="/{path}"/>"#));
+            if let Some(at) = content_types.rfind("</Types>") {
+                content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>"#));
+            }
+            insert_ordered(&mut x, "drawing", &format!(r#"<drawing r:id="{id}"/>"#));
+            ensure_r_namespace(&mut x);
+            (path, format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="{XDR}" xmlns:a="{DML}" xmlns:r="{R}"></xdr:wsDr>"#))
+        }
+    };
+    // 원본 요소: 지운 것은 빼고, 옮긴 것은 위치를 고친다
+    let anchors = top_children(&d);
+    let mut out = String::new();
+    let mut last = anchors.first().map(|(_, s, _)| *s).unwrap_or_else(|| d.rfind("</").unwrap_or(d.len()));
+    let head = d[..last].to_string();
+    for (i, (_, s, e)) in anchors.iter().enumerate() {
+        out.push_str(&d[last..*s]);
+        last = *e;
+        if sheet.removed_pictures.contains(&(i as u32)) {
+            continue;
+        }
+        let mut a = d[*s..*e].to_string();
+        if let Some(p) = sheet.pictures.iter().find(|p| p.raw == Some(i as u32) && p.moved) {
+            a = replace_marker(&a, "from", &p.from);
+            match (p.to, p.size) {
+                (Some(to), _) => a = replace_marker(&a, "to", &to),
+                (None, Some([w, h])) => {
+                    for name in ["xdr:ext", "ext"] {
+                        if let Some((es, ee)) = find_element(&a, name, 0) {
+                            let (ts, te) = open_tag(&a, es);
+                            let mut tag = set_attr(&a[ts..te], "cx", &((w * EMU).round() as i64).to_string());
+                            tag = set_attr(&tag, "cy", &((h * EMU).round() as i64).to_string());
+                            a = format!("{}{tag}{}", &a[..ts], &a[te.max(ee.min(te))..]);
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push_str(&a);
+    }
+    let tail = d[last..].to_string();
+    // 새 그림
+    let mut drawing_rels = read_entry(zip, &rels_path(&drawing_path)).unwrap_or_else(|_| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
+    let mut next_shape = d.split("<xdr:cNvPr id=\"").skip(1).filter_map(|p| p.split('"').next()?.parse::<u32>().ok()).max().unwrap_or(1) + 1;
+    let mut added = String::new();
+    for (n, p) in sheet.pictures.iter().filter(|p| p.raw.is_none()).enumerate() {
+        let Some((mime, bytes)) = images.get(&p.image).and_then(|v| crate::images::bytes_of(v)) else { continue };
+        let ext = match mime.as_str() {
+            "image/jpeg" => "jpeg",
+            "image/gif" => "gif",
+            "image/bmp" => "bmp",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        let media = (0..).map(|k| format!("{base_dir}/media/image_omni{sheet_index}_{n}_{k}.{ext}")).find(|m| zip.by_name(m).is_err()).unwrap_or_default();
+        bins.push((media.clone(), bytes));
+        if !content_types.contains(&format!("Extension=\"{ext}\"")) {
+            if let Some(at) = content_types.find("<Default ").or_else(|| content_types.rfind("</Types>")) {
+                content_types.insert_str(at, &format!(r#"<Default Extension="{ext}" ContentType="{mime}"/>"#));
+            }
+        }
+        let rid = new_id(&drawing_rels, "P");
+        let at = drawing_rels.rfind("</Relationships>").unwrap_or(drawing_rels.len());
+        drawing_rels.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="{R}/image" Target="/{media}"/>"#));
+        let [w, h] = p.size.unwrap_or([200.0, 150.0]);
+        let (cx, cy) = ((w * EMU).round() as i64, (h * EMU).round() as i64);
+        let id = next_shape;
+        next_shape += 1;
+        let pic = format!(
+            r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{id}" name="그림 {id}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r="{R}" r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/>"#
+        );
+        added.push_str(&match p.to {
+            Some(to) => format!(r#"<xdr:twoCellAnchor editAs="oneCell">{}{}{pic}</xdr:twoCellAnchor>"#, marker_xml("from", &p.from), marker_xml("to", &to)),
+            None => format!(r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{cx}" cy="{cy}"/>{pic}</xdr:oneCellAnchor>"#, marker_xml("from", &p.from)),
+        });
+    }
+    d = format!("{head}{out}{added}{tail}");
+    // 뿌리에 a: 이름공간이 없으면 더한다 (원본 그림 부분이 다른 접두어를 쓰는 경우)
+    if !added.is_empty() && !d.contains("xmlns:a=") {
+        if let Some(at) = d.find("<xdr:wsDr") {
+            let (ts, te) = open_tag(&d, at);
+            let tag = set_attr(&d[ts..te], "xmlns:a", DML);
+            d = format!("{}{tag}{}", &d[..ts], &d[te..]);
+        }
+    }
+    if !added.is_empty() {
+        texts.push((rels_path(&drawing_path), drawing_rels));
+    }
+    texts.push((drawing_path, d));
+    (x, rels_xml, texts, bins)
+}
+
 fn find_relationship(xml: &str, id: &str) -> Option<(usize, usize)> {
     let key = format!("Id=\"{id}\"");
     let p = xml.find(&key)?;
@@ -1852,6 +2165,103 @@ mod tests {
                 std::fs::write(dir.join(format!("lists_out{k}.xlsx")), &saved).unwrap();
                 std::fs::write(dir.join(format!("lists_cleared{k}.xlsx")), &saved2).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn pictures_round_trip() {
+        // 새 그림 넣기 · 원본 그림 옮기기 · 지우기 (그림 없는 시트 · 그림 있는 시트)
+        const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let rich = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/private/external/xlsx/excel_rich.xlsx")).unwrap_or_default();
+        for (k, bytes) in [sample(), rich].into_iter().enumerate() {
+            if bytes.is_empty() {
+                continue;
+            }
+            let mut wb = xlsx::read_from(Cursor::new(bytes.clone())).unwrap();
+            wb.images.insert("new-pic".into(), PNG.into());
+            let before = wb.sheets[0].pictures.len();
+            let s0 = &mut wb.sheets[0];
+            if let Some(p) = s0.pictures.first_mut() {
+                p.from = [7.0, 4.0, 2.0, 3.0];
+                p.moved = true;
+            }
+            s0.pictures.push(SheetPicture { image: "new-pic".into(), from: [1.0, 0.0, 20.0, 0.0], to: None, size: Some([120.0, 80.0]), raw: None, moved: false });
+            s0.pics_edited = true;
+            s0.dirty = true;
+            let saved = write(&bytes, &wb).unwrap();
+            let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
+            let pics = &back.sheets[0].pictures;
+            assert_eq!(pics.len(), before + 1, "{k}");
+            let added = pics.iter().find(|p| p.from[0] == 1.0 && p.from[2] == 20.0).unwrap();
+            assert_eq!(added.size.map(|s| s[0].round()), Some(120.0));
+            if before > 0 {
+                assert!(pics.iter().any(|p| p.from[0] == 7.0 && p.from[2] == 2.0 && (p.from[1] - 4.0).abs() < 0.01));
+            }
+            // 지우기: 원본 첫 그림
+            let mut wb2 = back.clone();
+            let t0 = &mut wb2.sheets[0];
+            if let Some(raw) = t0.pictures.first().and_then(|p| p.raw) {
+                t0.removed_pictures.push(raw);
+                t0.pictures.remove(0);
+            }
+            t0.pics_edited = true;
+            t0.dirty = true;
+            let saved2 = write(&saved, &wb2).unwrap();
+            let back2 = xlsx::read_from(Cursor::new(saved2.clone())).unwrap();
+            assert_eq!(back2.sheets[0].pictures.len(), before, "{k}");
+            let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/private");
+            if dir.exists() {
+                std::fs::write(dir.join(format!("pics{k}.xlsx")), &saved).unwrap();
+                std::fs::write(dir.join(format!("pics{k}_removed.xlsx")), &saved2).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn page_tabs_round_trip() {
+        // 페이지 설정 · 탭 색 · 시트 순서 바꾸기 · 시트 복사(새 시트에 메모 · 조건부 서식)
+        let bytes = sample();
+        let mut wb = xlsx::read_from(Cursor::new(bytes.clone())).unwrap();
+        let s0 = &mut wb.sheets[0];
+        s0.page = Some(PageSetup { orientation: Some("landscape".into()), paper: Some(8), fit: true, fit_width: Some(1), fit_height: Some(0), margins: Some([0.25, 0.25, 0.75, 0.75, 0.3, 0.3]), gridlines: true, center_h: true, ..Default::default() });
+        s0.page_edited = true;
+        s0.tab_color = Some("#FF0000".into());
+        s0.tab_color_edited = true;
+        s0.dirty = true;
+        let mut copy = wb.sheets[0].clone();
+        copy.name = "복사본".into();
+        copy.part = String::new();
+        copy.sheet_id = 77;
+        copy.notes = vec![SheetNote { row: 0, col: 0, author: "a".into(), text: "복사 메모".into() }];
+        copy.notes_edited = true;
+        copy.conditional = vec![CondFormat { ranges: vec![Range { r1: 1, c1: 3, r2: 5, c2: 3 }], rules: vec![CondRule { kind: "cellIs".into(), operator: Some("greaterThan".into()), formulas: vec!["1".into()], style: Some(CondStyle { fill: Some("#FFC7CE".into()), ..Default::default() }), priority: 1, ..Default::default() }], raw: None }];
+        copy.cond_edited = true;
+        // 시트 순서: [메모, 매출, 복사본]
+        let first = wb.sheets.remove(0);
+        wb.sheets.push(first);
+        wb.sheets.push(copy);
+        wb.defined_names.push(DefinedName { name: "_xlnm.Print_Area".into(), value: "매출!$A$1:$F$14".into(), sheet: Some(1) });
+        wb.active = 1;
+        let saved = write(&bytes, &wb).unwrap();
+        let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
+        let names: Vec<&str> = back.sheets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec![wb.sheets[0].name.as_str(), "매출", "복사본"]);
+        let b1 = &back.sheets[1];
+        assert_eq!(b1.tab_color.as_deref(), Some("#FF0000"));
+        let page = b1.page.as_ref().unwrap();
+        assert_eq!(page.orientation.as_deref(), Some("landscape"));
+        assert_eq!(page.paper, Some(8));
+        assert!(page.fit && page.gridlines && page.center_h);
+        assert_eq!(page.fit_width, Some(1));
+        assert_eq!(page.margins.unwrap()[0], 0.25);
+        assert!(back.defined_names.iter().any(|d| d.name == "_xlnm.Print_Area" && d.sheet == Some(1)));
+        let b2 = &back.sheets[2];
+        assert_eq!(b2.tab_color.as_deref(), Some("#FF0000"));
+        assert!(b2.notes.iter().any(|n| n.text.contains("복사 메모")));
+        assert_eq!(b2.conditional.len(), 1);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_file/private");
+        if dir.exists() {
+            std::fs::write(dir.join("page_tabs.xlsx"), &saved).unwrap();
         }
     }
 

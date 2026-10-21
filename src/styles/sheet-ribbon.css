@@ -867,3 +867,158 @@ button.sheet-formula__fx:hover {
   opacity: 0.45;
   cursor: default;
 }
+
+/* ───────── 편집 대화 상자 ───────── */
+.sheet-paste {
+  width: 360px;
+}
+
+.sheet-paste__modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  padding: 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+}
+
+.sheet-sort {
+  width: 460px;
+}
+
+.sheet-sort__levels {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.sheet-sort__level {
+  display: grid;
+  grid-template-columns: 70px 1fr 110px;
+  align-items: center;
+  gap: 8px;
+}
+
+.sheet-sort select,
+.sheet-page select {
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+}
+
+.sheet-split {
+  width: 520px;
+}
+
+.sheet-split__other {
+  width: 32px;
+  height: 24px !important;
+}
+
+.sheet-split__preview {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.sheet-split__preview td {
+  padding: 2px 6px;
+  border: 1px solid var(--border, #d4d4d4);
+  white-space: nowrap;
+}
+
+.sheet-size {
+  width: 280px;
+}
+
+.sheet-form__inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sheet-form__inline input {
+  flex: 1;
+}
+
+.sheet-move {
+  width: 320px;
+}
+
+.sheet-move .sheet-fn__list {
+  height: 160px;
+  font-family: inherit;
+}
+
+.sheet-page {
+  width: 520px;
+}
+
+.sheet-page__num {
+  width: 70px;
+}
+
+.sheet-page__margins {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px 12px;
+}
+
+.sheet-page__margins label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-secondary, #555555);
+}
+
+.sheet-tabcolor {
+  width: 340px;
+}
+
+.sheet-list__menu--open {
+  position: static;
+}
+
+.sheet-grid.is-painting,
+.sheet-grid.is-painting * {
+  cursor: copy !important;
+}
+
+.ribbon__text sup {
+  font-size: 8px;
+}
+
+.sg-rot {
+  transform-origin: center;
+}
+
+/* 그림 고르기 · 옮기기 · 크기 */
+.sg-picture.is-editable {
+  pointer-events: auto;
+  cursor: move;
+}
+
+.sg-picsel {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  border: 1.5px solid #217346;
+  pointer-events: none;
+}
+
+.sg-pichandle {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 9px;
+  height: 9px;
+  border: 1px solid #ffffff;
+  background: #217346;
+  cursor: nwse-resize;
+  pointer-events: auto;
+}

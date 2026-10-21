@@ -2,7 +2,7 @@
 import { useMemo, useState } from "react";
 import { CondRule, CondStyle, DefinedName, Validation } from "../../../types/sheet";
 
-function Dialog({ title, className, onClose, children, onOk, okLabel = "확인", okDisabled, extra }: { title: string; className?: string; onClose: () => void; children: React.ReactNode; onOk: () => void; okLabel?: string; okDisabled?: boolean; extra?: React.ReactNode }) {
+export function Dialog({ title, className, onClose, children, onOk, okLabel = "확인", okDisabled, extra }: { title: string; className?: string; onClose: () => void; children: React.ReactNode; onOk: () => void; okLabel?: string; okDisabled?: boolean; extra?: React.ReactNode }) {
   return (
     <div className="sheet-menu-backdrop sheet-dialog-backdrop" onMouseDown={onClose}>
       <div

@@ -68,6 +68,40 @@ export function moveFormula(formula: string, dr: number, dc: number): string {
   return apply(formula, edits);
 }
 
+/** 칸 옮기기(잘라 붙이기 · 끌어 옮기기): 옮긴 범위 안을 가리키는 참조를 새 자리로 */
+export function relocateRefs(formula: string, formulaSheet: string, movedSheet: string, src: { r1: number; c1: number; r2: number; c2: number }, dr: number, dc: number): string {
+  const toks = tokenize(formula);
+  const edits: Edit[] = [];
+  const inside = (t: RefTok) => t.row !== undefined && t.col !== undefined && t.row >= src.r1 && t.row <= src.r2 && t.col >= src.c1 && t.col <= src.c2;
+  for (const { a, b } of refGroups(toks)) {
+    if ((a.sheet ?? formulaSheet).toLowerCase() !== movedSheet.toLowerCase()) continue;
+    const parts = b ? [a, b] : [a];
+    if (!parts.every(inside)) continue;
+    parts.forEach((t) => edits.push({ s: t.s, e: t.e, text: refText(prefixOf(formula, t), { ...t, row: t.row! + dr, col: t.col! + dc }) }));
+  }
+  return edits.length ? apply(formula, edits) : formula;
+}
+
+/** 행/열 바꿈 붙여넣기: from 칸의 수식을 to 칸으로 옮기며 상대 참조의 행 · 열 거리를 맞바꾼다 */
+export function transposeFormula(formula: string, from: { r: number; c: number }, to: { r: number; c: number }): string {
+  const toks = tokenize(formula);
+  const edits: Edit[] = [];
+  for (const { a, b } of refGroups(toks)) {
+    const parts = b ? [a, b] : [a];
+    const moved = parts.map((t) => {
+      if (t.row !== undefined && t.col !== undefined && !t.absR && !t.absC) return { ...t, row: to.r + (t.col - from.c), col: to.c + (t.row - from.r) };
+      return { ...t, row: t.row === undefined || t.absR ? t.row : t.row + to.r - from.r, col: t.col === undefined || t.absC ? t.col : t.col + to.c - from.c };
+    });
+    if (moved.some((t) => (t.row !== undefined && (t.row < 0 || t.row > 1048575)) || (t.col !== undefined && (t.col < 0 || t.col > 16383)))) {
+      edits.push({ s: a.s, e: (b ?? a).e, text: prefixOf(formula, a) + "#REF!" });
+      continue;
+    }
+    edits.push({ s: a.s, e: a.e, text: refText(prefixOf(formula, a), moved[0]) });
+    if (b) edits.push({ s: b.s, e: b.e, text: refText(prefixOf(formula, b), moved[1]) });
+  }
+  return apply(formula, edits);
+}
+
 export interface StructChange {
   /** 바뀌는 시트 이름 */
   sheet: string;

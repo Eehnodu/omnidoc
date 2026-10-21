@@ -1,5 +1,5 @@
 import { CSSProperties, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Cell, CellStyle, Edge, Range, Sheet, Workbook } from "../../../types/sheet";
+import { Cell, CellStyle, Edge, Range, Sheet, SheetPicture, Workbook } from "../../../types/sheet";
 import { imageUrl } from "../../../lib/imageUrl";
 import { colLetters } from "./formula/parse";
 import { colPx, digitWidth, extent, getCell, getRow, MAX_COLS, MAX_ROWS, mergeAt, rowPx } from "./model";
@@ -112,6 +112,14 @@ interface Props {
   showFormulas?: boolean;
   /** 메모를 모두 펼쳐 보인다 */
   showNotes?: boolean;
+  /** 채우기 핸들 두 번 누르기 (옆 열 데이터 끝까지 채우기) */
+  onFillAuto?: () => void;
+  /** 고른 범위 테두리를 끌어 옮기기 (Ctrl이면 복사) */
+  onMoveCells?: (src: Range, dest: Pos, copy: boolean) => void;
+  /** 고른 그림 (누르면 고르고, 끌어 옮기고, 모서리로 크기를 바꾼다) */
+  selectedPic?: number | null;
+  onPicSelect?: (i: number | null) => void;
+  onPicChange?: (i: number, pic: SheetPicture) => void;
   onSelect: (sel: SheetSel, extend: boolean, kind: "cell" | "row" | "col" | "all", dragging: boolean) => void;
   onDoubleClick: (p: Pos) => void;
   /** 채우기 핸들을 끌어 놓았다: 원본 범위 → 늘린 범위 */
@@ -127,7 +135,7 @@ interface Props {
 }
 
 /** 시트 격자: 보이는 칸만 그리고, 틀 고정은 위 · 왼쪽 · 모서리 층으로 붙여 둔다 */
-export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
+export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, onFillAuto, onMoveCells, selectedPic, onPicSelect, onPicChange, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
   const [scroll, setScroll] = useState({ left: 0, top: 0, w: 800, h: 600 });
   const frame = useRef(0);
   const report = useCallback(() => {
@@ -171,6 +179,27 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
   /** 채우기 핸들 끌기: 원본 범위와 지금 늘린 범위 */
   const filling = useRef<{ src: Range; target: Range } | null>(null);
   const [fillTarget, setFillTarget] = useState<Range | null>(null);
+  const moving = useRef<{ src: Range; start: Pos; target: Range } | null>(null);
+  // 그림 끌기: 옮기기 · 크기 바꾸기 (격자 좌표 px)
+  type PicRect = { l: number; t: number; w: number; h: number };
+  const picDrag = useRef<{ i: number; mode: "move" | "resize"; sx: number; sy: number; rect: PicRect; now: PicRect } | null>(null);
+  const [picRect, setPicRect] = useState<({ i: number } & PicRect) | null>(null);
+  const [moveTarget, setMoveTarget] = useState<Range | null>(null);
+  /** 고른 범위 바깥 테두리 위인지 (끌어 옮기기) */
+  const onBorder = (h: { gx: number; gy: number; r: number; c: number }) => {
+    if (!onMoveCells || h.r < 0 || h.c < 0) return false;
+    const rg = selRange(sel);
+    if (rg.r2 >= MAX_ROWS - 1 || rg.c2 >= MAX_COLS - 1) return false;
+    const x1 = cols[rg.c1];
+    const x2 = cols[Math.min(rg.c2 + 1, cols.length - 1)];
+    const y1 = rows[rg.r1];
+    const y2 = rows[Math.min(rg.r2 + 1, rows.length - 1)];
+    // 채우기 핸들 자리는 빼고
+    if (Math.abs(h.gx - x2) <= 5 && Math.abs(h.gy - y2) <= 5) return false;
+    const nearX = (Math.abs(h.gx - x1) <= 3 || Math.abs(h.gx - x2) <= 3) && h.gy >= y1 - 3 && h.gy <= y2 + 3;
+    const nearY = (Math.abs(h.gy - y1) <= 3 || Math.abs(h.gy - y2) <= 3) && h.gx >= x1 - 3 && h.gx <= x2 + 3;
+    return nearX || nearY;
+  };
   const resize = useRef<{ col: boolean; index: number; start: number; size: number } | null>(null);
   const [guide, setGuide] = useState<{ col: boolean; at: number } | null>(null);
 
@@ -231,6 +260,13 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
         setFillTarget(rg);
         return;
       }
+    }
+    if (onBorder(h)) {
+      e.preventDefault();
+      const rg = selRange(sel);
+      moving.current = { src: rg, start: { r: h.r, c: h.c }, target: rg };
+      setMoveTarget(rg);
+      return;
     }
     const edge = edgeAt(h);
     if (edge) {
@@ -293,6 +329,32 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
         setFillTarget(t);
         return;
       }
+      if (picDrag.current) {
+        const d = picDrag.current;
+        const dx = (e.clientX - d.sx) / zoom;
+        const dy = (e.clientY - d.sy) / zoom;
+        let now: PicRect;
+        if (d.mode === "move") now = { ...d.rect, l: Math.max(0, d.rect.l + dx), t: Math.max(0, d.rect.t + dy) };
+        else {
+          const w = Math.max(8, d.rect.w + dx);
+          // Shift를 누르면 가로세로 비율 유지
+          const h = e.shiftKey ? (w * d.rect.h) / d.rect.w : Math.max(8, d.rect.h + dy);
+          now = { ...d.rect, w, h };
+        }
+        d.now = now;
+        setPicRect({ i: d.i, ...now });
+        return;
+      }
+      if (moving.current) {
+        const h = hit(e.clientX, e.clientY);
+        const { src, start } = moving.current;
+        const dr = Math.max(-src.r1, Math.max(0, h.r) - start.r);
+        const dc = Math.max(-src.c1, Math.max(0, h.c) - start.c);
+        const t = { r1: src.r1 + dr, r2: src.r2 + dr, c1: src.c1 + dc, c2: src.c2 + dc };
+        moving.current.target = t;
+        setMoveTarget(t);
+        return;
+      }
       if (!drag.current) return;
       const h = hit(e.clientX, e.clientY);
       const { kind, anchor } = drag.current;
@@ -314,6 +376,27 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
         filling.current = null;
         setFillTarget(null);
         if (t.r1 !== src.r1 || t.r2 !== src.r2 || t.c1 !== src.c1 || t.c2 !== src.c2) onFill?.(src, t);
+      }
+      if (picDrag.current) {
+        const { i, rect, now } = picDrag.current;
+        picDrag.current = null;
+        setPicRect(null);
+        const p = sheet.pictures?.[i];
+        if (p && (now.l !== rect.l || now.t !== rect.t || now.w !== rect.w || now.h !== rect.h)) {
+          const marker = (x: number, y: number): [number, number, number, number] => {
+            const c = indexAt(cols, x);
+            const r = indexAt(rows, y);
+            return [c, x - cols[c], r, y - rows[r]];
+          };
+          const from = marker(now.l, now.t);
+          onPicChange?.(i, p.to ? { ...p, from, to: marker(now.l + now.w, now.t + now.h), moved: true } : { ...p, from, size: [now.w, now.h], moved: true });
+        }
+      }
+      if (moving.current) {
+        const { src, target: t } = moving.current;
+        moving.current = null;
+        setMoveTarget(null);
+        if (t.r1 !== src.r1 || t.c1 !== src.c1) onMoveCells?.(src, { r: t.r1, c: t.c1 }, e.ctrlKey || e.metaKey);
       }
       if (drag.current) {
         drag.current = null;
@@ -337,7 +420,7 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
     const link = h.r >= 0 && h.c >= 0 ? linkAt(sheet, h.r, h.c) : undefined;
     const rg = selRange(sel);
     const onHandle = !!onFill && h.r >= 0 && Math.abs(h.gx - cols[Math.min(rg.c2 + 1, cols.length - 1)]) <= 5 && Math.abs(h.gy - rows[Math.min(rg.r2 + 1, rows.length - 1)]) <= 5;
-    setCursor(edge ? (edge.col ? "col-resize" : "row-resize") : onHandle ? "crosshair" : link && (e.ctrlKey || e.metaKey) ? "pointer" : undefined);
+    setCursor(edge ? (edge.col ? "col-resize" : "row-resize") : onHandle ? "crosshair" : onBorder(h) ? "move" : link && (e.ctrlKey || e.metaKey) ? "pointer" : undefined);
     const note = h.r >= 0 && h.c >= 0 ? noteAt(sheet, h.r, h.c) : undefined;
     setHoverNote((cur) => (note ? (cur?.r === h.r && cur?.c === h.c ? cur : { r: h.r, c: h.c }) : null));
   };
@@ -345,6 +428,8 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
     const h = hit(e.clientX, e.clientY);
     const edge = edgeAt(h);
     if (edge?.col) return onAutoFitCol(edge.index);
+    const rg = selRange(sel);
+    if (onFillAuto && h.r >= 0 && Math.abs(h.gx - cols[Math.min(rg.c2 + 1, cols.length - 1)]) <= 5 && Math.abs(h.gy - rows[Math.min(rg.r2 + 1, rows.length - 1)]) <= 5) return onFillAuto();
     if (h.r >= 0 && h.c >= 0) onDoubleClick({ r: h.r, c: h.c });
   };
 
@@ -357,7 +442,7 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
     <CellsLayer wb={wb} sheet={sheet} geo={geo} r1={r1} r2={r2} c1={c1} c2={c2} fontName={fontName} cond={cond ?? null} showFormulas={!!showFormulas} />
   );
   const selection = (r1: number, r2: number, c1: number, c2: number) => (
-    <SelectionLayer geo={geo} sel={sel} pick={pickRange ?? null} sheet={sheet} r1={r1} r2={r2} c1={c1} c2={c2} fill={fillTarget} handle={!!onFill} />
+    <SelectionLayer geo={geo} sel={sel} pick={pickRange ?? null} sheet={sheet} r1={r1} r2={r2} c1={c1} c2={c2} fill={fillTarget ?? moveTarget} handle={!!onFill} />
   );
   const pictures = (sheet.pictures ?? []).map((p, i) => {
     const left = cols[Math.min(p.from[0], cols.length - 1)] + p.from[1];
@@ -370,7 +455,32 @@ export default function SheetGrid({ wb, sheet, sel, geo, zoom, pickRange, cond, 
     }
     const src = wb.images[p.image];
     if (!src || w <= 0 || h <= 0) return null;
-    return <img key={i} className="sg-picture" src={imageUrl(src)} alt="" draggable={false} style={{ left: HW + left, top: HEADER_H + top, width: w, height: h }} />;
+    const rect = picRect?.i === i ? picRect : { l: left, t: top, w, h };
+    const start = (e: React.MouseEvent, mode: "move" | "resize") => {
+      if (!onPicChange || e.button !== 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      onPicSelect?.(i);
+      const r0 = { l: left, t: top, w, h };
+      picDrag.current = { i, mode, sx: e.clientX, sy: e.clientY, rect: r0, now: r0 };
+    };
+    return (
+      <div key={i}>
+        <img
+          className={`sg-picture${onPicChange ? " is-editable" : ""}`}
+          src={imageUrl(src)}
+          alt=""
+          draggable={false}
+          style={{ left: HW + rect.l, top: HEADER_H + rect.t, width: rect.w, height: rect.h }}
+          onMouseDown={(e) => start(e, "move")}
+        />
+        {selectedPic === i && (
+          <div className="sg-picsel" style={{ left: HW + rect.l, top: HEADER_H + rect.t, width: rect.w, height: rect.h }}>
+            <span className="sg-pichandle" title="크기 (Shift: 비율 유지)" onMouseDown={(e) => start(e, "resize")} />
+          </div>
+        )}
+      </div>
+    );
   });
 
   const colHeaders = (c1: number, c2: number) => {
@@ -579,7 +689,11 @@ function CellsLayer({ wb, sheet, geo, r1, r2, c1, c2, fontName, cond, showFormul
           ...(f.color ? { color: f.color } : {}),
         }}
       >
-        {runs ? (
+        {st?.rotation ? (
+          <span className="sg-rot" style={rotationCss(st.rotation)}>
+            {f.text}
+          </span>
+        ) : runs ? (
           <span>
             {runs.map((run, i) => (
               <span key={i} style={run.font ? fontCss({ ...st!, font: { ...st!.font, ...run.font, name: run.font.name || st!.font.name } }, fontName) : undefined}>
@@ -703,4 +817,11 @@ function SelectionLayer({ geo, sel, pick, sheet, r1, r2, c1, c2, fill, handle }:
       {handleVisible && outer && <div className="sg-handle" style={{ left: (outer.left as number) + (outer.width as number) - 4, top: (outer.top as number) + (outer.height as number) - 4 }} />}
     </>
   );
+}
+
+/** 글 회전: 1~90 시계 반대 방향, 91~180 시계 방향(90을 뺀 각도), 255 세로 쓰기 */
+function rotationCss(rotation: number): CSSProperties {
+  if (rotation === 255) return { writingMode: "vertical-rl", textOrientation: "upright", whiteSpace: "nowrap" };
+  const deg = rotation <= 90 ? -rotation : rotation - 90;
+  return { display: "inline-block", transform: `rotate(${deg}deg)`, whiteSpace: "nowrap" };
 }

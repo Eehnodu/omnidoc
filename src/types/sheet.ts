@@ -50,6 +50,30 @@ export interface Sheet {
   validEdited?: boolean;
   notesEdited?: boolean;
   filterEdited?: boolean;
+  page?: PageSetup;
+  pageEdited?: boolean;
+  tabColorEdited?: boolean;
+  picsEdited?: boolean;
+  /** 지운 원본 그림 (원본 그림 부분의 요소 번호) */
+  removedPictures?: number[];
+}
+
+export interface PageSetup {
+  orientation?: "portrait" | "landscape";
+  /** 용지 번호 (9 = A4, 1 = Letter, 8 = A3, 11 = A5, 5 = Legal, 13 = B5) */
+  paper?: number;
+  /** 배율 (%) */
+  scale?: number;
+  /** 한 페이지에 맞추기 (너비 · 높이 쪽 수, 0은 자동) */
+  fit?: boolean;
+  fitWidth?: number;
+  fitHeight?: number;
+  /** 여백 (인치): 왼쪽 · 오른쪽 · 위쪽 · 아래쪽 · 머리글 · 바닥글 */
+  margins?: [number, number, number, number, number, number];
+  gridlines?: boolean;
+  headings?: boolean;
+  centerH?: boolean;
+  centerV?: boolean;
 }
 
 export interface AutoFilter {
@@ -156,6 +180,10 @@ export interface SheetPicture {
   from: [number, number, number, number];
   to?: [number, number, number, number];
   size?: [number, number];
+  /** 원본 그림 부분의 몇째 요소인지 (새로 넣은 그림은 없음) */
+  raw?: number;
+  /** 옮기거나 크기를 바꿨다 */
+  moved?: boolean;
 }
 
 export interface CondFormat {

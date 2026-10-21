@@ -536,8 +536,35 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
     let doc = Document::parse(xml).map_err(|e| format!("시트 XML을 읽을 수 없습니다: {e}"))?;
     let root = doc.root_element();
     let mut sheet = Sheet { show_grid: true, default_col_width: 8.43, default_row_height: 15.0, ..Default::default() };
+    let mut page = PageSetup::default();
+    let mut has_page = false;
     if let Some(pr) = child(root, "sheetPr") {
         sheet.tab_color = child(pr, "tabColor").and_then(|c| color_of(c, theme));
+        page.fit = child(pr, "pageSetUpPr").is_some_and(|p| on(p, "fitToPage"));
+        has_page |= page.fit;
+    }
+    if let Some(ps) = child(root, "pageSetup") {
+        page.orientation = ps.attribute("orientation").filter(|o| *o != "default").map(String::from);
+        page.paper = attr_u32(ps, "paperSize");
+        page.scale = attr_u32(ps, "scale");
+        page.fit_width = attr_u32(ps, "fitToWidth");
+        page.fit_height = attr_u32(ps, "fitToHeight");
+        has_page = true;
+    }
+    if let Some(m) = child(root, "pageMargins") {
+        let v = |n: &str, d: f64| attr_f64(m, n).unwrap_or(d);
+        page.margins = Some([v("left", 0.7), v("right", 0.7), v("top", 0.75), v("bottom", 0.75), v("header", 0.3), v("footer", 0.3)]);
+        has_page = true;
+    }
+    if let Some(po) = child(root, "printOptions") {
+        page.gridlines = on(po, "gridLines");
+        page.headings = on(po, "headings");
+        page.center_h = on(po, "horizontalCentered");
+        page.center_v = on(po, "verticalCentered");
+        has_page = true;
+    }
+    if has_page {
+        sheet.page = Some(page);
     }
     if let Some(view) = child(root, "sheetViews").and_then(|v| child(v, "sheetView")) {
         sheet.show_grid = !matches!(view.attribute("showGridLines"), Some("0" | "false"));
@@ -816,7 +843,7 @@ fn read_drawing<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, path: &str, theme: &T
         let v = |name: &str| n.children().find(|c| c.has_tag_name((XDR, name))).and_then(|c| c.text()).and_then(|t| t.trim().parse::<f64>().ok()).unwrap_or(0.0);
         Some([v("col"), v("colOff") / EMU_PER_PX, v("row"), v("rowOff") / EMU_PER_PX])
     };
-    for anchor in doc.root_element().children().filter(|n| n.is_element()) {
+    for (raw, anchor) in doc.root_element().children().filter(|n| n.is_element()).enumerate() {
         let kind = anchor.tag_name().name();
         if !matches!(kind, "twoCellAnchor" | "oneCellAnchor" | "absoluteAnchor") {
             continue;
@@ -862,7 +889,7 @@ fn read_drawing<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, path: &str, theme: &T
         } else {
             continue;
         };
-        sheet.pictures.push(SheetPicture { image: key, from, to: if kind == "twoCellAnchor" { to } else { None }, size });
+        sheet.pictures.push(SheetPicture { image: key, from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), moved: false });
     }
 }
 

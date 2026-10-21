@@ -15,6 +15,8 @@ export interface RibbonItem {
   title?: string;
   /** 저장하지 않은 고침 표시 점 */
   dot?: boolean;
+  /** 두 번 누르기 (서식 복사 계속 쓰기 등) */
+  double?: () => void;
 }
 
 export type RibbonEntry = RibbonItem | { node: ReactNode };
@@ -106,6 +108,7 @@ function RibbonButton({ item }: { item: RibbonItem }) {
         aria-pressed={item.on}
         disabled={item.disabled}
         onClick={click}
+        onDoubleClick={item.double}
       >
         {item.icon && <span className="xr__icon">{item.icon}</span>}
         <span className="xr__label">{item.label}</span>

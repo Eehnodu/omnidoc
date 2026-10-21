@@ -107,6 +107,52 @@ pub struct Sheet {
     pub notes_edited: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub filter_edited: bool,
+    /// 페이지 설정 (용지 방향 · 크기 · 배율 · 여백 · 인쇄 옵션)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageSetup>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub page_edited: bool,
+    /// 탭 색을 바꿨다
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tab_color_edited: bool,
+    /// 그림을 넣거나 옮기거나 지웠다
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pics_edited: bool,
+    /// 지운 원본 그림 (원본 그림 부분의 요소 번호)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_pictures: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageSetup {
+    /// portrait · landscape
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<String>,
+    /// 용지 번호 (9 = A4, 1 = Letter, 8 = A3, 11 = A5, 5 = Legal, 13 = B5)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<u32>,
+    /// 배율 (%)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<u32>,
+    /// 한 페이지에 맞추기 (너비 · 높이 쪽 수, 0은 자동)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_height: Option<u32>,
+    /// 여백 (인치): 왼쪽 · 오른쪽 · 위쪽 · 아래쪽 · 머리글 · 바닥글
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margins: Option<[f64; 6]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gridlines: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub headings: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub center_h: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub center_v: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -404,7 +450,7 @@ pub struct Validation {
     pub raw: Option<u32>,
 }
 
-/// 시트 위 그림 · 차트 (보기 전용)
+/// 시트 위 그림 · 차트
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetPicture {
@@ -417,4 +463,10 @@ pub struct SheetPicture {
     pub to: Option<[f64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[f64; 2]>,
+    /// 원본 그림 부분의 몇째 요소인지 (새로 넣은 그림은 없음)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<u32>,
+    /// 옮기거나 크기를 바꿨다
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub moved: bool,
 }

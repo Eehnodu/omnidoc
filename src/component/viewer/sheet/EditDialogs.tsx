@@ -1,0 +1,343 @@
+/** 편집 대화 상자: 선택하여 붙여넣기 · 정렬 · 텍스트 나누기 · 크기 · 시트 이동/복사 · 페이지 설정 */
+import { useState } from "react";
+import { PageSetup } from "../../../types/sheet";
+import { Dialog } from "./DataDialogs";
+import { PasteMode, PasteOptions, SortLevel, splitText, SplitOptions } from "./editing";
+
+// ───────── 선택하여 붙여넣기 ─────────
+
+const PASTE_MODES: { mode: PasteMode; label: string }[] = [
+  { mode: "all", label: "모두" },
+  { mode: "formulas", label: "수식" },
+  { mode: "values", label: "값" },
+  { mode: "formats", label: "서식" },
+  { mode: "valuesFormats", label: "값 및 서식" },
+  { mode: "noBorders", label: "테두리만 제외" },
+  { mode: "colWidths", label: "열 너비" },
+];
+
+export function PasteSpecialDialog({ onApply, onClose }: { onApply: (o: PasteOptions) => void; onClose: () => void }) {
+  const [mode, setMode] = useState<PasteMode>("all");
+  const [transpose, setTranspose] = useState(false);
+  const [skipBlanks, setSkipBlanks] = useState(false);
+  return (
+    <Dialog title="선택하여 붙여넣기" className="sheet-paste" onClose={onClose} onOk={() => onApply({ mode, transpose, skipBlanks })}>
+      <div className="sheet-paste__modes" role="radiogroup" aria-label="붙여넣기">
+        {PASTE_MODES.map((m) => (
+          <label key={m.mode} className="sheet-check">
+            <input type="radio" name="paste-mode" checked={mode === m.mode} onChange={() => setMode(m.mode)} />
+            {m.label}
+          </label>
+        ))}
+      </div>
+      <div className="sheet-dup__row">
+        <label className="sheet-check">
+          <input type="checkbox" checked={skipBlanks} onChange={(e) => setSkipBlanks(e.target.checked)} />
+          내용 있는 셀만 붙여넣기
+        </label>
+        <label className="sheet-check">
+          <input type="checkbox" checked={transpose} onChange={(e) => setTranspose(e.target.checked)} />
+          행/열 바꿈
+        </label>
+      </div>
+    </Dialog>
+  );
+}
+
+// ───────── 정렬 ─────────
+
+export function SortDialog({ columns, header: initialHeader, onApply, onClose }: { columns: { col: number; name: string; headerName: string }[]; header: boolean; onApply: (levels: SortLevel[], header: boolean) => void; onClose: () => void }) {
+  const [header, setHeader] = useState(initialHeader);
+  const [levels, setLevels] = useState<SortLevel[]>([{ col: columns[0]?.col ?? 0, desc: false }]);
+  const label = (c: { name: string; headerName: string }) => (header && c.headerName ? c.headerName : `열 ${c.name}`);
+  const set = (i: number, patch: Partial<SortLevel>) => setLevels(levels.map((l, k) => (k === i ? { ...l, ...patch } : l)));
+  return (
+    <Dialog title="정렬" className="sheet-sort" onClose={onClose} onOk={() => onApply(levels, header)}>
+      <div className="sheet-dup__row">
+        <button onClick={() => setLevels([...levels, { col: columns.find((c) => !levels.some((l) => l.col === c.col))?.col ?? columns[0].col, desc: false }])} disabled={levels.length >= Math.min(64, columns.length)}>
+          기준 추가
+        </button>
+        <button onClick={() => setLevels(levels.slice(0, -1))} disabled={levels.length <= 1}>
+          기준 삭제
+        </button>
+        <label className="sheet-check">
+          <input type="checkbox" checked={header} onChange={(e) => setHeader(e.target.checked)} />내 데이터에 머리글 표시
+        </label>
+      </div>
+      <div className="sheet-sort__levels">
+        {levels.map((l, i) => (
+          <div key={i} className="sheet-sort__level">
+            <span>{i === 0 ? "정렬 기준" : "다음 기준"}</span>
+            <select value={l.col} onChange={(e) => set(i, { col: Number(e.target.value) })}>
+              {columns.map((c) => (
+                <option key={c.col} value={c.col}>
+                  {label(c)}
+                </option>
+              ))}
+            </select>
+            <select value={l.desc ? "desc" : "asc"} onChange={(e) => set(i, { desc: e.target.value === "desc" })}>
+              <option value="asc">오름차순</option>
+              <option value="desc">내림차순</option>
+            </select>
+          </div>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
+
+// ───────── 텍스트 나누기 ─────────
+
+export function TextColumnsDialog({ samples, onApply, onClose }: { samples: string[]; onApply: (o: SplitOptions) => void; onClose: () => void }) {
+  const [o, setO] = useState<SplitOptions>({ tab: true, comma: true });
+  const toggle = (k: keyof SplitOptions) => setO({ ...o, [k]: !o[k] });
+  const rows = samples.slice(0, 6).map((t) => splitText(t, o));
+  const width = Math.max(1, ...rows.map((r) => r.length));
+  return (
+    <Dialog title="텍스트 나누기" className="sheet-split" onClose={onClose} onOk={() => onApply(o)}>
+      <span className="sheet-dialog__hint">구분 기호로 나눠 오른쪽 열들에 넣습니다 (오른쪽 칸 내용은 덮어씁니다).</span>
+      <div className="sheet-dup__row">
+        {(
+          [
+            ["tab", "탭"],
+            ["semicolon", "세미콜론"],
+            ["comma", "쉼표"],
+            ["space", "공백"],
+          ] as const
+        ).map(([k, l]) => (
+          <label key={k} className="sheet-check">
+            <input type="checkbox" checked={!!o[k]} onChange={() => toggle(k)} />
+            {l}
+          </label>
+        ))}
+        <label className="sheet-check">
+          기타
+          <input className="sheet-split__other" maxLength={1} value={o.other ?? ""} onChange={(e) => setO({ ...o, other: e.target.value })} />
+        </label>
+        <label className="sheet-check">
+          <input type="checkbox" checked={!!o.merge} onChange={() => toggle("merge")} />
+          연속된 구분 기호를 하나로 처리
+        </label>
+      </div>
+      <table className="sheet-split__preview">
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>
+              {Array.from({ length: width }, (_, k) => (
+                <td key={k}>{r[k] ?? ""}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Dialog>
+  );
+}
+
+// ───────── 행 높이 · 열 너비 ─────────
+
+export function SizeDialog({ title, label, initial, max, onApply, onClose }: { title: string; label: string; initial: number; max: number; onApply: (v: number) => void; onClose: () => void }) {
+  const [text, setText] = useState(String(Math.round(initial * 100) / 100));
+  const v = Number(text);
+  const bad = text.trim() === "" || isNaN(v) || v < 0 || v > max;
+  return (
+    <Dialog title={title} className="sheet-size" onClose={onClose} onOk={() => !bad && onApply(v)} okDisabled={bad}>
+      <label className="sheet-form__inline">
+        {label}
+        <input autoFocus value={text} onChange={(e) => setText(e.target.value)} onFocus={(e) => e.target.select()} />
+      </label>
+    </Dialog>
+  );
+}
+
+// ───────── 시트 이동/복사 ─────────
+
+export function MoveSheetDialog({ name, sheets, current, onApply, onClose }: { name: string; sheets: string[]; current: number; onApply: (before: number, copy: boolean) => void; onClose: () => void }) {
+  const [before, setBefore] = useState(Math.min(current + 1, sheets.length));
+  const [copy, setCopy] = useState(false);
+  return (
+    <Dialog title="이동/복사" className="sheet-move" onClose={onClose} onOk={() => onApply(before, copy)}>
+      <span>"{name}" 시트를 옮길 자리 (다음 시트의 앞에)</span>
+      <div className="sheet-fn__list" role="listbox">
+        {[...sheets, "(끝으로 이동)"].map((n, i) => (
+          <button key={i} role="option" aria-selected={before === i} className={before === i ? "is-on" : ""} onClick={() => setBefore(i)}>
+            {n}
+          </button>
+        ))}
+      </div>
+      <label className="sheet-check">
+        <input type="checkbox" checked={copy} onChange={(e) => setCopy(e.target.checked)} />
+        복사본 만들기
+      </label>
+    </Dialog>
+  );
+}
+
+// ───────── 페이지 설정 ─────────
+
+export const PAPERS: { id: number; label: string; w: number; h: number }[] = [
+  { id: 9, label: "A4 (210 × 297mm)", w: 8.27, h: 11.69 },
+  { id: 8, label: "A3 (297 × 420mm)", w: 11.69, h: 16.54 },
+  { id: 11, label: "A5 (148 × 210mm)", w: 5.83, h: 8.27 },
+  { id: 13, label: "B5 (182 × 257mm)", w: 7.17, h: 10.12 },
+  { id: 1, label: "Letter (8.5 × 11in)", w: 8.5, h: 11 },
+  { id: 5, label: "Legal (8.5 × 14in)", w: 8.5, h: 14 },
+];
+
+export const MARGIN_PRESETS: { label: string; m: [number, number, number, number, number, number] }[] = [
+  { label: "기본", m: [0.7, 0.7, 0.75, 0.75, 0.3, 0.3] },
+  { label: "넓게", m: [1, 1, 1, 1, 0.5, 0.5] },
+  { label: "좁게", m: [0.25, 0.25, 0.75, 0.75, 0.3, 0.3] },
+];
+
+const CM = 2.54;
+
+export function PageSetupDialog({ page, printArea, printTitles, onApply, onClose }: { page: PageSetup; printArea: string; printTitles: string; onApply: (page: PageSetup, area: string, titles: string) => void; onClose: () => void }) {
+  const [tab, setTab] = useState<"페이지" | "여백" | "시트">("페이지");
+  const [p, setP] = useState<PageSetup>({ ...page, margins: page.margins ?? MARGIN_PRESETS[0].m });
+  const [area, setArea] = useState(printArea);
+  const [titles, setTitles] = useState(printTitles);
+  const m = p.margins!;
+  const setM = (i: number, cm: string) => {
+    const next = [...m] as typeof m;
+    next[i] = Math.max(0, Number(cm) / CM || 0);
+    setP({ ...p, margins: next });
+  };
+  return (
+    <Dialog title="페이지 설정" className="sheet-page" onClose={onClose} onOk={() => onApply(p, area.trim(), titles.trim())}>
+      <div className="sheet-format__tabs" role="tablist">
+        {(["페이지", "여백", "시트"] as const).map((t) => (
+          <button key={t} role="tab" aria-selected={t === tab} className={t === tab ? "is-on" : ""} onClick={() => setTab(t)}>
+            {t}
+          </button>
+        ))}
+      </div>
+      {tab === "페이지" && (
+        <div className="sheet-form">
+          <div className="sheet-dup__row">
+            용지 방향
+            <label className="sheet-check">
+              <input type="radio" name="orient" checked={p.orientation !== "landscape"} onChange={() => setP({ ...p, orientation: "portrait" })} />
+              세로
+            </label>
+            <label className="sheet-check">
+              <input type="radio" name="orient" checked={p.orientation === "landscape"} onChange={() => setP({ ...p, orientation: "landscape" })} />
+              가로
+            </label>
+          </div>
+          <div className="sheet-dup__row">
+            <label className="sheet-check">
+              <input type="radio" name="scale" checked={!p.fit} onChange={() => setP({ ...p, fit: false })} />
+              확대/축소 배율
+            </label>
+            <input className="sheet-page__num" type="number" min={10} max={400} value={p.scale ?? 100} onChange={(e) => setP({ ...p, fit: false, scale: Math.max(10, Math.min(400, Number(e.target.value) || 100)) })} />%
+          </div>
+          <div className="sheet-dup__row">
+            <label className="sheet-check">
+              <input type="radio" name="scale" checked={!!p.fit} onChange={() => setP({ ...p, fit: true, fitWidth: p.fitWidth ?? 1, fitHeight: p.fitHeight ?? 0 })} />
+              자동 맞춤: 너비
+            </label>
+            <input className="sheet-page__num" type="number" min={0} max={32767} value={p.fitWidth ?? 1} onChange={(e) => setP({ ...p, fit: true, fitWidth: Math.max(0, Number(e.target.value) || 0) })} />
+            쪽 × 높이
+            <input className="sheet-page__num" type="number" min={0} max={32767} value={p.fitHeight ?? 0} onChange={(e) => setP({ ...p, fit: true, fitHeight: Math.max(0, Number(e.target.value) || 0) })} />쪽 (0 = 자동)
+          </div>
+          <label>
+            용지 크기
+            <select value={p.paper ?? 9} onChange={(e) => setP({ ...p, paper: Number(e.target.value) })}>
+              {PAPERS.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+      {tab === "여백" && (
+        <div className="sheet-form">
+          <div className="sheet-dup__row">
+            {MARGIN_PRESETS.map((x) => (
+              <button key={x.label} onClick={() => setP({ ...p, margins: x.m })}>
+                {x.label}
+              </button>
+            ))}
+          </div>
+          <div className="sheet-page__margins">
+            {["왼쪽", "오른쪽", "위쪽", "아래쪽", "머리글", "바닥글"].map((l, i) => (
+              <label key={l}>
+                {l} (cm)
+                <input type="number" step={0.1} min={0} value={Math.round(m[i] * CM * 10) / 10} onChange={(e) => setM(i, e.target.value)} />
+              </label>
+            ))}
+          </div>
+          <div className="sheet-dup__row">
+            페이지 가운데 맞춤
+            <label className="sheet-check">
+              <input type="checkbox" checked={!!p.centerH} onChange={(e) => setP({ ...p, centerH: e.target.checked || undefined })} />
+              가로
+            </label>
+            <label className="sheet-check">
+              <input type="checkbox" checked={!!p.centerV} onChange={(e) => setP({ ...p, centerV: e.target.checked || undefined })} />
+              세로
+            </label>
+          </div>
+        </div>
+      )}
+      {tab === "시트" && (
+        <div className="sheet-form">
+          <label>
+            인쇄 영역 (예: A1:F20, 비우면 데이터 전체)
+            <input value={area} onChange={(e) => setArea(e.target.value.toUpperCase())} />
+          </label>
+          <label>
+            반복할 행 (예: 1:2)
+            <input value={titles} onChange={(e) => setTitles(e.target.value)} />
+          </label>
+          <div className="sheet-dup__row">
+            <label className="sheet-check">
+              <input type="checkbox" checked={!!p.gridlines} onChange={(e) => setP({ ...p, gridlines: e.target.checked || undefined })} />
+              눈금선 인쇄
+            </label>
+            <label className="sheet-check">
+              <input type="checkbox" checked={!!p.headings} onChange={(e) => setP({ ...p, headings: e.target.checked || undefined })} />
+              행/열 머리글 인쇄
+            </label>
+          </div>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+// ───────── 셀 삽입 · 삭제 ─────────
+
+export type ShiftChoice = "right" | "down" | "rows" | "cols" | "left" | "up";
+
+export function ShiftDialog({ insert, onApply, onClose }: { insert: boolean; onApply: (c: ShiftChoice) => void; onClose: () => void }) {
+  const options: { v: ShiftChoice; label: string }[] = insert
+    ? [
+        { v: "right", label: "셀을 오른쪽으로 밀기" },
+        { v: "down", label: "셀을 아래로 밀기" },
+        { v: "rows", label: "행 전체" },
+        { v: "cols", label: "열 전체" },
+      ]
+    : [
+        { v: "left", label: "셀을 왼쪽으로 밀기" },
+        { v: "up", label: "셀을 위로 밀기" },
+        { v: "rows", label: "행 전체" },
+        { v: "cols", label: "열 전체" },
+      ];
+  const [pick, setPick] = useState<ShiftChoice>(options[insert ? 1 : 1].v);
+  return (
+    <Dialog title={insert ? "삽입" : "삭제"} className="sheet-size" onClose={onClose} onOk={() => onApply(pick)}>
+      <div className="sheet-form" style={{ minHeight: 0 }}>
+        {options.map((o) => (
+          <label key={o.v} className="sheet-check">
+            <input type="radio" name="shift" checked={pick === o.v} onChange={() => setPick(o.v)} />
+            {o.label}
+          </label>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
