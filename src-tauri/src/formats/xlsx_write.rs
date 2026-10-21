@@ -509,7 +509,8 @@ fn adjust_sqref(sqref: &str, ops: &[StructOp]) -> String {
         .join(" ")
 }
 
-/// 원본 시트 XML의 범위 속성(조건부 서식 · 데이터 유효성 · 하이퍼링크 · 자동 필터)을 넣기/지우기에 맞춘다
+/// 원본 시트 XML의 범위 속성(조건부 서식 · 데이터 유효성 · 하이퍼링크 · 자동 필터)을 넣기/지우기에 맞춘다.
+/// 범위가 다 지워진 요소는 뺀다.
 fn adjust_refs(xml: &str, ops: &[StructOp]) -> String {
     if ops.is_empty() {
         return xml.to_string();
@@ -521,9 +522,9 @@ fn adjust_refs(xml: &str, ops: &[StructOp]) -> String {
         out.push_str(&xml[i..at]);
         let end = at + xml[at..].find('>').map(|e| e + 1).unwrap_or(xml.len() - at);
         let tag = &xml[at..end];
-        let name = tag[1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("");
-        let attr = match name {
-            "conditionalFormatting" | "dataValidation" | "x14:conditionalFormatting" => Some("sqref"),
+        let name = tag[1..].split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or("").to_string();
+        let attr = match name.as_str() {
+            "conditionalFormatting" | "dataValidation" => Some("sqref"),
             "hyperlink" | "autoFilter" => Some("ref"),
             _ => None,
         };
@@ -534,6 +535,12 @@ fn adjust_refs(xml: &str, ops: &[StructOp]) -> String {
                 let s = p + key.len();
                 let e = s + t[s..].find('"').unwrap_or(0);
                 let v = adjust_sqref(&t[s..e], ops);
+                if v.is_empty() {
+                    // 다 지워졌다: 요소째 건너뛴다
+                    let skip = find_element(xml, &name, at).map(|(_, e)| e).unwrap_or(end);
+                    i = skip;
+                    continue;
+                }
                 t = format!("{}{}{}", &t[..s], v, &t[e..]);
             }
         }
@@ -541,7 +548,18 @@ fn adjust_refs(xml: &str, ops: &[StructOp]) -> String {
         i = end;
     }
     out.push_str(&xml[i..]);
-    out
+    // 비게 된 목록 요소는 뺀다
+    let mut x = out;
+    for list in ["hyperlinks", "dataValidations"] {
+        if let Some((s, e)) = find_element(&x, list, 0) {
+            let inner = &x[s..e];
+            let item = &list[..list.len() - 1];
+            if !inner.contains(&format!("<{item} ")) && !inner.contains(&format!("<{item}>")) {
+                x = format!("{}{}", &x[..s], &x[e..]);
+            }
+        }
+    }
+    x
 }
 
 /// 틀 고정 · 눈금선 · 선택 탭을 sheetView에 반영한다
@@ -812,6 +830,46 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             replaced.push((sheet.part.clone(), patch_tab_selected(&original_xml, selected)));
         }
     }
+    // 행 · 열을 넣고 지운 시트에 딸린 메모 · 그림 · 표, 그리고 차트 계열 · 이름 바꾼 시트 참조
+    let all_parts: Vec<String> = zip.file_names().map(String::from).collect();
+    let put = |name: String, xml: String, replaced: &mut Vec<(String, String)>| match replaced.iter_mut().find(|(n, _)| *n == name) {
+        Some(slot) => slot.1 = xml,
+        None => replaced.push((name, xml)),
+    };
+    for sheet in &wb.sheets {
+        for (name, xml) in shift_sheet_parts(&mut zip, sheet, &all_parts) {
+            put(name, xml, &mut replaced);
+        }
+    }
+    let sheet_names_by_part: HashMap<String, String> = Document::parse(&book_xml)
+        .ok()
+        .map(|d| d.descendants().filter(|n| n.has_tag_name((S, "sheet"))).filter_map(|n| Some((rels.get(n.attribute((R, "id"))?)?.target.clone(), n.attribute("name")?.to_string()))).collect())
+        .unwrap_or_default();
+    let chart_sheets: Vec<(String, String, Vec<StructOp>)> = wb
+        .sheets
+        .iter()
+        .filter_map(|s| sheet_names_by_part.get(&s.part).map(|old| (old.clone(), s.name.clone(), s.ops.clone())))
+        .collect();
+    for (name, xml) in fix_charts(&mut zip, &all_parts, &chart_sheets) {
+        put(name, xml, &mut replaced);
+    }
+    // 이름 바꾼 시트를 가리키는 조건부 서식 · 유효성 수식 (모든 시트)
+    let renames: Vec<(String, String)> = chart_sheets.iter().filter(|(o, n, _)| o != n).map(|(o, n, _)| (o.clone(), n.clone())).collect();
+    if !renames.is_empty() {
+        for sheet in wb.sheets.iter().filter(|s| !s.part.is_empty()) {
+            let current = match replaced.iter().find(|(n, _)| *n == sheet.part) {
+                Some((_, x)) => x.clone(),
+                None => read_entry(&mut zip, &sheet.part)?,
+            };
+            let mut x = current.clone();
+            for tag in ["formula", "formula1", "formula2", "xm:f"] {
+                x = map_texts(&x, tag, |f| renames.iter().fold(f.to_string(), |t, (o, n)| rename_sheet_refs(&t, o, n)));
+            }
+            if x != current {
+                put(sheet.part.clone(), x, &mut replaced);
+            }
+        }
+    }
     // 공유 문자열
     if !sst.added.is_empty() {
         let xml = sst.write(sst_original.as_deref());
@@ -896,6 +954,245 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
     }
     Ok(out.finish().map_err(|e| e.to_string())?.into_inner())
 }
+
+// ───────── 행 · 열을 넣고 지운 시트에 딸린 부분 ─────────
+
+/// 번호 하나를 넣기/지우기에 맞춰 옮긴다 (지운 자리면 그 자리 첫 번호)
+fn shift_index(mut i: u32, rows: bool, ops: &[StructOp]) -> u32 {
+    for op in ops.iter().filter(|o| o.rows == rows) {
+        if op.count > 0 {
+            if i >= op.at {
+                i += op.count as u32;
+            }
+        } else {
+            let n = (-op.count) as u32;
+            if i >= op.at + n {
+                i -= n;
+            } else if i >= op.at {
+                i = op.at;
+            }
+        }
+    }
+    i
+}
+
+/// <tag>숫자</tag> 꼴 값들을 옮긴다 (그림 고정 위치 · 메모 위치)
+fn shift_numbers(xml: &str, tag: &str, rows: bool, ops: &[StructOp]) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(xml.len());
+    let mut i = 0;
+    while let Some(p) = xml[i..].find(&open) {
+        let s = i + p + open.len();
+        let Some(e) = xml[s..].find(&close).map(|e| s + e) else { break };
+        out.push_str(&xml[i..s]);
+        match xml[s..e].trim().parse::<u32>() {
+            Ok(v) => out.push_str(&shift_index(v, rows, ops).to_string()),
+            Err(_) => out.push_str(&xml[s..e]),
+        }
+        i = e;
+    }
+    out.push_str(&xml[i..]);
+    out
+}
+
+/// 속성 값(셀 · 범위)을 옮긴다: ref="B2" · sqref 등
+fn shift_attr_refs(xml: &str, attr: &str, ops: &[StructOp]) -> String {
+    let key = format!(" {attr}=\"");
+    let mut out = String::with_capacity(xml.len());
+    let mut i = 0;
+    while let Some(p) = xml[i..].find(&key) {
+        let s = i + p + key.len();
+        let Some(e) = xml[s..].find('"').map(|e| s + e) else { break };
+        out.push_str(&xml[i..s]);
+        let v = &xml[s..e];
+        let shifted = adjust_sqref(v, ops);
+        out.push_str(if shifted.is_empty() { v } else { &shifted });
+        i = e;
+    }
+    out.push_str(&xml[i..]);
+    out
+}
+
+/// 칸 하나를 가리키는 속성(메모 ref)을 옮긴다. 지운 칸이면 지운 자리 첫 칸으로 (VML 위치와 맞게)
+fn shift_cell_attrs(xml: &str, attr: &str, ops: &[StructOp]) -> String {
+    let key = format!(" {attr}=\"");
+    let mut out = String::with_capacity(xml.len());
+    let mut i = 0;
+    while let Some(p) = xml[i..].find(&key) {
+        let s = i + p + key.len();
+        let Some(e) = xml[s..].find('"').map(|e| s + e) else { break };
+        out.push_str(&xml[i..s]);
+        match super::xlsx::parse_ref(&xml[s..e]) {
+            Some((r, c)) => out.push_str(&cell_ref(shift_index(r, true, ops), shift_index(c, false, ops))),
+            None => out.push_str(&xml[s..e]),
+        }
+        i = e;
+    }
+    out.push_str(&xml[i..]);
+    out
+}
+
+/// 수식 글 안의 시트 이름을 바꾼다 ('옛 이름'! · 옛이름! → 새 이름!)
+fn rename_sheet_refs(f: &str, old: &str, new: &str) -> String {
+    let quoted_new = quote_sheet(new);
+    let quoted_old = format!("'{}'!", old.replace('\'', "''"));
+    let mut out = f.replace(&quoted_old, &format!("{quoted_new}!"));
+    // 따옴표 없는 이름: 앞이 이름 글자가 아니어야 한다
+    let bare = format!("{old}!");
+    let mut i = 0;
+    let mut result = String::with_capacity(out.len());
+    while let Some(p) = out[i..].find(&bare) {
+        let at = i + p;
+        let prev = out[..at].chars().last();
+        let ok = prev.is_none_or(|c| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '\''));
+        result.push_str(&out[i..at]);
+        result.push_str(if ok { &quoted_new } else { old });
+        result.push('!');
+        i = at + bare.len();
+    }
+    result.push_str(&out[i..]);
+    out = result;
+    out
+}
+
+fn quote_sheet(name: &str) -> String {
+    let simple = name.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+    let looks_ref = super::xlsx::parse_ref(name).is_some();
+    if simple && !looks_ref { name.to_string() } else { format!("'{}'", name.replace('\'', "''")) }
+}
+
+/// 요소 글(<tag>…</tag>)마다 바꾸기
+fn map_texts(xml: &str, tag: &str, f: impl Fn(&str) -> String) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(xml.len());
+    let mut i = 0;
+    while let Some(p) = xml[i..].find(&open) {
+        let s = i + p + open.len();
+        let Some(e) = xml[s..].find(&close).map(|e| s + e) else { break };
+        out.push_str(&xml[i..s]);
+        out.push_str(&f(&xml[s..e]));
+        i = e;
+    }
+    out.push_str(&xml[i..]);
+    out
+}
+
+/// 수식(차트 계열 등) 안에서 그 시트를 가리키는 참조를 옮긴다
+fn shift_sheet_formula(f: &str, sheet: &str, ops: &[StructOp]) -> String {
+    let mut out = String::with_capacity(f.len());
+    let mut i = 0;
+    let lower = sheet.to_lowercase();
+    while let Some(p) = f[i..].find('!') {
+        let bang = i + p;
+        // ! 앞 시트 이름
+        let before = &f[i..bang];
+        let (name_start, name) = if before.ends_with('\'') {
+            let q = before[..before.len() - 1].rfind('\'').map(|q| i + q).unwrap_or(i);
+            (q, f[q + 1..bang - 1].replace("''", "'"))
+        } else {
+            let s = before.rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).map(|s| i + s + 1).unwrap_or(i);
+            (s, f[s..bang].to_string())
+        };
+        out.push_str(&f[i..bang + 1]);
+        let rest = &f[bang + 1..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '$' || c == ':')).unwrap_or(rest.len());
+        let token = &rest[..end];
+        let _ = name_start;
+        if name.to_lowercase() == lower {
+            if let Some(r) = parse_range(token) {
+                match adjust_range(r, ops) {
+                    Some(nr) => {
+                        // $ 고정 표시는 원래 글처럼 붙인다
+                        let abs = token.contains('$');
+                        let text = range_ref(&nr);
+                        out.push_str(&if abs { absolute(&text) } else { text });
+                    }
+                    None => out.push_str("#REF!"),
+                }
+            } else {
+                out.push_str(token);
+            }
+        } else {
+            out.push_str(token);
+        }
+        i = bang + 1 + end;
+    }
+    out.push_str(&f[i..]);
+    out
+}
+
+fn absolute(r: &str) -> String {
+    r.split(':')
+        .map(|part| {
+            let split = part.find(|c: char| c.is_ascii_digit()).unwrap_or(part.len());
+            format!("${}${}", &part[..split], &part[split..])
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// 행 · 열을 넣고 지운 시트의 메모 · 그림 · 표 · 차트 위치를 옮긴 부분들
+fn shift_sheet_parts<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, sheet: &Sheet, all_parts: &[String]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if sheet.ops.is_empty() || sheet.part.is_empty() {
+        return out;
+    }
+    let rels = read_rels(zip, &sheet.part);
+    for r in rels.values().filter(|r| !r.external) {
+        let Ok(xml) = read_entry(zip, &r.target) else { continue };
+        let kind = r.kind.rsplit('/').next().unwrap_or("");
+        let next = match kind {
+            "comments" => shift_cell_attrs(&xml, "ref", &sheet.ops),
+            "vmlDrawing" => {
+                let x = shift_numbers(&xml, "x:Row", true, &sheet.ops);
+                shift_numbers(&x, "x:Column", false, &sheet.ops)
+            }
+            "drawing" => {
+                let x = shift_numbers(&xml, "xdr:row", true, &sheet.ops);
+                shift_numbers(&x, "xdr:col", false, &sheet.ops)
+            }
+            "table" => shift_attr_refs(&xml, "ref", &sheet.ops),
+            _ => continue,
+        };
+        if next != xml {
+            out.push((r.target.clone(), next));
+        }
+    }
+    let _ = all_parts;
+    out
+}
+
+/// 차트 계열 수식: 행 · 열을 넣고 지운 시트(원래 이름)를 옮기고, 이름을 바꾼 시트는 새 이름으로
+fn fix_charts<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, all_parts: &[String], sheets: &[(String, String, Vec<StructOp>)]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if sheets.iter().all(|(old, new, ops)| old == new && ops.is_empty()) {
+        return out;
+    }
+    for part in all_parts.iter().filter(|p| p.contains("/charts/chart") && p.ends_with(".xml")) {
+        let Ok(xml) = read_entry(zip, part) else { continue };
+        let changed = map_texts(&xml, "c:f", |f| {
+            let mut t = f.to_string();
+            for (old, _, ops) in sheets {
+                if !ops.is_empty() {
+                    t = shift_sheet_formula(&t, old, ops);
+                }
+            }
+            for (old, new, _) in sheets {
+                if old != new {
+                    t = rename_sheet_refs(&t, old, new);
+                }
+            }
+            t
+        });
+        if changed != xml {
+            out.push((part.clone(), changed));
+        }
+    }
+    out
+}
+
 
 fn find_relationship(xml: &str, id: &str) -> Option<(usize, usize)> {
     let key = format!("Id=\"{id}\"");
@@ -983,6 +1280,27 @@ mod tests {
         assert!(z.by_name("xl/calcChain.xml").is_err());
         let ct = read_entry(&mut z, "[Content_Types].xml").unwrap();
         assert!(!ct.contains("calcChain"));
+    }
+
+    #[test]
+    fn renames_and_removals() {
+        assert_eq!(rename_sheet_refs("판매!$A$1+'판매'!B2+X판매!C3", "판매", "판매 2026"), "'판매 2026'!$A$1+'판매 2026'!B2+X판매!C3");
+        let ops = [StructOp { rows: true, at: 4, count: -1 }];
+        let xml = r#"<worksheet><hyperlinks><hyperlink ref="E5" r:id="rId1"/></hyperlinks><dataValidations count="1"><dataValidation sqref="B5"><formula1>1</formula1></dataValidation></dataValidations><conditionalFormatting sqref="A1:A9"><cfRule/></conditionalFormatting></worksheet>"#;
+        let out = adjust_refs(xml, &ops);
+        assert!(!out.contains("hyperlink"), "{out}");
+        assert!(!out.contains("dataValidation"), "{out}");
+        assert!(out.contains(r#"sqref="A1:A8""#), "{out}");
+        assert_eq!(shift_cell_attrs(r#"<comment ref="F5"/>"#, "ref", &ops), r#"<comment ref="F5"/>"#);
+    }
+
+    #[test]
+    fn part_shifts() {
+        let ops = [StructOp { rows: true, at: 2, count: 2 }, StructOp { rows: false, at: 0, count: 1 }];
+        assert_eq!(shift_sheet_formula("판매!$C$3:$D$8", "판매", &ops), "판매!$D$5:$E$10");
+        assert_eq!(shift_sheet_formula("'My S'!A1+Other!A5", "My S", &ops), "'My S'!B1+Other!A5");
+        assert_eq!(shift_numbers("<xdr:row>4</xdr:row><xdr:row>1</xdr:row>", "xdr:row", true, &ops), "<xdr:row>6</xdr:row><xdr:row>1</xdr:row>");
+        assert_eq!(shift_attr_refs(r#"<comment ref="F30"/>"#, "ref", &ops), r#"<comment ref="G32"/>"#);
     }
 
     #[test]
