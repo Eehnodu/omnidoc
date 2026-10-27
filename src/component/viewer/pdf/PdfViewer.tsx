@@ -319,6 +319,7 @@ function PdfEditor({ info, pdf, bytes, password, meta, onStatus, onModified, onR
       const i = (md?.info ?? {}) as Record<string, string>;
       setInfo2({ title: i.Title ?? "", author: i.Author ?? "", subject: i.Subject ?? "", keywords: i.Keywords ?? "", creator: i.Creator ?? "", producer: i.Producer ?? "", created: fmtDate(i.CreationDate), modified: fmtDate(i.ModDate) });
       const proxies = new Map<string, PDFPageProxy>();
+      await Promise.all([0, 1, 2].filter((n) => n < pdf.numPages).map((n) => ensureAnnots(n)));
       for (let n = 0; n < pdf.numPages; n++) {
         try {
           proxies.set(`0:${n}`, await pdf.getPage(n + 1));
@@ -374,6 +375,13 @@ function PdfEditor({ info, pdf, bytes, password, meta, onStatus, onModified, onR
     },
     [pdf, storage],
   );
+
+  useEffect(() => {
+    for (const i of visible) {
+      const e = edits.pages[i];
+      if (e?.src === 0) void ensureAnnots(e.index);
+    }
+  }, [visible, edits.pages, ensureAnnots]);
 
   // ── 고친 원래 주석은 캔버스에서 숨긴다
   const hiddenRef = useRef(new Set<string>());
