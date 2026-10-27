@@ -3,6 +3,7 @@ mod formats;
 mod images;
 mod model;
 mod packages;
+mod ocr;
 mod spell;
 mod text;
 mod workbook;
@@ -240,6 +241,93 @@ async fn load_model3d(path: PathBuf) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// PDF 원본 바이트 (화면의 pdf.js 가 그린다). JSON 이 아닌 바이너리로 넘긴다.
+#[tauri::command]
+async fn read_pdf_bytes(path: PathBuf) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| format!("파일을 열 수 없습니다: {e}")))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// PDF 를 열 때 pdf.js 가 모르는 정보 (암호 · 권한 · 서명 · 글꼴 · 쪽 번호 매기기)
+#[tauri::command]
+async fn pdf_meta(path: PathBuf, password: String) -> Result<formats::pdf::PdfMeta, String> {
+    tauri::async_runtime::spawn_blocking(move || formats::pdf::edit::meta(&path, &password)).await.map_err(|e| e.to_string())?
+}
+
+/// 고친 PDF 저장. base 가 없으면 새 문서 (다른 PDF · 그림으로 만들기)
+#[tauri::command]
+async fn save_pdf_document(base: Option<PathBuf>, password: String, edits: formats::pdf::PdfEdits, path: PathBuf) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = with_big_stack(move || formats::pdf::edit::save(base.as_deref(), &password, &edits))?;
+        write_atomically(&path, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 고친 내용을 적용한 PDF 바이트 (인쇄 · 그림 내보내기를 보이는 그대로 하려고)
+#[tauri::command]
+async fn pdf_preview_bytes(base: Option<PathBuf>, password: String, edits: formats::pdf::PdfEdits) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || with_big_stack(move || formats::pdf::edit::save(base.as_deref(), &password, &edits)).map(tauri::ipc::Response::new))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 쪽 그림(PNG, base64)에서 글자 인식
+#[tauri::command]
+async fn pdf_ocr(image: String, lang: String) -> Result<ocr::OcrResult, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine;
+        let png = base64::engine::general_purpose::STANDARD.decode(image.split(',').next_back().unwrap_or("")).map_err(|e| e.to_string())?;
+        ocr::recognize(&png, &lang)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 글자 인식 언어
+#[tauri::command]
+fn ocr_languages() -> Vec<String> {
+    ocr::languages()
+}
+
+/// PDF 글자 → Word 문서
+#[tauri::command]
+async fn pdf_export_docx(pages: Vec<formats::pdf::export::ExportPage>, path: PathBuf) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = formats::pdf::export::docx(&pages)?;
+        write_atomically(&path, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 글자를 넣을 때 고를 수 있는 글꼴
+#[tauri::command]
+fn pdf_fonts() -> Vec<String> {
+    formats::pdf::font::available()
+}
+
+/// 바이너리 파일 저장 (쪽 그림 내보내기 등). data 는 base64.
+#[tauri::command]
+fn save_binary_file(path: PathBuf, data: String) -> Result<(), String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.split(',').next_back().unwrap_or("")).map_err(|e| e.to_string())?;
+    write_atomically(&path, &bytes)
+}
+
+/// 아무 파일이나 base64 로 (첨부 파일 넣기 · 그림 도장)
+#[tauri::command]
+async fn read_file_base64(path: PathBuf) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use base64::Engine;
+        std::fs::read(&path).map(|b| base64::engine::general_purpose::STANDARD.encode(b)).map_err(|e| format!("파일을 열 수 없습니다: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 그림은 JSON에 싣지 않고 omnidoc:// 주소로 따로 내준다 (그림 많은 문서도 빨리 열리게)
 fn with_image_urls(mut doc: model::FlowDocument) -> model::FlowDocument {
     images::externalize(&mut doc);
@@ -288,7 +376,17 @@ pub fn run() {
             load_image,
             load_model3d,
             spell_check,
-            spell_add
+            spell_add,
+            read_pdf_bytes,
+            pdf_ocr,
+            pdf_export_docx,
+            ocr_languages,
+            pdf_preview_bytes,
+            pdf_meta,
+            save_pdf_document,
+            pdf_fonts,
+            save_binary_file,
+            read_file_base64
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

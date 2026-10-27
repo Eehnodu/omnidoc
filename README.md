@@ -10,9 +10,10 @@
 |---|---|
 | HWP · HWPX · DOCX | 보기 · 편집 · 저장 |
 | XLSX · XLSM | 보기 · 편집 · 저장 |
+| PDF | 보기 · 편집 · 저장 (암호 PDF 포함) |
 | CSV | 통합 문서로 열어 편집하고 다시 CSV 로 저장 |
 | TXT · MD | 보기 (인코딩 자동 감지: UTF-8 · EUC-KR · UTF-16) |
-| PPTX · PDF · DOC · XLS · PPT | 형식 판별까지 (뷰어 준비 중) |
+| PPTX · DOC · XLS · PPT | 형식 판별까지 (뷰어 준비 중) |
 
 ## 주요 기능
 
@@ -24,6 +25,11 @@
 - Excel 개체: 아이콘(SVG) · 3D 모델(GLB, 끌어서 돌리기) · SmartArt(레이아웃 159종, 텍스트 창) · 수식 편집기 · 양식 컨트롤(단추 · 확인란 · 콤보 상자 등, 셀 연결)
 - VBA 매크로: 실행기 내장 (셀 · 서식 · 시트 · 함수 · 반복 · 오류 처리 · 이벤트), VBA 편집기 · 직접 실행 창 · 매크로 기록, 고친 코드를 .xlsm 에 저장 (파일 · 다른 프로그램을 건드리는 명령은 실행하지 않음)
 - 맞춤법 검사 (Windows 맞춤법 사전 + 자주 틀리는 말), 쿼리 및 연결 (Power Query M 보기, 텍스트 · CSV 원본 새로 고침)
+- PDF 보기: 쪽 썸네일 · 책갈피 · 찾기 · 글자 고르기 · 링크 · 레이어 · 첨부 파일 · 서명 정보, 연속 · 두 쪽 · 한 쪽 · 전체 화면 · 어둡게 읽기, 소리 내어 읽기
+- PDF 주석: 형광펜 · 밑줄 · 취소선 · 물결선 · 메모 · 글상자 · 펜 · 선 · 화살표 · 도형 · 다각형 · 도장 · 서명 · 거리 · 넓이 재기, 답글 · 상태, XFDF 내보내기 · 가져오기
+- PDF 편집: 글자 넣기 · 쪽의 글자 고치기 · 그림 · 흰색 덮기 · 링크, 워터마크 · 머리글/바닥글 · 배경 · 쪽 번호 · 베이츠 번호, 글자 인식 (Windows OCR)
+- PDF 쪽: 순서 바꾸기 · 회전 · 지우기 · 복제 · 빈 쪽 · 다른 PDF · 그림에서 넣기 · 바꾸기 · 자르기 · 추출 · 나누기 · 쪽 번호 매기기
+- PDF 양식 · 보안: 양식 채우기 · 필드 만들기 · 평면화, 가리기 (글자 · 그림 · 선을 실제로 지움), 암호 (AES-256 · AES-128), 숨은 정보 지우기, 문서 비교, Word · Excel · 그림 · 텍스트로 내보내기
 - 열 수 없는 것: 암호를 건 HWP, 한글 97 이전 HWP
 
 ## 실행
@@ -53,7 +59,8 @@ cd src-tauri && cargo test    # Rust 읽기 · 저장
 src/                  React 화면 (형식별 뷰어 · 편집기)
 src-tauri/src/
   document.rs         형식 판별 (확장자 + 파일 시그니처)
-  formats/            형식별 읽기 · 저장 (hwp · hwpx · docx · xlsx …)
+  formats/            형식별 읽기 · 저장 (hwp · hwpx · docx · xlsx · pdf …)
+  ocr.rs              Windows 글자 인식
 ```
 
 ## 기술 스택
@@ -65,3 +72,4 @@ Tauri 2 · Rust · React 19 · TypeScript · Vite
 - `test_file/hwp-rs/`: [hwp-rs](https://github.com/hahnlee/hwp-rs) 테스트 파일, Apache License 2.0 ([출처 · 목록](test_file/hwp-rs/README.md), 원문 `test_file/hwp-rs/LICENSE`)
 - HWP 파서(`src-tauri/src/formats/hwp.rs`)는 한컴 공개 사양으로 새로 작성했고, 실제 파일과 사양이 다른 부분만 hwp-rs 의 주석을 참고했습니다 (코드 복사 없음)
 - 옛한글 변환은 KTUG 한양 PUA 변환표(공개 도메인)를 씁니다
+- PDF 화면은 [pdf.js](https://github.com/mozilla/pdf.js) (pdfjs-dist, Apache License 2.0) 로 그립니다. PDF 저장 (교차 참조 · 암호 · 글꼴 서브셋 · 주석 모양) 은 Rust 로 새로 작성했습니다

@@ -8,6 +8,7 @@ import FlowViewer from "./flow/FlowViewer";
 import MarkdownViewer from "./MarkdownViewer";
 import TextViewer from "./TextViewer";
 import SheetViewer from "./sheet/SheetViewer";
+import PdfViewer from "./pdf/PdfViewer";
 import ViewerBoundary from "./ViewerBoundary";
 
 interface Props {
@@ -45,6 +46,8 @@ function PickViewer({ doc, onStatus, onModified, onReopen, onNew }: Props) {
       return <FlowViewer key={doc.path} doc={doc} load={readHwpDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "docx":
       return <FlowViewer key={doc.path} doc={doc} load={readDocxDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
+    case "pdf":
+      return <PdfViewer key={doc.path} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "xlsx":
       return <SheetViewer key={doc.path || doc.name} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} onNew={onNew} />;
     default:

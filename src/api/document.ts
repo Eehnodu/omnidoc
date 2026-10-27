@@ -3,6 +3,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { DocumentInfo, SUPPORTED_EXTENSIONS, TextContent } from "../types/document";
 import { FlowDocument } from "../types/flow";
 import { Workbook } from "../types/sheet";
+import { PdfEdits, PdfMeta } from "../types/pdf";
 
 export function inspectDocument(path: string): Promise<DocumentInfo> {
   return invoke<DocumentInfo>("inspect_document", { path });
@@ -105,6 +106,7 @@ const SAVE_LABEL: Record<string, string> = {
   xlsm: "Excel 매크로 사용 통합 문서",
   xltx: "Excel 서식 파일",
   xltm: "Excel 매크로 사용 서식 파일",
+  pdf: "PDF 문서",
 };
 
 /** 다른 이름으로 저장할 경로 고르기 (format 과 같은 프로그램 형식들). 취소하면 null. */
@@ -129,4 +131,95 @@ export async function pickDocumentPath(): Promise<string | null> {
     filters: [{ name: "문서", extensions: SUPPORTED_EXTENSIONS }],
   });
   return typeof selected === "string" ? selected : null;
+}
+
+// ───── PDF ─────
+
+/** PDF 원본 바이트 */
+export async function readPdfBytes(path: string): Promise<Uint8Array> {
+  const buf = await invoke<ArrayBuffer | number[]>("read_pdf_bytes", { path });
+  return buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf);
+}
+
+export function pdfMeta(path: string, password: string): Promise<PdfMeta> {
+  return invoke<PdfMeta>("pdf_meta", { path, password });
+}
+
+/** 고친 PDF 저장. base 가 없으면 새 문서. */
+export function savePdfDocument(base: string | null, password: string, edits: PdfEdits, path: string): Promise<void> {
+  return invoke<void>("save_pdf_document", { base, password, edits, path });
+}
+
+export function pdfFonts(): Promise<string[]> {
+  return invoke<string[]>("pdf_fonts");
+}
+
+/** base64 로 받은 바이너리를 파일로 */
+export function saveBinaryFile(path: string, data: string): Promise<void> {
+  return invoke<void>("save_binary_file", { path, data });
+}
+
+export function readFileBase64(path: string): Promise<string> {
+  return invoke<string>("read_file_base64", { path });
+}
+
+/** PDF 파일 고르기 (여러 개) */
+export async function pickPdfPaths(multiple = true): Promise<string[]> {
+  const selected = await open({ multiple, directory: false, filters: [{ name: "PDF 문서", extensions: ["pdf"] }] });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+/** 아무 파일 고르기 (첨부) */
+export async function pickAnyPath(): Promise<string | null> {
+  const selected = await open({ multiple: false, directory: false });
+  return typeof selected === "string" ? selected : null;
+}
+
+/** 그림 여러 개 고르기 */
+export async function pickImagePaths(): Promise<string[]> {
+  const selected = await open({ multiple: true, directory: false, filters: [{ name: "그림", extensions: ["png", "jpg", "jpeg", "gif", "bmp", "webp"] }] });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
+/** 폴더 고르기 */
+export async function pickFolder(): Promise<string | null> {
+  const selected = await open({ multiple: false, directory: true });
+  return typeof selected === "string" ? selected : null;
+}
+
+/** 고친 내용을 적용한 PDF 바이트 (저장하지 않고) */
+export async function pdfPreviewBytes(base: string | null, password: string, edits: PdfEdits): Promise<Uint8Array> {
+  const buf = await invoke<ArrayBuffer | number[]>("pdf_preview_bytes", { base, password, edits });
+  return buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf);
+}
+
+export interface OcrResult {
+  lines: { text: string; words: { text: string; rect: [number, number, number, number] }[] }[];
+  angle: number;
+  language: string;
+}
+
+/** 쪽 그림(PNG data URL) 글자 인식 */
+export function pdfOcr(image: string, lang: string): Promise<OcrResult> {
+  return invoke<OcrResult>("pdf_ocr", { image, lang });
+}
+
+export function ocrLanguages(): Promise<string[]> {
+  return invoke<string[]>("ocr_languages");
+}
+
+export interface ExportPara {
+  text: string;
+  size: number;
+  bold?: boolean;
+  align?: number;
+  indent?: number;
+  spaceBefore?: number;
+}
+
+/** PDF 글자 → Word 문서 */
+export function pdfExportDocx(pages: { width: number; height: number; paragraphs: ExportPara[]; image?: string }[], path: string): Promise<void> {
+  return invoke<void>("pdf_export_docx", { pages, path });
 }

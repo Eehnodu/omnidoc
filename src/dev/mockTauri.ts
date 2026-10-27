@@ -76,6 +76,7 @@ fn main() {
   "매크로.xlsm": { format: "xlsx", size: 24_576 },
   "사업계획서.hwp": { format: "hwp", size: 482_304 },
   "분기보고.pptx": { format: "pptx", size: 3_211_776 },
+  "안내문.pdf": { format: "pdf", size: 90_236 },
 };
 
 const KIND: Record<Format, DocumentInfo["kind"]> = {
@@ -183,6 +184,27 @@ export function installMockTauri() {
           g.fillRect(0, 0, 240, 120);
           return { image: canvas.toDataURL("image/png"), width: 240, height: 120 };
         }
+        case "read_pdf_bytes":
+        case "pdf_preview_bytes":
+          // test_file/sample.pdf (공개 표본)
+          // 확인용: window.__mockPdfUrl 을 정하면 그 파일 (예: 저장 결과)
+          if ((window as unknown as { __mockPdfUrl?: string }).__mockPdfUrl) return fetch((window as unknown as { __mockPdfUrl: string }).__mockPdfUrl).then((r) => r.arrayBuffer());
+          return import("../../test_file/sample.pdf?url").then((m) => fetch(m.default)).then((r) => r.arrayBuffer());
+        case "pdf_meta":
+          return { encrypted: false, owner: true, permissions: -1, encryption: "", signatures: [], version: "1.7", fonts: [], tagged: true, linearized: false, pageObjs: [], pageLabels: [], view: { pageLayout: "", pageMode: "", fitWindow: false, centerWindow: false, displayDocTitle: false, hideToolbar: false, hideMenubar: false } };
+        case "ocr_languages":
+          return ["ko", "en-US"];
+        case "pdf_ocr":
+          return { lines: [{ text: "흉내 글자", words: [{ text: "흉내", rect: [100, 100, 80, 30] }, { text: "글자", rect: [190, 100, 80, 30] }] }], angle: 0, language: "ko" };
+        case "pdf_fonts":
+          return ["맑은 고딕", "굴림", "돋움", "바탕", "궁서", "Arial", "Times New Roman"];
+        case "pdf_export_docx":
+        case "save_pdf_document":
+        case "save_binary_file":
+          (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;
+          return null;
+        case "read_file_base64":
+          return "";
         case "save_hwp_document":
         case "save_hwpx_document":
         case "save_docx_document":

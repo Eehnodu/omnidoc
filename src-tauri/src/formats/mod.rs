@@ -15,6 +15,7 @@ pub mod hwp_write;
 pub mod hwpx;
 pub mod hwpx_write;
 pub mod legacy;
+pub mod pdf;
 pub mod xlsx;
 pub mod xlsx_write;
 pub mod vba;
