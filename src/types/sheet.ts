@@ -14,8 +14,10 @@ export interface Workbook {
   images: Record<string, string>;
   /** 테마 색: dk1 · lt1 · dk2 · lt2 · accent1~6 (표 스타일 그리기용) */
   theme?: string[];
-  /** VBA 매크로 (.xlsm, 읽기 전용) */
+  /** VBA 매크로 (.xlsm) */
   macros?: VbaModule[];
+  /** 모듈을 고치거나 더하거나 지웠다 */
+  macrosEdited?: boolean;
   /** 계산 옵션: manual (수동) · autoNoTable (데이터 표 제외 자동). 없으면 자동 */
   calcMode?: "manual" | "autoNoTable";
   /** 반복 계산 (순환 참조) */
@@ -27,13 +29,41 @@ export interface Workbook {
   bookProtection?: BookProtection;
   bookProtectionEdited?: boolean;
   /** 슬라이서 캐시 (파일에서 읽은 것) */
-  slicerCaches?: { name: string; part: string; tableId?: number; column?: number; pivot?: boolean }[];
+  slicerCaches?: { name: string; part: string; tableId?: number; column?: number; pivot?: boolean; pivotTable?: string; source?: string }[];
+  timelineCaches?: { name: string; part: string; pivot: string; field: string }[];
   /** 스레드 메모를 쓴 사람들 */
   persons?: Person[];
   personsEdited?: boolean;
   /** 문서 속성 */
   props?: DocProps;
   propsEdited?: boolean;
+  /** 사용자 지정 보기 */
+  customViews?: CustomView[];
+  customViewsEdited?: boolean;
+}
+
+export interface CustomView {
+  name: string;
+  guid: string;
+  activeSheetId: number;
+  raw?: string;
+}
+
+/** 사용자 지정 보기의 시트 설정 (숨긴 행 · 열 목록은 Z_guid_.wvu.Rows · Cols 이름에) */
+export interface SheetCustomView {
+  guid: string;
+  zoom?: number;
+  hideGrid?: boolean;
+  hideHeaders?: boolean;
+  showFormulas?: boolean;
+  hideZeros?: boolean;
+  hiddenRows?: boolean;
+  hiddenCols?: boolean;
+  hidden?: boolean;
+  view?: string;
+  topLeft?: string;
+  page?: PageSetup;
+  raw?: string;
 }
 
 export interface DefinedName {
@@ -44,6 +74,8 @@ export interface DefinedName {
 
 export interface Sheet {
   name: string;
+  /** VBA 코드 이름 (Sheet1) */
+  codeName?: string;
   part: string;
   sheetId: number;
   rows: Row[];
@@ -127,6 +159,10 @@ export interface Sheet {
   pivotsEdited?: boolean;
   /** 지운 원본 피벗 테이블 부분 경로 */
   removedPivots?: string[];
+  customViews?: SheetCustomView[];
+  customViewsEdited?: boolean;
+  timelines?: SheetTimeline[];
+  timelinesEdited?: boolean;
 }
 
 export interface PivotTable {
@@ -147,6 +183,25 @@ export interface PivotTable {
   /** 원본 피벗 테이블 부분 경로 */
   raw?: string;
   edited?: boolean;
+  /** 숨긴 항목 (행 레이블 필터 · 슬라이서) */
+  hidden?: { field: string; items: string[] }[];
+  /** 날짜 기간 필터 (시간 표시 막대, 일련번호 · 끝 날 포함) */
+  dateFilter?: { field: string; start: number; end: number };
+  /** 캐시 번호 (슬라이서 · 시간 표시 막대가 가리킨다) */
+  cacheId?: number;
+}
+
+/** 시간 표시 막대 */
+export interface SheetTimeline {
+  name: string;
+  caption: string;
+  cache: string;
+  pivot: string;
+  field: string;
+  /** 0 연 · 1 분기 · 2 월 · 3 일 */
+  level: number;
+  style?: string;
+  raw?: boolean;
 }
 
 export interface SparklineGroup {
@@ -362,6 +417,8 @@ export interface SheetPicture {
   shape?: ShapeSpec;
   /** 슬라이서 (Sheet.slicers 의 이름) */
   slicer?: string;
+  /** 시간 표시 막대 (Sheet.timelines 의 이름) */
+  timeline?: string;
   /** 그리지 못하는 원본 요소 (그룹 · OLE): 차례만 지킨다 */
   opaque?: boolean;
   /** 대체 텍스트 · 이름 */
@@ -508,6 +565,8 @@ export interface VbaModule {
   kind: "standard" | "document" | "form" | "class";
   code: string;
   procs?: VbaProc[];
+  /** 고친 모듈 (저장할 때 vbaProject.bin 에 새로 쓴다) */
+  edited?: boolean;
 }
 
 export interface SplitPane {

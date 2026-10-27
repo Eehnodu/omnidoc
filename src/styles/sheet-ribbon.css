@@ -1164,9 +1164,29 @@ button.sheet-formula__fx:hover {
 
 .pivot-panel__item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 3px;
   padding: 2px 0;
+}
+
+.pivot-panel__item button.is-on {
+  border-color: var(--accent, #217346);
+  color: var(--accent, #217346);
+}
+
+.pivot-panel__filter {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 160px;
+  overflow-y: auto;
+  margin: 2px 0 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 3px;
+  background: var(--bg-sunken, #ffffff);
 }
 
 .pivot-panel__item span {
@@ -1232,14 +1252,14 @@ button.sheet-formula__fx:hover {
 }
 
 .sheet-vba {
-  width: min(960px, calc(100vw - 32px));
+  width: min(1100px, calc(100vw - 32px));
 }
 
 .sheet-vba__body {
   display: grid;
   grid-template-columns: 200px 1fr;
   gap: 8px;
-  height: min(560px, calc(100vh - 200px));
+  height: min(640px, calc(100vh - 180px));
 }
 
 .sheet-vba__tree {
@@ -1273,6 +1293,79 @@ button.sheet-formula__fx:hover {
   color: var(--text, #222222);
   font: 13px/1.45 Consolas, "D2Coding", monospace;
   user-select: text;
+}
+
+.sheet-vba__main {
+  display: grid;
+  grid-template-rows: 1fr 150px;
+  gap: 8px;
+  min-height: 0;
+}
+
+.sheet-vba__editor {
+  position: relative;
+  min-height: 0;
+}
+
+.sheet-vba__editor .sheet-vba__code,
+.sheet-vba__input {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  font: 13px/19px Consolas, "D2Coding", monospace;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.sheet-vba__editor .sheet-vba__code {
+  overflow: hidden;
+}
+
+.sheet-vba__input {
+  overflow: auto;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text, #222222);
+  outline: none;
+}
+
+.sheet-vba__input::selection {
+  background: rgba(80, 140, 255, 0.35);
+  color: transparent;
+}
+
+.sheet-vba__immediate {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+
+.sheet-vba__out {
+  flex: 1;
+  overflow: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  font: 12px/1.4 Consolas, "D2Coding", monospace;
+  white-space: pre;
+  user-select: text;
+}
+
+.sheet-vba__immediate input {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  font: 12px Consolas, "D2Coding", monospace;
 }
 
 .sheet-vba__code .is-focus {

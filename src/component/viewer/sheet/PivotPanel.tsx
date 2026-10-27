@@ -14,6 +14,9 @@ const AREAS: { key: Area; label: string }[] = [
 /** 피벗 테이블 필드 목록 (오른쪽 창) */
 export default function PivotPanel({ wb, pivot, onChange, onClose }: { wb: Workbook; pivot: PivotTable; onChange: (patch: Partial<PivotTable>) => void; onClose: () => void }) {
   const fields = pivotSource(wb, pivot)?.fields ?? [];
+  const [openFilter, setOpenFilter] = useState<string | null>(null);
+  const hiddenOf = (f: string) => pivot.hidden?.find((h) => h.field === f)?.items ?? [];
+  const setHidden = (f: string, items: string[]) => onChange({ hidden: [...(pivot.hidden ?? []).filter((h) => h.field !== f), ...(items.length ? [{ field: f, items }] : [])] });
   const where = (f: string): Area | null =>
     pivot.rows.includes(f) ? "rows" : pivot.cols.includes(f) ? "cols" : pivot.filters.some((x) => x.field === f) ? "filters" : pivot.values.some((x) => x.field === f) ? "values" : null;
   const without = (f: string) => ({ rows: pivot.rows.filter((x) => x !== f), cols: pivot.cols.filter((x) => x !== f), filters: pivot.filters.filter((x) => x.field !== f), values: pivot.values.filter((x) => x.field !== f) });
@@ -99,9 +102,28 @@ export default function PivotPanel({ wb, pivot, onChange, onClose }: { wb: Workb
                   <button onClick={() => reorder(a.key, i, 1)} aria-label="아래로" disabled={i === (pivot[a.key] as unknown[]).length - 1}>
                     ↓
                   </button>
+                  {(a.key === "rows" || a.key === "cols") && (
+                    <button className={hiddenOf(field).length ? "is-on" : ""} onClick={() => setOpenFilter(openFilter === field ? null : field)} aria-label="항목 필터" title="레이블 필터 (보일 항목 고르기)">
+                      ▾
+                    </button>
+                  )}
                   <button onClick={() => moveTo(field, null)} aria-label="빼기">
                     ×
                   </button>
+                  {openFilter === field && (a.key === "rows" || a.key === "cols") && (
+                    <div className="pivot-panel__filter">
+                      <label className="sheet-check">
+                        <input type="checkbox" checked={!hiddenOf(field).length} onChange={(e) => setHidden(field, e.target.checked ? [] : fieldItems(wb, pivot, field))} />
+                        (모두 선택)
+                      </label>
+                      {fieldItems(wb, pivot, field).map((it) => (
+                        <label key={it} className="sheet-check">
+                          <input type="checkbox" checked={!hiddenOf(field).includes(it)} onChange={(e) => setHidden(field, e.target.checked ? hiddenOf(field).filter((x) => x !== it) : [...hiddenOf(field), it])} />
+                          {it}
+                        </label>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}

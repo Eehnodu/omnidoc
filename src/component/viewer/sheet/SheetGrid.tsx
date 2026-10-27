@@ -6,6 +6,7 @@ import { cellIssue, ISSUE_LABEL, TraceArrow } from "./audit";
 import { PageLayout } from "./pages";
 import { DASH, END_PATHS, shapePath } from "./shapes";
 import { slicerColors, slicerItems } from "./slicers";
+import { TimelineView } from "./timelines";
 import { Calc, colPx, digitWidth, extent, getCell, getRow, MAX_COLS, MAX_ROWS, mergeAt, rowPx } from "./model";
 import { chartUrl } from "./chart";
 import { sparklineMap, sparkSvg, sparkValues } from "./sparkline";
@@ -138,6 +139,8 @@ interface Props {
   pages?: PageLayout | null;
   /** 슬라이서 항목 누르기 (value null = 필터 지우기) */
   onSlicerPick?: (name: string, value: string | null, multi: boolean) => void;
+  onTimelinePick?: (name: string, range: { start: number; end: number } | null) => void;
+  onTimelineLevel?: (name: string, level: number) => void;
   /** 여러 범위 선택: 더 고른 범위들 · Ctrl+누르기로 지금 범위를 더하기 */
   extraSel?: Range[];
   onSelectAdd?: () => void;
@@ -171,7 +174,7 @@ interface Props {
 }
 
 /** 시트 격자: 보이는 칸만 그리고, 틀 고정은 위 · 왼쪽 · 모서리 층으로 붙여 둔다 */
-export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, errorCheck, arrows, circles, pages, shapeEdit, onShapeEdit, onShapeText, extraSel, onSelectAdd, onSlicerPick, onFillAuto, onMoveCells, onOutline, onOutlineLevel, selectedPic, onPicSelect, onPicChange, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
+export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, errorCheck, arrows, circles, pages, shapeEdit, onShapeEdit, onShapeText, extraSel, onSelectAdd, onSlicerPick, onTimelinePick, onTimelineLevel, onFillAuto, onMoveCells, onOutline, onOutlineLevel, selectedPic, onPicSelect, onPicChange, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
   const [scroll, setScroll] = useState({ left: 0, top: 0, w: 800, h: 600 });
   const frame = useRef(0);
   // 부르는 쪽이 매번 새 함수를 넘겨도 다시 재지 않게
@@ -499,7 +502,7 @@ export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickR
     }
     const rect = picRect?.i === i ? picRect : { l: left, t: top, w, h };
     if (p.opaque) return null;
-    const src = p.slicer ? "slicer" : p.shape ? "shape" : p.chart ? chartUrl(wb, p.chart, rect.w, rect.h, chartCalc ?? undefined) : wb.images[p.image];
+    const src = p.slicer ? "slicer" : p.timeline ? "timeline" : p.shape ? "shape" : p.chart ? chartUrl(wb, p.chart, rect.w, rect.h, chartCalc ?? undefined) : wb.images[p.image];
     if (!src || ((w <= 0 || h <= 0) && !p.shape?.connector)) return null;
     const start = (e: React.MouseEvent, mode: "move" | "resize") => {
       if (!onPicChange || e.button !== 0) return;
@@ -511,7 +514,16 @@ export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickR
     };
     return (
       <div key={i}>
-        {p.slicer ? (
+        {p.timeline ? (
+          <TimelineView
+            wb={wb}
+            timeline={sheet.timelines?.find((x) => x.name === p.timeline)}
+            style={{ left: HW + rect.l, top: geo.headerH + rect.t, width: Math.max(120, rect.w), height: Math.max(80, rect.h) }}
+            onMouseDown={(e) => start(e, "move")}
+            onPick={(range) => onTimelinePick?.(p.timeline!, range)}
+            onLevel={(level) => onTimelineLevel?.(p.timeline!, level)}
+          />
+        ) : p.slicer ? (
           <SlicerView
             wb={wb}
             sheetIndex={sheetIndex}
@@ -994,7 +1006,7 @@ function SelectionLayer({ geo, sel, pick, sheet, r1, r2, c1, c2, fill, handle, e
 /** 슬라이서 창: 머리글(캡션 · 필터 지우기) + 항목 단추 */
 function SlicerView({ wb, sheetIndex, slicer, style, onMouseDown, onPick }: { wb: Workbook; sheetIndex: number; slicer?: SheetSlicer; style: CSSProperties; onMouseDown: (e: React.MouseEvent) => void; onPick: (value: string | null, multi: boolean) => void }) {
   if (!slicer) return null;
-  const items = slicer.pivot ? [] : slicerItems(wb, sheetIndex, slicer);
+  const items = slicerItems(wb, sheetIndex, slicer);
   const colors = slicerColors(slicer.style);
   const filtered = items.some((x) => !x.on);
   return (
@@ -1006,7 +1018,6 @@ function SlicerView({ wb, sheetIndex, slicer, style, onMouseDown, onPick }: { wb
         </button>
       </div>
       <div className="sg-slicer__items" style={{ gridTemplateColumns: `repeat(${Math.max(1, slicer.columnCount ?? 1)}, 1fr)` }}>
-        {slicer.pivot && <span className="sg-slicer__note">피벗 슬라이서 (Excel 에서 필터)</span>}
         {items.map((it) => (
           <button
             key={it.value}
@@ -1015,7 +1026,7 @@ function SlicerView({ wb, sheetIndex, slicer, style, onMouseDown, onPick }: { wb
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => onPick(it.value, e.ctrlKey || e.metaKey)}
           >
-            {it.value === "" ? "(비어 있음)" : it.value}
+            {it.label ?? (it.value === "" ? "(비어 있음)" : it.value)}
           </button>
         ))}
       </div>

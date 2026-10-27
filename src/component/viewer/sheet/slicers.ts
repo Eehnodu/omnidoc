@@ -3,6 +3,8 @@ import { SheetSlicer, Workbook } from "../../../types/sheet";
 import { updateSheet } from "./model";
 import { filterTable } from "./tables";
 import { shownText } from "./data";
+import { fieldFormat, fieldItems, findPivot, setPivotHidden, updatePivot } from "./pivot";
+import { formatValue } from "./numfmt";
 
 export const SLICER_STYLES = ["SlicerStyleLight1", "SlicerStyleLight2", "SlicerStyleLight3", "SlicerStyleLight4", "SlicerStyleLight5", "SlicerStyleLight6", "SlicerStyleDark1", "SlicerStyleDark2", "SlicerStyleDark3", "SlicerStyleDark4", "SlicerStyleDark5", "SlicerStyleDark6", "SlicerStyleOther1", "SlicerStyleOther2"];
 
@@ -54,6 +56,27 @@ export function addSlicers(wb: Workbook, s: number, table: string, columns: stri
   return book;
 }
 
+/** 삽입 › 슬라이서 (피벗): 필드마다 하나씩. 피벗을 새로 써야 캐시 번호가 생기므로 고친 것으로 표시한다 */
+export function addPivotSlicers(wb: Workbook, s: number, pivot: string, fields: string[], at: { r: number; c: number }): Workbook {
+  let book = wb;
+  fields.forEach((field, i) => {
+    const cache = cacheName(book, field);
+    const name = slicerName(book, field);
+    const slicer: SheetSlicer = { name, caption: field, cache, table: pivot, column: field, pivot: true };
+    book = { ...book, definedNames: [...(book.definedNames ?? []), { name: cache, value: "#N/A" }] };
+    book = updateSheet(book, s, (sh) => ({
+      ...sh,
+      slicers: [...(sh.slicers ?? []), slicer],
+      slicersEdited: true,
+      pictures: [...(sh.pictures ?? []), { image: "", from: [at.c, 8 + i * 24, at.r, 8 + i * 24], size: [192, 200], slicer: name }],
+      picsEdited: true,
+      dirty: true,
+    }));
+  });
+  const f = findPivot(book, pivot);
+  return f ? updatePivot(book, f.s, pivot, {}) : book;
+}
+
 /** 슬라이서 지우기: 그림 · 슬라이서 · 캐시 이름 (같은 캐시를 쓰는 다른 슬라이서가 없으면) · 표 필터 */
 export function removeSlicer(wb: Workbook, s: number, name: string): Workbook {
   const sl = wb.sheets[s].slicers?.find((x) => x.name === name);
@@ -73,7 +96,7 @@ export function removeSlicer(wb: Workbook, s: number, name: string): Workbook {
   });
   const shared = book.sheets.some((sh) => sh.slicers?.some((x) => x.cache === sl.cache));
   if (!shared) book = { ...book, definedNames: (book.definedNames ?? []).filter((n) => n.name !== sl.cache) };
-  if (sl.table && sl.column) {
+  if (sl.table && sl.column && !sl.pivot) {
     const t = book.sheets[s].tables?.find((x) => x.name === sl.table);
     const col = t?.columns.indexOf(sl.column) ?? -1;
     if (t && col >= 0) book = filterTable(book, s, t.name, t.range.c1 + col, null);
@@ -82,7 +105,14 @@ export function removeSlicer(wb: Workbook, s: number, name: string): Workbook {
 }
 
 /** 슬라이서 항목: 표 열의 값들 (가나다) · 지금 보이는지 */
-export function slicerItems(wb: Workbook, s: number, sl: SheetSlicer): { value: string; on: boolean; has: boolean }[] {
+export function slicerItems(wb: Workbook, s: number, sl: SheetSlicer): { value: string; on: boolean; has: boolean; label?: string }[] {
+  if (sl.pivot) {
+    const f = findPivot(wb, sl.table);
+    if (!f || !sl.column) return [];
+    const hidden = new Set(f.p.hidden?.find((h) => h.field === sl.column)?.items ?? []);
+    const fmt = fieldFormat(wb, f.p, sl.column);
+    return fieldItems(wb, f.p, sl.column).map((value) => ({ value, on: !hidden.has(value), has: true, label: fmt !== "General" && value !== "" && Number.isFinite(Number(value)) ? formatValue({ t: "number", v: Number(value) }, fmt, wb.date1904).text : undefined }));
+  }
   const sheet = wb.sheets[s];
   const t = sheet.tables?.find((x) => x.name === sl.table);
   if (!t || !sl.column) return [];
@@ -105,6 +135,17 @@ export function slicerItems(wb: Workbook, s: number, sl: SheetSlicer): { value: 
 
 /** 항목 누르기: 하나만 (multi 면 켜고 끄기) */
 export function pickSlicerItem(wb: Workbook, s: number, sl: SheetSlicer, value: string | null, multi: boolean): Workbook {
+  if (sl.pivot) {
+    const f = findPivot(wb, sl.table);
+    if (!f || !sl.column) return wb;
+    if (value === null) return setPivotHidden(wb, f.s, f.p.name, sl.column, []);
+    const items = slicerItems(wb, s, sl);
+    let on = items.filter((x) => x.on).map((x) => x.value);
+    if (!multi || on.length === items.length) on = [value];
+    else on = on.includes(value) ? on.filter((x) => x !== value) : [...on, value];
+    if (!on.length) on = items.map((x) => x.value);
+    return setPivotHidden(wb, f.s, f.p.name, sl.column, items.filter((x) => !on.includes(x.value)).map((x) => x.value));
+  }
   const t = wb.sheets[s].tables?.find((x) => x.name === sl.table);
   if (!t || !sl.column) return wb;
   const col = t.columns.indexOf(sl.column);

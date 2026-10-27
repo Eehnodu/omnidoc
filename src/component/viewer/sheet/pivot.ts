@@ -81,12 +81,23 @@ export function layoutPivot(wb: Workbook, p: PivotTable): { cells: PivotCell[]; 
   const rowF = p.rows.map(idx).filter((i) => i >= 0);
   const colF = p.cols.map(idx).filter((i) => i >= 0);
   const vals = p.values.filter((v) => idx(v.field) >= 0);
-  // 필터
+  // 필터 · 숨긴 항목 (슬라이서) · 날짜 기간 (시간 표시 막대)
   let records = src.records;
   for (const f of p.filters) {
     const i = idx(f.field);
     if (i < 0 || !f.item) continue;
     records = records.filter((rec) => keyText(rec[i]) === f.item);
+  }
+  for (const h of p.hidden ?? []) {
+    const i = idx(h.field);
+    if (i < 0 || !h.items.length) continue;
+    const hide = new Set(h.items);
+    records = records.filter((rec) => !hide.has(keyText(rec[i])));
+  }
+  if (p.dateFilter) {
+    const i = idx(p.dateFilter.field);
+    const { start, end } = p.dateFilter;
+    if (i >= 0) records = records.filter((rec) => typeof rec[i] === "number" && Math.floor(rec[i] as number) >= start && Math.floor(rec[i] as number) <= end);
   }
   const r0 = p.row;
   const c0 = p.col;
@@ -299,6 +310,50 @@ export function fieldItems(wb: Workbook, p: PivotTable, field: string): string[]
   if (!src) return [];
   const i = src.fields.indexOf(field);
   return [...new Set(src.records.map((r) => keyText(r[i])))].sort(cmp);
+}
+
+/** 필드 첫 값의 표시 형식 (날짜 항목을 날짜로 보이기) */
+export function fieldFormat(wb: Workbook, p: PivotTable, field: string): string {
+  const src = parseRef(wb, p.source);
+  if (!src) return "General";
+  const sheet = wb.sheets[src.sheet];
+  const k = pivotSource(wb, p)?.fields.findIndex((f) => f.toLowerCase() === field.toLowerCase()) ?? -1;
+  if (k < 0) return "General";
+  for (let r = src.range.r1 + 1; r <= src.range.r2; r++) {
+    const cell = sheet.rows.find((x) => x.index === r)?.cells.find((x) => x.col === src.range.c1 + k);
+    if (cell && cell.value.t === "number") return wb.styles[cell.style]?.numFmt ?? "General";
+  }
+  return "General";
+}
+
+/** 날짜 필드들 (시간 표시 막대에 쓸 수 있는 것) */
+export function dateFields(wb: Workbook, p: PivotTable): string[] {
+  const src = pivotSource(wb, p);
+  if (!src) return [];
+  return src.fields.filter((f, i) => {
+    const vals = src.records.map((r) => r[i]).filter((v) => v !== null && v !== "");
+    if (!vals.length || !vals.every((v) => typeof v === "number")) return false;
+    const fmt = fieldFormat(wb, p, f).toLowerCase().replace(/"[^"]*"|\[[^\]]*\]/g, "");
+    return /[ymd]/.test(fmt) && fmt !== "general";
+  });
+}
+
+/** 통합 문서 전체에서 피벗 찾기 (슬라이서는 다른 시트 피벗을 거를 수 있다) */
+export function findPivot(wb: Workbook, name: string | undefined): { s: number; p: PivotTable } | null {
+  if (!name) return null;
+  for (let s = 0; s < wb.sheets.length; s++) {
+    const p = wb.sheets[s].pivots?.find((x) => x.name === name);
+    if (p) return { s, p };
+  }
+  return null;
+}
+
+/** 필드의 숨긴 항목 바꾸기 (빈 목록이면 모두 보이기) */
+export function setPivotHidden(wb: Workbook, s: number, name: string, field: string, items: string[]): Workbook {
+  const p = wb.sheets[s].pivots?.find((x) => x.name === name);
+  if (!p) return wb;
+  const rest = (p.hidden ?? []).filter((h) => h.field !== field);
+  return updatePivot(wb, s, name, { hidden: items.length ? [...rest, { field, items }] : rest });
 }
 
 export const valueText = (v: CellValue, fmt = "General") => formatValue(v, fmt).text;

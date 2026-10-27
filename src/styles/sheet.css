@@ -1003,6 +1003,141 @@
   color: #a0a0a0;
 }
 
-.sg-slicer__note {
-  color: #777777;
+/* 시간 표시 막대 */
+.sg-timeline {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid #b7b7b7;
+  border-radius: 3px;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+  color: #222222;
+  font: 12px "맑은 고딕", "Malgun Gothic", sans-serif;
+  cursor: move;
+}
+
+.sg-timeline__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px 2px;
+  font-weight: 700;
+}
+
+.sg-timeline__head span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sg-timeline__head button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid #cfcfcf;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #c00000;
+  cursor: pointer;
+}
+
+.sg-timeline__head button:disabled {
+  color: #c8c8c8;
+  cursor: default;
+}
+
+.sg-timeline__bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 4px;
+  cursor: default;
+}
+
+.sg-timeline__sel {
+  flex: 1;
+  color: #555555;
+}
+
+.sg-timeline__bar select {
+  height: 22px;
+  border: 1px solid #cfcfcf;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #222222;
+  font-size: 11px;
+}
+
+.sg-timeline__track {
+  flex: 1;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0 6px 6px;
+  cursor: default;
+  user-select: none;
+}
+
+.sg-timeline__groups,
+.sg-timeline__cells {
+  display: flex;
+  width: max-content;
+}
+
+.sg-timeline__groups span {
+  box-sizing: border-box;
+  padding: 2px 4px;
+  border-left: 1px solid #d9d9d9;
+  color: #555555;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.sg-timeline__cells button {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-right: 1px solid #ffffff;
+  background: #dfe6f0;
+  color: #333333;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sg-timeline__cells button.is-on {
+  background: #5b9bd5;
+  color: #ffffff;
+}
+
+/* 매크로 보안 경고 */
+.sheet-security {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  border-bottom: 1px solid #e6c55a;
+  background: #fff4c2;
+  color: #3a3000;
+  font-size: 12px;
+}
+
+.sheet-security button {
+  padding: 2px 10px;
+  border: 1px solid #b59b3a;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #222222;
+  cursor: pointer;
+}
+
+.sheet-security .sheet-security__close {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  font-size: 16px;
 }

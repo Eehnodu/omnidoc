@@ -593,6 +593,11 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
         });
     }
     wb.props = read_core_props(&mut zip);
+    if let Some(list) = child(root, "customWorkbookViews") {
+        for v in children(list, "customWorkbookView") {
+            wb.custom_views.push(CustomView { name: v.attribute("name").unwrap_or("").to_string(), guid: v.attribute("guid").unwrap_or("").to_string(), active_sheet_id: attr_u32(v, "activeSheetId").unwrap_or(1), raw: Some(book_xml[v.range()].to_string()) });
+        }
+    }
     for rel in rels.values().filter(|r| r.kind.ends_with("/slicerCache")) {
         let Ok(cx) = read_entry(&mut zip, &rel.target) else { continue };
         let Ok(doc) = Document::parse(&cx) else { continue };
@@ -604,6 +609,19 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
             table_id: tsc.and_then(|t| attr_u32(t, "tableId")),
             column: tsc.and_then(|t| attr_u32(t, "column")),
             pivot: doc.descendants().any(|n| n.is_element() && n.tag_name().name() == "pivotTables"),
+            pivot_table: doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "pivotTable").and_then(|n| n.attribute("name")).map(String::from),
+            source: root.attribute("sourceName").map(String::from),
+        });
+    }
+    for rel in rels.values().filter(|r| r.kind.ends_with("/timelineCache")) {
+        let Ok(cx) = read_entry(&mut zip, &rel.target) else { continue };
+        let Ok(doc) = Document::parse(&cx) else { continue };
+        let root = doc.root_element();
+        wb.timeline_caches.push(TimelineCache {
+            name: root.attribute("name").unwrap_or("").to_string(),
+            part: rel.target.clone(),
+            pivot: doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "pivotTable").and_then(|n| n.attribute("name")).unwrap_or("").to_string(),
+            field: root.attribute("sourceName").unwrap_or("").to_string(),
         });
     }
     if let Some(p) = by_kind("/person") {
@@ -662,6 +680,9 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
         let path = rel.target.clone();
         let xml = read_entry(&mut zip, &path)?;
         let mut sheet = parse_sheet(&xml, &sst, &theme).map_err(|e| format!("{name}: {e}"))?;
+        if let Ok(doc) = Document::parse(&xml) {
+            sheet.code_name = child(doc.root_element(), "sheetPr").and_then(|p| p.attribute("codeName")).map(String::from);
+        }
         let sheet_rels = read_rels(&mut zip, &path);
         if let Ok(doc) = Document::parse(&xml) {
             read_extras(doc.root_element(), &sheet_rels, &dxfs, &theme, &mut sheet);
@@ -686,6 +707,25 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
                     column_count: attr_u32(n, "columnCount"),
                     raw: true,
                     ..Default::default()
+                });
+            }
+        }
+        // 시간 표시 막대
+        for rel in sheet_rels.values().filter(|r| r.kind.ends_with("/timeline")) {
+            let Ok(tx) = read_entry(&mut zip, &rel.target) else { continue };
+            let Ok(doc) = Document::parse(&tx) else { continue };
+            for n in doc.descendants().filter(|n| n.is_element() && n.tag_name().name() == "timeline") {
+                let cache = n.attribute("cache").unwrap_or("").to_string();
+                let c = wb.timeline_caches.iter().find(|c| c.name == cache);
+                sheet.timelines.push(SheetTimeline {
+                    name: n.attribute("name").unwrap_or("").to_string(),
+                    caption: n.attribute("caption").unwrap_or("").to_string(),
+                    pivot: c.map(|c| c.pivot.clone()).unwrap_or_default(),
+                    field: c.map(|c| c.field.clone()).unwrap_or_default(),
+                    cache,
+                    level: attr_u32(n, "level").unwrap_or(2),
+                    style: n.attribute("style").map(String::from),
+                    raw: true,
                 });
             }
         }
@@ -749,6 +789,10 @@ pub fn read_from<Rd: Read + Seek>(reader: Rd) -> Result<Workbook, String> {
     for sh in &mut wb.sheets {
         for sl in &mut sh.slicers {
             if let Some(c) = caches.iter().find(|c| c.name == sl.cache) {
+                if c.pivot {
+                    sl.table = c.pivot_table.clone();
+                    sl.column = c.source.clone();
+                }
                 if let Some((_, name, cols)) = c.table_id.and_then(|id| tables.iter().find(|t| t.0 == id)) {
                     sl.table = Some(name.clone());
                     sl.column = c.column.and_then(|k| cols.get(k.saturating_sub(1) as usize)).cloned();
@@ -827,6 +871,26 @@ fn parse_sheet(xml: &str, sst: &[(String, Option<Vec<RichRun>>)], theme: &Theme)
                 })
                 .collect();
             sheet.scenarios.push(Scenario { name: sc.attribute("name").unwrap_or("").to_string(), cells, comment: sc.attribute("comment").map(String::from), user: sc.attribute("user").map(String::from), locked: on(sc, "locked"), hidden: on(sc, "hidden") });
+        }
+    }
+    if let Some(list) = child(root, "customSheetViews") {
+        for v in children(list, "customSheetView") {
+            let off = |n: &str| v.attribute(n) == Some("0") || v.attribute(n) == Some("false");
+            sheet.custom_views.push(SheetCustomView {
+                guid: v.attribute("guid").unwrap_or("").to_string(),
+                zoom: attr_u32(v, "scale").filter(|z| *z != 100),
+                hide_grid: off("showGridLines"),
+                hide_headers: off("showRowCol"),
+                show_formulas: on(v, "showFormulas"),
+                hide_zeros: off("zeroValues"),
+                hidden_rows: on(v, "hiddenRows"),
+                hidden_cols: on(v, "hiddenColumns"),
+                hidden: v.attribute("state").is_some_and(|s| s != "visible"),
+                view: v.attribute("view").filter(|s| *s != "normal").map(String::from),
+                top_left: v.attribute("topLeftCell").map(String::from),
+                page: None,
+                raw: Some(xml[v.range()].to_string()),
+            });
         }
     }
     let mut page = PageSetup::default();
@@ -1333,7 +1397,22 @@ fn read_pivot<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, part: &str, sheet_name:
         .map(|cf| {
             children(cf, "cacheField")
                 .map(|f| {
-                    let items = child(f, "sharedItems").map(|si| si.children().filter(|n| n.is_element()).map(|n| n.attribute("v").unwrap_or("").to_string()).collect()).unwrap_or_default();
+                    // 날짜 항목은 일련번호 글로 (화면 쪽 값과 같게)
+                    let items = child(f, "sharedItems")
+                        .map(|si| {
+                            si.children()
+                                .filter(|n| n.is_element())
+                                .map(|n| {
+                                    let v = n.attribute("v").unwrap_or("");
+                                    if n.tag_name().name() == "d" {
+                                        iso_serial(v).map(num_key).unwrap_or_else(|| v.to_string())
+                                    } else {
+                                        v.to_string()
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     (f.attribute("name").unwrap_or("").to_string(), items)
                 })
                 .collect()
@@ -1378,6 +1457,30 @@ fn read_pivot<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, part: &str, sheet_name:
                 .collect()
         })
         .unwrap_or_default();
+    // 숨긴 항목 (h="1")
+    let hidden: Vec<PivotItems> = pivot_fields
+        .iter()
+        .enumerate()
+        .filter_map(|(i, pf)| {
+            let items: Vec<String> = child(*pf, "items")?
+                .children()
+                .filter(|n| n.has_tag_name((S, "item")) && on(*n, "h"))
+                .filter_map(|n| n.attribute("x")?.parse::<usize>().ok())
+                .filter_map(|x| fields.get(i)?.1.get(x).cloned())
+                .collect();
+            (!items.is_empty()).then(|| PivotItems { field: fields.get(i).map(|f| f.0.clone()).unwrap_or_default(), items })
+        })
+        .collect();
+    // 날짜 기간 필터 (시간 표시 막대)
+    let date_filter = child(t, "filters").and_then(|fs| {
+        children(fs, "filter").find(|f| f.attribute("type") == Some("dateBetween")).and_then(|f| {
+            let field = fields.get(f.attribute("fld")?.parse::<usize>().ok()?)?.0.clone();
+            let cf: Vec<Node> = f.descendants().filter(|n| n.is_element() && n.tag_name().name() == "customFilter").collect();
+            let val = |op: &str| cf.iter().find(|n| n.attribute("operator") == Some(op)).and_then(|n| n.attribute("val")?.parse::<f64>().ok());
+            Some(PivotDateFilter { field, start: val("greaterThanOrEqual")?, end: val("lessThanOrEqual")? })
+        })
+    });
+    let cache_id = cdoc.descendants().find(|n| n.is_element() && n.tag_name().name() == "pivotCacheDefinition" && *n != croot).and_then(|n| attr_u32(n, "pivotCacheId"));
     let filter_area = (!filters.is_empty() && loc.r1 >= 1 + filters.len() as u32).then(|| Range { r1: loc.r1 - 1 - filters.len() as u32, c1: loc.c1, r2: loc.r1 - 2, c2: loc.c1 + 1 });
     Some(PivotTable {
         name: t.attribute("name").unwrap_or("피벗 테이블").to_string(),
@@ -1393,7 +1496,58 @@ fn read_pivot<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, part: &str, sheet_name:
         area: Some(loc),
         raw: Some(part.to_string()),
         edited: false,
+        hidden,
+        date_filter,
+        cache_id,
     })
+}
+
+/// "2024-01-15T00:00:00" → 일련번호 (1900 체계)
+pub(crate) fn iso_serial(v: &str) -> Option<f64> {
+    let (date, time) = v.split_once('T').unwrap_or((v, ""));
+    let mut it = date.split('-');
+    let y: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next()?.parse().ok()?;
+    let d: i64 = it.next()?.parse().ok()?;
+    // 1970-01-01 기준 일 수 (Howard Hinnant 의 civil 계산)
+    let (yy, mm) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * mm + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let mut t = 0.0;
+    for (k, part) in time.split(':').enumerate().take(3) {
+        if let Ok(n) = part.parse::<f64>() {
+            t += n * [3600.0, 60.0, 1.0][k];
+        }
+    }
+    Some((days + 25569) as f64 + t / 86400.0)
+}
+
+/// 일련번호 → "2024-01-15T00:00:00"
+pub(crate) fn serial_iso(serial: f64) -> String {
+    let days = serial.floor() as i64 - 25569;
+    let secs = ((serial - serial.floor()) * 86400.0).round() as i64;
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// 숫자 → 항목 글 (화면 쪽 String(n) 과 같게)
+pub(crate) fn num_key(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
 }
 
 /// tableN.xml → 표
@@ -1511,6 +1665,9 @@ fn read_drawing<Rd: Read + Seek>(zip: &mut ZipArchive<Rd>, path: &str, theme: &T
             continue;
         } else if let Some(sl) = anchor.descendants().find(|n| n.is_element() && n.tag_name().name() == "slicer" && n.tag_name().namespace().is_some_and(|ns| ns.contains("/slicer"))) {
             sheet.pictures.push(SheetPicture { image: String::new(), from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), slicer: sl.attribute("name").map(String::from), ..Default::default() });
+            continue;
+        } else if let Some(tl) = anchor.descendants().find(|n| n.is_element() && n.tag_name().name() == "timeslicer") {
+            sheet.pictures.push(SheetPicture { image: String::new(), from, to: if kind == "twoCellAnchor" { to } else { None }, size, raw: Some(raw as u32), timeline: tl.attribute("name").map(String::from), ..Default::default() });
             continue;
         } else {
             // 그룹 · OLE 개체 등: 차례만 지킨다

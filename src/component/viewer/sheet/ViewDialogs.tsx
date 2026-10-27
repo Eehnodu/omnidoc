@@ -276,11 +276,12 @@ export function OptionsDialog({ initial, onApply, onClose }: { initial: SheetOpt
 }
 
 /** 삽입 › 슬라이서: 표의 열 고르기 */
-export function SlicerInsertDialog({ columns, onApply, onClose }: { columns: string[]; onApply: (cols: string[]) => void; onClose: () => void }) {
+export function SlicerInsertDialog({ columns, onApply, onClose, title = "슬라이서 삽입", empty }: { columns: string[]; onApply: (cols: string[]) => void; onClose: () => void; title?: string; empty?: string }) {
   const [pick, setPick] = useState<string[]>([]);
   return (
-    <Dialog title="슬라이서 삽입" className="sheet-valid" onClose={onClose} onOk={() => pick.length && onApply(columns.filter((c) => pick.includes(c)))} okDisabled={!pick.length}>
+    <Dialog title={title} className="sheet-valid" onClose={onClose} onOk={() => pick.length && onApply(columns.filter((c) => pick.includes(c)))} okDisabled={!pick.length}>
       <div className="sheet-dup__list">
+        {!columns.length && empty && <span className="sheet-dialog__hint">{empty}</span>}
         {columns.map((c) => (
           <label key={c} className="sheet-check">
             <input type="checkbox" checked={pick.includes(c)} onChange={(e) => setPick(e.target.checked ? [...pick, c] : pick.filter((x) => x !== c))} />

@@ -125,6 +125,10 @@ import {
   Combine,
   FlaskConical,
   TrendingUp,
+  LayoutTemplate,
+  CalendarRange,
+  Circle,
+  Square,
 } from "lucide-react";
 import { autoFillTarget, columnChoices, copySheet, deleteCells, fillBack, fillInput, insertCells, moveCells, moveSheet, pasteSpecial, PasteOptions, printName, setPage, setPrintName, sortLevels, textToColumns } from "./editing";
 import { MARGIN_PRESETS, MoveSheetDialog, PageSetupDialog, PAPERS, PasswordDialog, PasteSpecialDialog, ProtectDialog, ShiftChoice, ShiftDialog, SizeDialog, SortDialog, SparklineDialog, TableDialog, TextColumnsDialog } from "./EditDialogs";
@@ -139,11 +143,13 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import PrintSheet, { PageLayoutView } from "./PrintSheet";
 import { layoutPages } from "./pages";
 import { CondManager } from "./CondManager";
-import { addSlicers, pickSlicerItem, removeSlicer, SLICER_STYLES, slicerColors } from "./slicers";
+import { addPivotSlicers, addSlicers, pickSlicerItem, removeSlicer, SLICER_STYLES, slicerColors } from "./slicers";
+import { addTimeline, pickTimeline, removeTimeline, setTimelineLevel, TIMELINE_LEVELS } from "./timelines";
 import { SlicerInsertDialog } from "./ViewDialogs";
 import { addThread, CommentsPane, deleteThread, editComment, notesToThreads, replyThread, resolveThread, threadAt } from "./comments";
 import { fillSeries, GotoDialog, GotoSpecialDialog, SeriesDialog, SpecialOptions, specialCells } from "./GotoTools";
 import { InspectDialog } from "./ViewDialogs";
+import { CustomViewsDialog, addCustomView, deleteCustomView, showCustomView } from "./customViews";
 import { DocPropsDialog, EnterMove, KindSheet, OptionsDialog, PicturePropsDialog, SymbolDialog, ZoomDialog } from "./ViewDialogs";
 import { newShape, SHAPE_COLORS, SHAPE_GROUPS } from "./shapes";
 import { autoFill, currentRegion, findAll, FindHit, hideCols, hideRows, looksLikeHeader, replaceIn, sortRange } from "./ops";
@@ -201,8 +207,10 @@ import SheetGrid, { fontCss, indexAt, useGeometry } from "./SheetGrid";
 import { CondEval } from "./conditional";
 import { buildChart, CHART_KINDS, chartRange, PALETTE, parseRef } from "./chart";
 import { addSparklines, sparklineMap, updateSparkGroup } from "./sparkline";
-import { newPivotName, pivotAt, renderPivot, updatePivot } from "./pivot";
+import { dateFields, newPivotName, pivotAt, pivotSource, renderPivot, updatePivot } from "./pivot";
 import { MacroDialog, VbaViewer } from "./MacroDialog";
+import { fireEvent, MacroRun, runImmediate, runMacro, withMacros } from "./vba";
+import { a1ToR1c1 } from "./vba/excel";
 import { addSubtotals, applyAdvancedFilter, consolidate, flashFill, hasAdvancedFilter, importRows, invalidCells, removeSubtotals, showAllData } from "./datatools";
 import { createDataTable, forecastSheet, goalSeek, scenarioSummary, showScenario } from "./whatif";
 import { parseDelimited } from "./DataToolDialogs";
@@ -306,6 +314,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   const [condMgr, setCondMgr] = useState(false);
   /** 슬라이서 삽입 (표 열 고르기) */
   const [slicerDlg, setSlicerDlg] = useState(false);
+  const [timelineDlg, setTimelineDlg] = useState(false);
   /** 스레드 메모 창 */
   const [commentsOpen, setCommentsOpen] = useState(false);
   /** 여러 범위 선택 (Ctrl+누르기 · 이동 옵션): 지금 범위 말고 더 고른 범위들 */
@@ -512,6 +521,94 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   );
 
   // ───── 입력 마치기 ─────
+  /** Worksheet_Change 대기 (매크로 상태는 아래에서 정한다) */
+  const queueChangeRef = useRef<((s: number, rg: Range) => void) | null>(null);
+  // ───── 매크로 기록 ─────
+  const [recording, setRecording] = useState<string | null>(null);
+  const [recRelative, setRecRelative] = useState(false);
+  const recLines = useRef<string[]>([]);
+  const recPrev = useRef<{ s: number; r: number; c: number; rg: string } | null>(null);
+  const vbaText = (t: string) => `"${t.replace(/"/g, '""')}"`;
+  const record = (line: string) => {
+    if (recording !== null) recLines.current.push(line);
+  };
+  const recordStyle = (before: CellStyle | undefined, after: CellStyle) => {
+    if (recording === null || !before) return;
+    const out: string[] = [];
+    const f0 = before.font;
+    const f1 = after.font;
+    if (!!f0.bold !== !!f1.bold) out.push(`Selection.Font.Bold = ${f1.bold ? "True" : "False"}`);
+    if (!!f0.italic !== !!f1.italic) out.push(`Selection.Font.Italic = ${f1.italic ? "True" : "False"}`);
+    if (f0.underline !== f1.underline) out.push(`Selection.Font.Underline = ${f1.underline === "double" ? "xlUnderlineStyleDouble" : f1.underline ? "xlUnderlineStyleSingle" : "xlUnderlineStyleNone"}`);
+    if (!!f0.strike !== !!f1.strike) out.push(`Selection.Font.Strikethrough = ${f1.strike ? "True" : "False"}`);
+    if (f0.size !== f1.size) out.push(`Selection.Font.Size = ${f1.size}`);
+    if (f0.name !== f1.name) out.push(`Selection.Font.Name = ${vbaText(f1.name)}`);
+    const rgbOf = (hex: string) => `RGB(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)})`;
+    if (f0.color !== f1.color) out.push(f1.color ? `Selection.Font.Color = ${rgbOf(f1.color)}` : "Selection.Font.ColorIndex = xlAutomatic");
+    if (before.fill !== after.fill) out.push(after.fill ? `Selection.Interior.Color = ${rgbOf(after.fill)}` : "Selection.Interior.Pattern = xlNone");
+    if (before.numFmt !== after.numFmt) out.push(`Selection.NumberFormat = ${vbaText(after.numFmt)}`);
+    const h: Record<string, string> = { left: "xlLeft", center: "xlCenter", right: "xlRight", justify: "xlJustify", centerContinuous: "xlCenterAcrossSelection", distributed: "xlDistributed" };
+    if (before.hAlign !== after.hAlign) out.push(`Selection.HorizontalAlignment = ${h[after.hAlign ?? ""] ?? "xlGeneral"}`);
+    const v: Record<string, string> = { top: "xlTop", center: "xlCenter", justify: "xlJustify", distributed: "xlDistributed" };
+    if (before.vAlign !== after.vAlign) out.push(`Selection.VerticalAlignment = ${v[after.vAlign ?? ""] ?? "xlBottom"}`);
+    if (!!before.wrap !== !!after.wrap) out.push(`Selection.WrapText = ${after.wrap ? "True" : "False"}`);
+    if (before.indent !== after.indent) out.push(`Selection.IndentLevel = ${after.indent}`);
+    for (const side of ["top", "bottom", "left", "right"] as const)
+      if (JSON.stringify(before[side]) !== JSON.stringify(after[side])) {
+        const idx = { top: "xlEdgeTop", bottom: "xlEdgeBottom", left: "xlEdgeLeft", right: "xlEdgeRight" }[side];
+        const e = after[side];
+        out.push(e ? `Selection.Borders(${idx}).LineStyle = xlContinuous` : `Selection.Borders(${idx}).LineStyle = xlNone`);
+        if (e && e.style !== "thin") out.push(`Selection.Borders(${idx}).Weight = ${e.style === "thick" ? "xlThick" : e.style === "medium" ? "xlMedium" : "xlThin"}`);
+      }
+    recLines.current.push(...out);
+  };
+  const startRecording = () => {
+    let n = 1;
+    const taken = new Set((wb.macros ?? []).flatMap((m) => m.code.match(/sub\s+[\p{L}\p{N}_]+/giu) ?? []).map((x) => x.replace(/^sub\s+/i, "").toLowerCase()));
+    while (taken.has(`매크로${n}`)) n++;
+    const name = window.prompt("매크로 이름", `매크로${n}`)?.trim();
+    if (!name || !/^[\p{L}_][\p{L}\p{N}_]*$/u.test(name)) return;
+    recLines.current = [];
+    recPrev.current = { s, r: sel.focus.r, c: sel.focus.c, rg: rangeName(clipRange(range, sheet)) };
+    setRecording(name);
+  };
+  const stopRecording = () => {
+    const name = recording;
+    setRecording(null);
+    if (!name) return;
+    const body = recLines.current.map((l) => `    ${l}`).join("\n");
+    const mods = [...(wb.macros ?? [])];
+    let k = mods.findIndex((m) => m.kind === "standard");
+    if (k < 0) {
+      mods.push({ name: "Module1", kind: "standard", code: "", edited: true });
+      k = mods.length - 1;
+    }
+    const code = `${mods[k].code.replace(/\s*$/, "")}${mods[k].code.trim() ? "\n\n" : ""}Sub ${name}()\n'\n' ${name} 매크로\n'\n${body}\nEnd Sub\n`;
+    mods[k] = { ...mods[k], code, procs: undefined, edited: true };
+    ed.apply((book) => withMacros(book, mods));
+  };
+  // 선택 · 시트 바뀜 기록
+  useEffect(() => {
+    if (recording === null) return;
+    const prev = recPrev.current;
+    const rg = rangeName(clipRange(range, sheet));
+    if (prev && prev.s === s && prev.rg === rg && prev.r === sel.focus.r && prev.c === sel.focus.c) return;
+    const lines = recLines.current;
+    if (prev && prev.s !== s) lines.push(`Sheets(${vbaText(sheet.name)}).Select`);
+    let line: string;
+    if (recRelative && prev) {
+      const dr = range.r1 - prev.r;
+      const dc = range.c1 - prev.c;
+      const size = rangeName({ r1: 0, c1: 0, r2: range.r2 - range.r1, c2: range.c2 - range.c1 });
+      line = `ActiveCell.Offset(${dr}, ${dc}).Range(${vbaText(size)}).Select`;
+    } else line = `Range(${vbaText(rg)}).Select`;
+    // 이어지는 선택은 마지막 것만
+    if (lines.length && /\.Select$/.test(lines[lines.length - 1]) && !/^Sheets\(/.test(lines[lines.length - 1])) lines[lines.length - 1] = line;
+    else lines.push(line);
+    recPrev.current = { s, r: sel.focus.r, c: sel.focus.c, rg };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recording, sel, s]);
+
   const commit = useCallback(
     (move?: { dr: number; dc: number }) => {
       if (!editing) return;
@@ -529,11 +626,18 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
           if (open > 0) t += ")".repeat(open);
         }
         ed.apply((book, sh) => setInput(book, sh, r, c, t), nextSel);
+        queueChangeRef.current?.(s, { r1: r, c1: c, r2: r, c2: c });
+        if (recording !== null) {
+          recLines.current.push(`ActiveCell.FormulaR1C1 = ${vbaText(t.startsWith("=") ? `=${a1ToR1c1(t.slice(1), r, c)}` : t)}`);
+          // Enter 로 옮긴 선택은 Select 로 따로 기록된다
+          recPrev.current = { s, r, c, rg: rangeName({ r1: r, c1: c, r2: r, c2: c }) };
+        }
       } else ed.setSel(nextSel);
       reveal(next);
       refocus();
     },
-    [editing, wb, s, ed, reveal, refocus],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [editing, wb, s, ed, reveal, refocus, recording],
   );
 
   const cancel = useCallback(() => {
@@ -634,8 +738,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
     // 새 문서는 저장할 곳을 고르고, CSV 는 지금 시트를 CSV 로
     if (!doc.path) return saveAsRef.current();
     if (doc.format === "csv") return saveCsv(doc.path);
+    // 매크로를 만든 .xlsx 는 .xlsm 으로 저장해야 매크로가 남는다 (Excel 처럼 묻는다)
+    if (wb.macros?.length && wb.macrosEdited && /\.xl[st]x$/i.test(doc.path) && window.confirm("VB 프로젝트는 매크로 없는 통합 문서에 저장할 수 없어요.\n매크로 사용 통합 문서(.xlsm)로 다른 이름으로 저장할까요?\n(취소하면 매크로를 빼고 지금 형식으로 저장합니다)")) return saveAsRef.current();
     return writeTo(doc.path);
-  }, [writeTo, doc.path, doc.format, editing, commit]);
+  }, [writeTo, doc.path, doc.format, editing, commit, wb.macros, wb.macrosEdited]);
   const saveAs = useCallback(async () => {
     const ext = doc.path.split(".").pop()?.toLowerCase() ?? "xlsx";
     const path = await pickSavePath(doc.path || doc.name, SHEET_SAVE_FORMATS.includes(ext) ? ext : "xlsx", [...SHEET_SAVE_FORMATS, "csv"]);
@@ -654,6 +760,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   // ───── 서식 ─────
   const style = (patch: (st: CellStyle) => CellStyle) => {
     if (editing) commit();
+    if (recording !== null) {
+      const before = wb.styles[getCell(sheet, sel.focus.r, sel.focus.c)?.style ?? 0];
+      if (before) recordStyle(before, patch(before));
+    }
     const run = (rg: Range) => ed.apply((book, sh) => applyStyle(book, sh, rg, patch));
     // 여러 범위를 골랐으면 모두 (되돌리기 한 번)
     if (extraSel.length) ed.apply((book, sh) => [...extraSel, range].reduce((b, rg) => applyStyle(b, sh, rg, patch), book));
@@ -967,7 +1077,11 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
       case "Backspace":
         return stop(() => {
           if (key === "Backspace") startEdit(sel.focus, "", "enter");
-          else ed.apply((book, sh) => [...extraSel, range].reduce((b, rg) => clearRange(b, sh, clipRange(rg, sheet)), book));
+          else {
+            ed.apply((book, sh) => [...extraSel, range].reduce((b, rg) => clearRange(b, sh, clipRange(rg, sheet)), book));
+            record("Selection.ClearContents");
+            queueChangeRef.current?.(s, clipRange(range, sheet));
+          }
         });
       case "Escape":
         return stop(() => {
@@ -1112,7 +1226,89 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   const validation = !editing ? sheet.validations?.find((v) => v.kind === "list" && v.ranges.some((rg) => sel.focus.r >= rg.r1 && sel.focus.r <= rg.r2 && sel.focus.c >= rg.c1 && sel.focus.c <= rg.c2)) : undefined;
   const [listOpen, setListOpen] = useState(false);
   const [macroDialog, setMacroDialog] = useState(false);
-  const [vbaView, setVbaView] = useState<{ module: string; proc?: string } | null>(null);
+  const [vbaView, setVbaView] = useState<{ module: string; proc?: string; line?: number } | null>(null);
+  const [macroOut, setMacroOut] = useState<string[]>([]);
+  /** 매크로 사용 (보안 경고에서 콘텐츠 사용을 눌렀다) */
+  const [macrosOn, setMacrosOn] = useState(false);
+  const [macroBar, setMacroBar] = useState(() => !!initial.macros?.length);
+  const macroInput = () => ({ wb: ed.wb, active: ed.sheet, sel: { rg: clipRange(range, sheet), cell: sel.focus }, fileName: doc.name });
+  /** 매크로 결과를 한 번에 (Ctrl+Z 로 한 번에 되돌린다) */
+  const applyMacro = (out: MacroRun | null, label: string) => {
+    if (!out) return;
+    if (out.output.length) setMacroOut((o) => [...o, ...out.output].slice(-500));
+    if (out.wb !== ed.wb) ed.apply(() => out.wb);
+    if (out.active !== ed.sheet) ed.setSheet(out.active);
+    const rg = out.sel.rg;
+    const cur = clipRange(range, sheet);
+    if (out.active !== ed.sheet || rg.r1 !== cur.r1 || rg.c1 !== cur.c1 || rg.r2 !== cur.r2 || rg.c2 !== cur.c2) {
+      ed.setSel({ anchor: { r: rg.r1, c: rg.c1 }, focus: { r: Math.min(rg.r2, MAX_ROWS - 1), c: Math.min(rg.c2, MAX_COLS - 1) } });
+      lastSelEvent.current = `${out.active}:${rg.r1}:${rg.c1}:${rg.r2}:${rg.c2}`;
+    }
+    if (out.error) {
+      const where = out.error.module ? ` (${out.error.module}${out.error.line ? ` ${out.error.line}행` : ""})` : out.error.line ? ` (${out.error.line}행)` : "";
+      if (window.confirm(`${label}\n\n${out.error.message}${where}\n\n코드를 볼까요?`) && out.error.module) setVbaView({ module: out.error.module, line: out.error.line });
+    }
+  };
+  const runMacroNow = (name: string) => {
+    if (!name) {
+      setMacroDialog(true);
+      return;
+    }
+    if (editing) commit();
+    applyMacro(runMacro(macroInput(), name), `매크로 '${name}' 실행 중 오류`);
+  };
+  /** 이벤트: Workbook_Open · Worksheet_Change · Worksheet_SelectionChange · Worksheet_Activate */
+  const fire = (module: string | undefined, proc: string, target?: { s: number; rg: Range }) => {
+    if (!macrosOn || !module || firing.current) return;
+    firing.current = true;
+    try {
+      applyMacro(fireEvent(macroInput(), module, proc, target), `${module}.${proc} 실행 중 오류`);
+    } finally {
+      firing.current = false;
+    }
+  };
+  const firing = useRef(false);
+  /** 고친 뒤 (새 통합 문서로) 실행할 이벤트 */
+  const pendingEvents = useRef<{ module?: string; proc: string; target?: { s: number; rg: Range } }[]>([]);
+  const [eventTick, setEventTick] = useState(0);
+  useEffect(() => {
+    if (!macrosOn) {
+      pendingEvents.current = [];
+      return;
+    }
+    const list = pendingEvents.current;
+    pendingEvents.current = [];
+    for (const ev of list) fire(ev.module, ev.proc, ev.target);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eventTick, macrosOn]);
+  /** 셀을 고친 뒤 Worksheet_Change (매크로를 켰을 때) */
+  const queueChange = (sheetIndex: number, rg: Range) => {
+    if (!macrosOn) return;
+    const module = docModule(sheetIndex);
+    if (!module) return;
+    pendingEvents.current.push({ module, proc: "Worksheet_Change", target: { s: sheetIndex, rg } });
+    setEventTick((t) => t + 1);
+  };
+  queueChangeRef.current = queueChange;
+  // 선택 바뀜 · 시트 활성화
+  const lastSelEvent = useRef("");
+  useEffect(() => {
+    if (!macrosOn || firing.current) return;
+    const key = `${s}:${range.r1}:${range.c1}:${range.r2}:${range.c2}`;
+    if (key === lastSelEvent.current) return;
+    const prevSheet = lastSelEvent.current.split(":")[0];
+    lastSelEvent.current = key;
+    const module = docModule(s);
+    if (prevSheet !== "" && prevSheet !== String(s)) pendingEvents.current.push({ module, proc: "Worksheet_Activate" });
+    pendingEvents.current.push({ module, proc: "Worksheet_SelectionChange", target: { s, rg: clipRange(range, sheet) } });
+    setEventTick((t) => t + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [macrosOn, s, range.r1, range.c1, range.r2, range.c2]);
+  const docModule = (k: number) => {
+    const sh = ed.wb.sheets[k];
+    if (!sh) return undefined;
+    return ed.wb.macros?.find((m) => m.kind === "document" && (m.name.toLowerCase() === (sh.codeName ?? "").toLowerCase() || (!sh.codeName && m.name.toLowerCase() === `sheet${sh.sheetId}`)))?.name;
+  };
   useEffect(() => setListOpen(false), [sel.focus.r, sel.focus.c, s]);
   const options = useMemo(() => (validation?.source ? listOptions(wb, s, validation.source, calc) : []), [validation, wb, s, calc]);
 
@@ -1938,6 +2134,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   };
 
   // ───── 보기 ─────
+  const [viewsDlg, setViewsDlg] = useState(false);
   const setSheetView = (view: "pageBreakPreview" | "pageLayout" | undefined) => ed.view((book, sh) => updateSheet(book, sh, (x) => ({ ...x, view, dirty: true })));
   const pageLayoutInfo = useMemo(() => (sheet.view === "pageBreakPreview" ? layoutPages(wb, s) : null), [sheet.view, wb, s]);
   const zoomToSelection = () => {
@@ -2597,7 +2794,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
         { name: "링크", items: [{ label: "링크", icon: <Link2 size={20} />, big: true, run: () => setLinkDialog({ url: currentLink?.url ?? "https://" }), title: "하이퍼링크 (Ctrl+K)" }] },
         {
           name: "필터",
-          items: [{ label: "슬라이서", icon: <ListFilter size={20} />, big: true, disabled: !focusTable, run: () => setSlicerDlg(true), title: focusTable ? "표를 단추로 거르는 슬라이서 넣기" : "표 안의 칸을 고른 뒤 넣을 수 있습니다" }],
+          items: [
+            { label: "슬라이서", icon: <ListFilter size={20} />, big: true, disabled: !focusTable && !focusPivot, run: () => setSlicerDlg(true), title: focusTable || focusPivot ? "표 · 피벗 테이블을 단추로 거르는 슬라이서 넣기" : "표나 피벗 테이블 안의 칸을 고른 뒤 넣을 수 있습니다" },
+            { label: "시간 표시 막대", icon: <CalendarRange size={20} />, big: true, disabled: !focusPivot, run: () => setTimelineDlg(true), title: focusPivot ? "피벗 테이블을 날짜 기간으로 거르기" : "피벗 테이블 안의 칸을 고른 뒤 넣을 수 있습니다" },
+          ],
         },
         {
           name: "텍스트",
@@ -2955,6 +3155,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
             { label: "기본", icon: <Table2 size={20} />, big: true, on: !sheet.view, run: () => setSheetView(undefined) },
             { label: "페이지 나누기 미리 보기", icon: <SeparatorHorizontal size={20} />, big: true, on: sheet.view === "pageBreakPreview", run: () => setSheetView("pageBreakPreview") },
             { label: "페이지 레이아웃", icon: <FileText size={20} />, big: true, on: sheet.view === "pageLayout", run: () => setSheetView("pageLayout") },
+            { label: "사용자 지정 보기", icon: <LayoutTemplate size={20} />, big: true, run: () => setViewsDlg(true), title: "화면 · 인쇄 설정 · 숨긴 행 열을 이름 붙여 저장하고 불러오기" },
           ],
         },
         {
@@ -3006,8 +3207,13 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
         {
           name: "코드",
           items: [
-            { label: "Visual Basic", icon: <FileCode size={20} />, big: true, title: "VBA 코드 보기 (Alt+F11)", run: () => setVbaView({ module: "" }) },
+            { label: "Visual Basic", icon: <FileCode size={20} />, big: true, title: "VBA 편집기 (Alt+F11)", run: () => setVbaView({ module: "" }) },
             { label: "매크로", icon: <ListVideo size={20} />, big: true, title: "매크로 (Alt+F8)", run: () => setMacroDialog(true) },
+            recording
+              ? { label: "기록 중지", icon: <Square size={20} />, big: true, on: true, run: stopRecording }
+              : { label: "매크로 기록", icon: <Circle size={20} />, big: true, run: startRecording, title: "셀 입력 · 선택 · 서식을 VBA 코드로 기록" },
+            { label: "상대 참조로 기록", icon: <span className="ribbon__text">R</span>, on: recRelative, run: () => setRecRelative((v) => !v) },
+            { label: "매크로 보안", icon: <ShieldCheck size={15} />, run: () => window.alert(macrosOn ? "이 통합 문서의 매크로를 사용하고 있어요. 다시 열면 보안 경고가 다시 나와요." : "매크로가 꺼져 있어요. 위쪽 보안 경고에서 [콘텐츠 사용]을 누르면 Workbook_Open 같은 이벤트 매크로도 실행돼요.") },
           ],
         },
       ],
@@ -3028,6 +3234,14 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
               const text = window.prompt("원본 범위 (예: 시트!A1:E100)", p.source);
               if (text && parseRef(wb, text.includes("!") ? text : `${quoteSheet(sheet.name)}!${text}`)) ed.apply((book, sh) => updatePivot(book, sh, p.name, { source: text.includes("!") ? text : `${quoteSheet(sheet.name)}!${text}` }));
             } },
+          ],
+        },
+        {
+          name: "필터",
+          items: [
+            { label: "슬라이서 삽입", icon: <ListFilter size={20} />, big: true, run: () => setSlicerDlg(true) },
+            { label: "시간 표시 막대 삽입", icon: <CalendarRange size={20} />, big: true, run: () => setTimelineDlg(true) },
+            { label: "필터 모두 지우기", icon: <FilterX size={20} />, big: true, run: () => ed.apply((book, sh) => updatePivot(book, sh, p.name, { hidden: [], dateFilter: undefined, filters: p.filters.map((f) => ({ field: f.field })) })) },
           ],
         },
         { name: "동작", items: [{ label: "피벗 테이블 지우기", icon: <Eraser size={20} />, big: true, run: () => window.confirm(`"${p.name}"을(를) 지울까요?`) && deletePivot(p.name) }] },
@@ -3085,7 +3299,26 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
     });
   }
   const selectedSlicer = selectedPicture?.slicer ? sheet.slicers?.find((x) => x.name === selectedPicture.slicer) : undefined;
-  if (selectedSlicer) {
+  const selectedTimeline = selectedPicture?.timeline ? sheet.timelines?.find((x) => x.name === selectedPicture.timeline) : undefined;
+  if (selectedTimeline) {
+    const tl = selectedTimeline;
+    const setTl = (patch: Partial<typeof tl>) => ed.apply((book, sh) => updateSheet(book, sh, (x) => ({ ...x, timelines: x.timelines?.map((y) => (y.name === tl.name ? { ...y, ...patch } : y)), timelinesEdited: true, dirty: true })));
+    ribbonTabs.push({
+      name: "시간 표시 막대",
+      contextual: true,
+      groups: [
+        {
+          name: "시간 표시 막대",
+          items: [
+            { label: "캡션", icon: <TextCursorInput size={20} />, big: true, run: () => { const t = window.prompt("시간 표시 막대 캡션", tl.caption); if (t !== null) setTl({ caption: t }); } },
+            { label: "필터 지우기", icon: <FilterX size={20} />, big: true, run: () => ed.apply((book) => pickTimeline(book, tl, null)) },
+            { label: "시간 수준", icon: <CalendarRange size={20} />, big: true, menu: TIMELINE_LEVELS.map((l, i) => ({ label: l, on: tl.level === i, run: () => setTl({ level: i }) })) },
+          ],
+        },
+        { name: "정렬", items: [{ label: "삭제", icon: <Eraser size={20} />, big: true, run: () => (ed.apply((book, sh) => removeTimeline(book, sh, tl.name)), setSelectedPic(null)) }] },
+      ],
+    });
+  } else if (selectedSlicer) {
     const sl = selectedSlicer;
     const setSlicer = (patch: Partial<typeof sl>) => ed.apply((book, sh) => updateSheet(book, sh, (x) => ({ ...x, slicers: x.slicers?.map((y) => (y.name === sl.name ? { ...y, ...patch } : y)), slicersEdited: true, dirty: true })));
     ribbonTabs.push({
@@ -3338,6 +3571,25 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
       bar={<SheetRibbon tabs={ribbonTabs} quick={quickTools} right={ribbonRight} />}
     >
       <div className="sheet-view" data-link={currentLink?.url ?? ""}>
+        {macroBar && (
+          <div className="sheet-security" role="alert">
+            <b>보안 경고</b>
+            <span>매크로를 사용할 수 없도록 설정했습니다.</span>
+            <button
+              onClick={() => {
+                setMacroBar(false);
+                setMacrosOn(true);
+                pendingEvents.current.push({ module: wb.macros?.find((m) => m.name.toLowerCase() === "thisworkbook")?.name ?? "ThisWorkbook", proc: "Workbook_Open" });
+                setEventTick((t) => t + 1);
+              }}
+            >
+              콘텐츠 사용
+            </button>
+            <button className="sheet-security__close" aria-label="닫기" onClick={() => setMacroBar(false)}>
+              ×
+            </button>
+          </div>
+        )}
         {formulaBar && (
         <div className="sheet-formula">
           <input
@@ -3485,6 +3737,11 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
                     const sl = sheet.slicers?.find((x) => x.name === name);
                     if (sl) ed.apply((book, sh) => pickSlicerItem(book, sh, sl, value, multi));
                   }}
+                  onTimelinePick={(name, range) => {
+                    const tl = sheet.timelines?.find((x) => x.name === name);
+                    if (tl) ed.apply((book) => pickTimeline(book, tl, range));
+                  }}
+                  onTimelineLevel={(name, level) => ed.apply((book, sh) => setTimelineLevel(book, sh, name, level))}
                   extraSel={extraSel}
                   onSelectAdd={() => {
                     addingSel.current = true;
@@ -4366,6 +4623,36 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
             }}
           />
         )}
+        {slicerDlg && !focusTable && focusPivot && (
+          <SlicerInsertDialog
+            columns={pivotSource(wb, focusPivot)?.fields ?? []}
+            onClose={() => (setSlicerDlg(false), refocus())}
+            onApply={(cols) => {
+              setSlicerDlg(false);
+              const p = focusPivot;
+              const before = sheet.pictures?.length ?? 0;
+              ed.apply((book, sh) => addPivotSlicers(book, sh, p.name, cols, { r: p.area?.r1 ?? p.row, c: (p.area?.c2 ?? p.col) + 2 }));
+              setSelectedPic(before);
+              refocus();
+            }}
+          />
+        )}
+        {timelineDlg && focusPivot && (
+          <SlicerInsertDialog
+            title="시간 표시 막대 삽입"
+            empty="이 피벗 테이블 원본에는 날짜 서식 열이 없습니다."
+            columns={dateFields(wb, focusPivot)}
+            onClose={() => (setTimelineDlg(false), refocus())}
+            onApply={(cols) => {
+              setTimelineDlg(false);
+              const p = focusPivot;
+              const before = sheet.pictures?.length ?? 0;
+              ed.apply((book, sh) => cols.reduce((b, f, i) => addTimeline(b, sh, p.name, f, { r: (p.area?.r1 ?? p.row) + i * 9, c: (p.area?.c2 ?? p.col) + 2 }), book));
+              setSelectedPic(before);
+              refocus();
+            }}
+          />
+        )}
         {slicerDlg && focusTable && (
           <SlicerInsertDialog
             columns={focusTable.columns}
@@ -4535,7 +4822,16 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
             }}
           />
         )}
-        {zoomDlg && (
+        {viewsDlg && (
+        <CustomViewsDialog
+          wb={wb}
+          onClose={() => setViewsDlg(false)}
+          onShow={(guid) => (ed.apply((book) => showCustomView(book, guid)), setViewsDlg(false))}
+          onAdd={(name, print, hidden) => (ed.apply((book) => addCustomView(book, name, print, hidden)), setViewsDlg(false))}
+          onDelete={(guid) => ed.apply((book) => deleteCustomView(book, guid))}
+        />
+      )}
+      {zoomDlg && (
           <ZoomDialog
             zoom={zoom}
             onClose={() => (setZoomDlg(false), refocus())}
@@ -4784,16 +5080,50 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
               setMacroDialog(false);
               setVbaView({ module, proc });
             }}
+            onRun={(name) => {
+              setMacroDialog(false);
+              runMacroNow(name);
+              refocus();
+            }}
+            onCreate={(name) => {
+              setMacroDialog(false);
+              const mods = [...(wb.macros ?? [])];
+              let k = mods.findIndex((m) => m.kind === "standard");
+              if (k < 0) {
+                mods.push({ name: "Module1", kind: "standard", code: "Option Explicit\n", edited: true });
+                k = mods.length - 1;
+              }
+              const code = `${mods[k].code.replace(/\s*$/, "")}\n\nSub ${name}()\n    \nEnd Sub\n`;
+              mods[k] = { ...mods[k], code, procs: undefined, edited: true };
+              ed.apply((book) => withMacros(book, mods));
+              setVbaView({ module: mods[k].name, line: code.split("\n").length - 2 });
+            }}
+            onDelete={(module, proc) => {
+              const mods = (wb.macros ?? []).map((m) => {
+                if (m.name !== module) return m;
+                const lines = m.code.split("\n");
+                const start = lines.findIndex((l) => new RegExp(`^\\s*((public|private)\\s+)?sub\\s+${proc}\\b`, "i").test(l));
+                if (start < 0) return m;
+                const stop = lines.findIndex((l, i) => i > start && /^\s*end\s+sub\b/i.test(l));
+                lines.splice(start, (stop < 0 ? lines.length : stop + 1) - start);
+                return { ...m, code: lines.join("\n"), procs: undefined, edited: true };
+              });
+              ed.apply((book) => withMacros(book, mods));
+            }}
           />
         )}
         {vbaView && (
           <VbaViewer
             modules={wb.macros ?? []}
             initial={vbaView}
+            output={macroOut}
             onClose={() => {
               setVbaView(null);
               refocus();
             }}
+            onChange={(mods) => ed.apply((book) => withMacros(book, mods))}
+            onRun={runMacroNow}
+            onImmediate={(line) => applyMacro(runImmediate(macroInput(), line), "직접 실행 창 오류")}
           />
         )}
         {nameDialog && (

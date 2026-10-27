@@ -40,6 +40,9 @@ pub struct Workbook {
     /// VBA 매크로 (.xlsm) — 읽기만, 저장할 때는 vbaProject.bin 을 그대로 둔다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<crate::formats::vba::VbaModule>,
+    /// 모듈을 고치거나 더하거나 지웠다 (저장할 때 vbaProject.bin 을 새로 쓴다)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub macros_edited: bool,
     /// 계산 옵션: manual (수동) · autoNoTable (데이터 표 제외 자동). 없으면 자동
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calc_mode: Option<String>,
@@ -70,6 +73,13 @@ pub struct Workbook {
     pub props: Option<DocProps>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub props_edited: bool,
+    /// 사용자 지정 보기
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_views: Vec<CustomView>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_views_edited: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline_caches: Vec<TimelineCache>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +97,9 @@ pub struct DefinedName {
 #[serde(rename_all = "camelCase")]
 pub struct Sheet {
     pub name: String,
+    /// VBA 코드 이름 (sheetPr codeName)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_name: Option<String>,
     /// 원본 패키지 안 시트 XML 경로 (새 시트는 빈 글)
     #[serde(default)]
     pub part: String,
@@ -241,6 +254,64 @@ pub struct Sheet {
     pub scenarios: Vec<Scenario>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub scenarios_edited: bool,
+    /// 사용자 지정 보기 (시트 쪽 설정, guid 로 통합 문서 보기와 짝)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_views: Vec<SheetCustomView>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_views_edited: bool,
+    /// 시간 표시 막대
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timelines: Vec<SheetTimeline>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timelines_edited: bool,
+}
+
+/// 사용자 지정 보기의 시트 설정
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetCustomView {
+    pub guid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_grid: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_headers: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub show_formulas: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_zeros: bool,
+    /// 숨긴 행 · 열이 있다 (목록은 Z_guid_.wvu.Rows · Cols 이름에)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_rows: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden_cols: bool,
+    /// 시트 숨김
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    /// pageBreakPreview · pageLayout
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_left: Option<String>,
+    /// 인쇄 설정을 담았다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageSetup>,
+    /// 원본 XML (고치지 않은 보기는 그대로 쓴다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
+}
+
+/// 사용자 지정 보기 (통합 문서 쪽: 이름 · 활성 시트)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomView {
+    pub name: String,
+    pub guid: String,
+    #[serde(default)]
+    pub active_sheet_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -292,6 +363,44 @@ pub struct SlicerCache {
     pub column: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub pivot: bool,
+    /// 피벗 슬라이서: 피벗 테이블 이름 · 필드 이름
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot_table: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// 시간 표시 막대 캐시 (파일에서 읽은 것)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineCache {
+    pub name: String,
+    pub part: String,
+    #[serde(default)]
+    pub pivot: String,
+    #[serde(default)]
+    pub field: String,
+}
+
+/// 시간 표시 막대 (피벗 테이블 날짜 필드를 기간으로 거르는 창)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetTimeline {
+    pub name: String,
+    pub caption: String,
+    pub cache: String,
+    /// 거르는 피벗 테이블 · 날짜 필드
+    #[serde(default)]
+    pub pivot: String,
+    #[serde(default)]
+    pub field: String,
+    /// 0 연 · 1 분기 · 2 월 · 3 일
+    #[serde(default)]
+    pub level: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub raw: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -451,6 +560,31 @@ pub struct PivotTable {
     pub raw: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub edited: bool,
+    /// 숨긴 항목 (행 레이블 필터 · 슬라이서)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<PivotItems>,
+    /// 날짜 기간 필터 (시간 표시 막대)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_filter: Option<PivotDateFilter>,
+    /// 캐시 번호 (x14 pivotCacheId: 슬라이서 · 시간 표시 막대가 가리킨다)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_id: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PivotItems {
+    pub field: String,
+    pub items: Vec<String>,
+}
+
+/// 날짜 기간 (일련번호, 끝 날 포함)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PivotDateFilter {
+    pub field: String,
+    pub start: f64,
+    pub end: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1008,6 +1142,9 @@ pub struct SheetPicture {
     /// 슬라이서 (Sheet.slicers 의 이름)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slicer: Option<String>,
+    /// 시간 표시 막대 (Sheet.timelines 의 이름)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<String>,
     /// 그리지 못하는 원본 요소 (그룹 · OLE 개체 등): 차례만 지키고 그대로 옮긴다
     #[serde(default, skip_serializing_if = "is_false")]
     pub opaque: bool,

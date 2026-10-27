@@ -12,7 +12,7 @@
 
 use super::chart;
 use super::docx::{read_entry, read_rels, rels_path, REL};
-use super::xlsx::{add_xlfn, builtin_format, cell_ref, parse_range, range_ref, strip_xlfn, workbook_path, S};
+use super::xlsx::{add_xlfn, builtin_format, cell_ref, parse_range, range_ref, serial_iso, strip_xlfn, workbook_path, S};
 use crate::workbook::*;
 use roxmltree::Document;
 use std::collections::HashMap;
@@ -874,6 +874,33 @@ fn rewrite_workbook(xml: &str, wb: &Workbook, sheet_rels: &[String], names_chang
             }
         }
     }
+    // 사용자 지정 보기 (calcPr · oleSize 뒤, pivotCaches 앞)
+    if wb.custom_views_edited {
+        if let Some((vs, ve)) = find_element(&x, "customWorkbookViews", 0) {
+            x = format!("{}{}", &x[..vs], &x[ve..]);
+        }
+        if !wb.custom_views.is_empty() {
+            let items: String = wb
+                .custom_views
+                .iter()
+                .map(|v| match &v.raw {
+                    Some(r) => set_attr(r, "name", &v.name),
+                    None => format!(r#"<customWorkbookView name="{}" guid="{}" maximized="1" windowWidth="1920" windowHeight="1000" activeSheetId="{}"/>"#, escape_attr(&v.name), escape_attr(&v.guid), v.active_sheet_id.max(1)),
+                })
+                .collect();
+            let next = ["pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst"].iter().filter_map(|n| find_element(&x, n, 0).map(|(s, _)| s)).min();
+            let at = next.unwrap_or_else(|| {
+                let mut at = find_element(&x, "sheets", 0).map(|(_, e)| e).unwrap_or(x.len());
+                for name in ["functionGroups", "externalReferences", "definedNames", "calcPr", "oleSize"] {
+                    if let Some((_, e)) = find_element(&x, name, 0) {
+                        at = at.max(e);
+                    }
+                }
+                at
+            });
+            x.insert_str(at, &format!("<customWorkbookViews>{items}</customWorkbookViews>"));
+        }
+    }
     // 다시 계산: 수식을 고쳤으면 Excel이 열 때 모두 다시 계산하게
     if recalc {
         match find_element(&x, "calcPr", 0) {
@@ -1255,6 +1282,49 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
     let names_changed = original_names(&book_xml) != model_names;
     let order_changed = original_order != wb.sheets.iter().map(|s| s.part.clone()).collect::<Vec<_>>();
     let mut book = rewrite_workbook(&book_xml, wb, &sheet_rels, names_changed || order_changed, any_dirty)?;
+    // VBA: 고친 모듈을 vbaProject.bin 에 (서명은 맞지 않게 되므로 뺀다)
+    if wb.macros_edited {
+        let existing = rels.iter().find(|(_, r)| r.kind.ends_with("/vbaProject")).map(|(_, r)| r.target.clone());
+        match existing {
+            Some(part) => {
+                let mut orig = Vec::new();
+                std::io::Read::read_to_end(&mut zip.by_name(&part).map_err(|e| e.to_string())?, &mut orig).map_err(|e| e.to_string())?;
+                binaries.push((part.clone(), super::vba::write_project(Some(&orig), &wb.macros)?));
+                for r in read_rels(&mut zip, &part).values() {
+                    removed.push(r.target.clone());
+                    let key = format!("PartName=\"/{}\"", r.target);
+                    if let Some(p) = content_types.find(&key) {
+                        let a = content_types[..p].rfind('<').unwrap_or(p);
+                        let b = p + content_types[p..].find("/>").map(|v| v + 2).unwrap_or(0);
+                        content_types = format!("{}{}", &content_types[..a], &content_types[b..]);
+                    }
+                }
+                removed.push(rels_path(&part));
+            }
+            None if !wb.macros.is_empty() => {
+                let path = format!("{base_dir}/vbaProject.bin");
+                binaries.push((path.clone(), super::vba::write_project(None, &wb.macros)?));
+                let at = rels_xml.rfind("</Relationships>").ok_or("관계 파일이 이상합니다.")?;
+                rels_xml.insert_str(at, r#"<Relationship Id="rIdOmniVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>"#);
+                if let Some(at) = content_types.rfind("</Types>") {
+                    content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.ms-office.vbaProject"/>"#));
+                }
+                // 통합 문서 코드 이름
+                match find_element(&book, "workbookPr", 0) {
+                    Some((ps, _)) => {
+                        let (a, b) = open_tag(&book, ps);
+                        let tag = set_attr(&book[a..b], "codeName", "ThisWorkbook");
+                        book = format!("{}{tag}{}", &book[..a], &book[b..]);
+                    }
+                    None => {
+                        let at = ["fileSharing", "fileVersion"].iter().find_map(|n| find_element(&book, n, 0).map(|(_, e)| e)).unwrap_or_else(|| open_tag(&book, find_element(&book, "workbook", 0).map(|(s, _)| s).unwrap_or(0)).1);
+                        book.insert_str(at, r#"<workbookPr codeName="ThisWorkbook"/>"#);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
     if !pivot_book.caches.is_empty() {
         let items: String = pivot_book.caches.iter().map(|(id, rid)| format!(r#"<pivotCache cacheId="{id}" r:id="{rid}"/>"#)).collect();
         match find_element(&book, "pivotCaches", 0) {
@@ -1344,6 +1414,123 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
                 None => format!(r#"<ext uri="{TABLE_CACHES_URI}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x15:slicerCaches xmlns:x14="{X14}">{added}</x15:slicerCaches></ext>"#),
             };
             book = set_sheet_ext(&book, TABLE_CACHES_URI, Some(&block), "workbook");
+            ensure_r_namespace(&mut book);
+        }
+    }
+    // 피벗 슬라이서 캐시: 이번에 새로 쓴 피벗에 붙은 것은 새 캐시 번호 · 항목 순서로 다시 쓴다
+    if !pivot_book.generated.is_empty() {
+        const PIVOT_CACHES_URI: &str = "{BBE1A952-AA13-448e-AADC-164F8A28A991}";
+        let mut added = String::new();
+        let mut done: Vec<String> = Vec::new();
+        for sl in wb.sheets.iter().flat_map(|sh| sh.slicers.iter()) {
+            if !sl.pivot || done.contains(&sl.cache) {
+                continue;
+            }
+            let Some(g) = pivot_book.generated.iter().find(|g| Some(&g.name) == sl.table.as_ref()) else { continue };
+            let Some(f) = sl.column.as_ref().and_then(|c| g.fields.iter().find(|f| f.0.eq_ignore_ascii_case(c))) else { continue };
+            done.push(sl.cache.clone());
+            let hidden: Vec<&String> = wb.sheets.iter().flat_map(|s| s.pivots.iter()).find(|p| p.name == g.name).map(|p| p.hidden.iter().filter(|h| h.field.eq_ignore_ascii_case(&f.0)).flat_map(|h| h.items.iter()).collect()).unwrap_or_default();
+            let items: String = f.1.iter().enumerate().map(|(k, (_, v))| if hidden.iter().any(|h| same_item(h, v)) { format!(r#"<i x="{k}"/>"#) } else { format!(r#"<i x="{k}" s="1"/>"#) }).collect();
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><slicerCacheDefinition xmlns="{X14}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x" xmlns:x="{S}" name="{}" sourceName="{}"><pivotTables><pivotTable tabId="{}" name="{}"/></pivotTables><data><tabular pivotCacheId="{}"><items count="{}">{items}</items></tabular></data></slicerCacheDefinition>"#,
+                escape_attr(&sl.cache),
+                escape_attr(&f.0),
+                g.tab_id,
+                escape_attr(&g.name),
+                g.pivot_cache_id,
+                f.1.len()
+            );
+            match wb.slicer_caches.iter().find(|c| c.name == sl.cache) {
+                Some(c) => replaced.push((c.part.clone(), xml)),
+                None => {
+                    let path = (1..).map(|n| format!("{base_dir}/slicerCaches/slicerCache_omniP{n}.xml")).find(|p| zip.by_name(p).is_err() && !replaced.iter().any(|(x, _)| x == p)).unwrap_or_default();
+                    let rid = (1..).map(|n| format!("rIdOmniPsc{n}")).find(|i| !rels_xml.contains(&format!("Id=\"{i}\""))).unwrap_or_default();
+                    let at = rels_xml.rfind("</Relationships>").ok_or("관계 파일이 이상합니다.")?;
+                    let target = path.strip_prefix(&format!("{base_dir}/")).unwrap_or(&path).to_string();
+                    rels_xml.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="http://schemas.microsoft.com/office/2007/relationships/slicerCache" Target="{target}"/>"#));
+                    if let Some(at) = content_types.rfind("</Types>") {
+                        content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.ms-excel.slicerCache+xml"/>"#));
+                    }
+                    replaced.push((path, xml));
+                    added.push_str(&format!(r#"<x14:slicerCache r:id="{rid}"/>"#));
+                }
+            }
+        }
+        if !added.is_empty() {
+            book = merge_ext(&book, PIVOT_CACHES_URI, "x14:slicerCaches", &format!(r#"xmlns:x14="{X14}""#), &added, "workbook");
+            ensure_r_namespace(&mut book);
+        }
+    }
+    // 시간 표시 막대 캐시
+    if wb.sheets.iter().any(|s| s.timelines_edited) || !pivot_book.generated.is_empty() {
+        const TIMELINE_CACHES_URI: &str = "{D0CA8CA8-9F24-4464-BF8E-62219DCF47F9}";
+        let used: Vec<&SheetTimeline> = wb.sheets.iter().flat_map(|s| s.timelines.iter()).collect();
+        if wb.sheets.iter().any(|s| s.timelines_edited) {
+            for c in wb.timeline_caches.iter().filter(|c| !used.iter().any(|t| t.cache == c.name)) {
+                if let Some(id) = rels.iter().find(|(_, r)| r.target == c.part).map(|(id, _)| id.clone()) {
+                    if let Some((a, b)) = find_relationship(&rels_xml, &id) {
+                        rels_xml = format!("{}{}", &rels_xml[..a], &rels_xml[b..]);
+                    }
+                    for el in all_elements(&book, "x15:timelineCacheRef") {
+                        if el.contains(&format!("\"{id}\"")) {
+                            book = book.replacen(&el, "", 1);
+                        }
+                    }
+                }
+                removed.push(c.part.clone());
+                let key = format!("PartName=\"/{}\"", c.part);
+                if let Some(p) = content_types.find(&key) {
+                    let a = content_types[..p].rfind('<').unwrap_or(p);
+                    let b = p + content_types[p..].find("/>").map(|v| v + 2).unwrap_or(0);
+                    content_types = format!("{}{}", &content_types[..a], &content_types[b..]);
+                }
+            }
+            if !book.contains("<x15:timelineCacheRef ") {
+                book = set_sheet_ext(&book, TIMELINE_CACHES_URI, None, "workbook");
+            }
+        }
+        let mut added = String::new();
+        let mut done: Vec<String> = Vec::new();
+        for t in &used {
+            if done.contains(&t.cache) {
+                continue;
+            }
+            let Some(g) = pivot_book.generated.iter().find(|g| g.name == t.pivot) else { continue };
+            let Some(f) = g.fields.iter().find(|f| f.0.eq_ignore_ascii_case(&t.field)) else { continue };
+            done.push(t.cache.clone());
+            let year = |v: f64| serial_iso(v)[..4].parse::<i32>().unwrap_or(1900);
+            let (y1, y2) = if f.3.is_finite() { (year(f.3), year(f.4) + 1) } else { (2000, 2001) };
+            let filter = wb.sheets.iter().flat_map(|s| s.pivots.iter()).find(|p| p.name == g.name).and_then(|p| p.date_filter.as_ref()).filter(|d| d.field.eq_ignore_ascii_case(&f.0));
+            let (ft, sel) = match filter {
+                Some(d) => ("dateBetween", format!(r#"<selection startDate="{}" endDate="{}"/>"#, serial_iso(d.start), serial_iso(d.end))),
+                None => ("unknown", String::new()),
+            };
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><timelineCacheDefinition xmlns="{X15}" xmlns:x15="{X15}" name="{}" sourceName="{}"><pivotTables><pivotTable tabId="{}" name="{}"/></pivotTables><state minimalRefreshVersion="6" lastRefreshVersion="6" pivotCacheId="{}" filterType="{ft}">{sel}<bounds startDate="{y1:04}-01-01T00:00:00" endDate="{y2:04}-01-01T00:00:00"/></state></timelineCacheDefinition>"#,
+                escape_attr(&t.cache),
+                escape_attr(&f.0),
+                g.tab_id,
+                escape_attr(&g.name),
+                g.pivot_cache_id
+            );
+            match wb.timeline_caches.iter().find(|c| c.name == t.cache) {
+                Some(c) => replaced.push((c.part.clone(), xml)),
+                None => {
+                    let path = (1..).map(|n| format!("{base_dir}/timelineCaches/timelineCache_omni{n}.xml")).find(|p| zip.by_name(p).is_err() && !replaced.iter().any(|(x, _)| x == p)).unwrap_or_default();
+                    let rid = (1..).map(|n| format!("rIdOmniTc{n}")).find(|i| !rels_xml.contains(&format!("Id=\"{i}\""))).unwrap_or_default();
+                    let at = rels_xml.rfind("</Relationships>").ok_or("관계 파일이 이상합니다.")?;
+                    let target = path.strip_prefix(&format!("{base_dir}/")).unwrap_or(&path).to_string();
+                    rels_xml.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="http://schemas.microsoft.com/office/2011/relationships/timelineCache" Target="{target}"/>"#));
+                    if let Some(at) = content_types.rfind("</Types>") {
+                        content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.ms-excel.timelineCache+xml"/>"#));
+                    }
+                    replaced.push((path, xml));
+                    added.push_str(&format!(r#"<x15:timelineCacheRef r:id="{rid}"/>"#));
+                }
+            }
+        }
+        if !added.is_empty() {
+            book = merge_ext(&book, TIMELINE_CACHES_URI, "x15:timelineCacheRefs", &format!(r#"xmlns:x15="{X15}""#), &added, "workbook");
             ensure_r_namespace(&mut book);
         }
     }
@@ -1470,6 +1657,11 @@ pub fn write(original: &[u8], wb: &Workbook) -> Result<Vec<u8>, String> {
             drop(file);
             out.start_file(name.clone(), SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).map_err(|e| e.to_string())?;
             out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        } else if let Some((_, bytes)) = binaries.iter().find(|(n, _)| *n == name) {
+            // 원본 이진 부분을 새로 쓴 것 (vbaProject.bin)
+            drop(file);
+            out.start_file(name.clone(), SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)).map_err(|e| e.to_string())?;
+            out.write_all(bytes).map_err(|e| e.to_string())?;
         } else {
             out.raw_copy_file(file).map_err(|e| e.to_string())?;
         }
@@ -2047,7 +2239,8 @@ fn patch_sheet_pr(xml: &str, sheet: &Sheet) -> String {
         (Some(o), Some(_)) if !sheet.tab_color_edited => Some(o.clone()),
         (_, m) => m.clone(),
     };
-    if had.is_none() && color_xml.is_none() && !(sheet.page_edited && fit) && !sheet.summary_above && !sheet.summary_left {
+    let code_missing = sheet.code_name.as_ref().is_some_and(|c| !had.is_some_and(|(s, e)| x[s..e].contains(&format!("codeName=\"{}\"", escape_attr(c)))));
+    if had.is_none() && color_xml.is_none() && !(sheet.page_edited && fit) && !sheet.summary_above && !sheet.summary_left && !code_missing {
         return x;
     }
     let (s, e) = match had {
@@ -2061,7 +2254,11 @@ fn patch_sheet_pr(xml: &str, sheet: &Sheet) -> String {
     };
     let el = &x[s..e];
     let (ts, te) = open_tag(el, 0);
-    let open = &el[ts..te];
+    let open_owned = match &sheet.code_name {
+        Some(c) => set_attr(&el[ts..te], "codeName", c),
+        None => el[ts..te].to_string(),
+    };
+    let open = open_owned.as_str();
     let self_closing = open.ends_with("/>");
     let mut inner = if self_closing { String::new() } else { el[te..el.len() - "</sheetPr>".len()].to_string() };
     remove_all(&mut inner, "tabColor");
@@ -2290,9 +2487,71 @@ fn rewrite_page(xml: &str, sheet: &Sheet) -> String {
     x
 }
 
-/// 오류 무시 · 페이지 나누기 · 시나리오를 모델에서 새로 쓴다
+/// 사용자 지정 보기 하나 (시트 쪽)
+fn custom_sheet_view_xml(v: &SheetCustomView) -> String {
+    if let Some(r) = &v.raw {
+        return r.clone();
+    }
+    let mut a = format!(r#" guid="{}""#, escape_attr(&v.guid));
+    if let Some(z) = v.zoom {
+        a.push_str(&format!(r#" scale="{z}""#));
+    }
+    for (on, attr) in [(v.show_formulas, r#" showFormulas="1""#), (v.hide_grid, r#" showGridLines="0""#), (v.hide_headers, r#" showRowCol="0""#), (v.hide_zeros, r#" zeroValues="0""#), (v.hidden_rows, r#" hiddenRows="1""#), (v.hidden_cols, r#" hiddenColumns="1""#), (v.hidden, r#" state="hidden""#)] {
+        if on {
+            a.push_str(attr);
+        }
+    }
+    if let Some(view) = &v.view {
+        a.push_str(&format!(r#" view="{}""#, escape_attr(view)));
+    }
+    if let Some(t) = &v.top_left {
+        a.push_str(&format!(r#" topLeftCell="{}""#, escape_attr(t)));
+    }
+    let mut body = String::new();
+    if let Some(page) = &v.page {
+        let mut po = String::new();
+        for (on, name) in [(page.center_h, "horizontalCentered"), (page.center_v, "verticalCentered"), (page.headings, "headings"), (page.gridlines, "gridLines")] {
+            if on {
+                po.push_str(&format!(r#" {name}="1""#));
+            }
+        }
+        if !po.is_empty() {
+            body.push_str(&format!("<printOptions{po}/>"));
+        }
+        let m = page.margins.unwrap_or([0.7, 0.7, 0.75, 0.75, 0.3, 0.3]);
+        body.push_str(&format!(r#"<pageMargins left="{}" right="{}" top="{}" bottom="{}" header="{}" footer="{}"/>"#, m[0], m[1], m[2], m[3], m[4], m[5]));
+        let mut ps = String::new();
+        if let Some(p) = page.paper {
+            ps.push_str(&format!(r#" paperSize="{p}""#));
+        }
+        if let Some(s) = page.scale {
+            ps.push_str(&format!(r#" scale="{s}""#));
+        }
+        if page.fit {
+            ps.push_str(&format!(r#" fitToWidth="{}" fitToHeight="{}""#, page.fit_width.unwrap_or(1), page.fit_height.unwrap_or(0)));
+        }
+        if let Some(o) = &page.orientation {
+            ps.push_str(&format!(r#" orientation="{}""#, escape_attr(o)));
+        }
+        if !ps.is_empty() {
+            body.push_str(&format!("<pageSetup{ps}/>"));
+        }
+    } else {
+        body.push_str(r#"<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>"#);
+    }
+    format!("<customSheetView{a}>{body}</customSheetView>")
+}
+
+/// 오류 무시 · 페이지 나누기 · 시나리오 · 사용자 지정 보기를 모델에서 새로 쓴다
 fn rewrite_misc(xml: &str, sheet: &Sheet) -> String {
     let mut x = xml.to_string();
+    if sheet.custom_views_edited {
+        remove_all(&mut x, "customSheetViews");
+        if !sheet.custom_views.is_empty() {
+            let items: String = sheet.custom_views.iter().map(custom_sheet_view_xml).collect();
+            insert_ordered(&mut x, "customSheetViews", &format!("<customSheetViews>{items}</customSheetViews>"));
+        }
+    }
     if sheet.ignored_edited {
         remove_all(&mut x, "ignoredErrors");
         let items: String = sheet
@@ -2746,6 +3005,12 @@ fn rewrite_attached<Rd: std::io::Read + std::io::Seek>(
         rels_xml = Some(r);
         replaced.extend(texts);
     }
+    if sheet.timelines_edited || (new_sheet && !sheet.timelines.is_empty()) {
+        let (nx, r, texts) = rewrite_timelines(zip, &x, sheet, part, k, rels_xml.take(), base_dir, content_types, removed);
+        x = nx;
+        rels_xml = Some(r);
+        replaced.extend(texts);
+    }
     if sheet.background_edited || (new_sheet && sheet.background.is_some()) {
         let mut r = rels_xml.take().or_else(|| read_entry(zip, &rels_path(part)).ok()).unwrap_or_else(|| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
         // 원본 배경 그림 관계 빼기
@@ -2908,7 +3173,46 @@ fn set_sheet_ext(xml: &str, uri: &str, block: Option<&str>, root: &str) -> Strin
     x
 }
 
-/// 시트의 슬라이서 부분을 모델대로: 원본 슬라이서 요소는 그대로, 새 슬라이서는 새로 쓴다
+const PIVOT_SLICER_URI: &str = "{A8765BA9-456A-4dab-B4F3-ACF838C121DE}";
+const TIMELINE_REFS_URI: &str = "{7E03D99C-DC04-49d9-9315-930204A7B6E9}";
+const X15: &str = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main";
+
+/// 확장 목록에서 uri 확장 요소 글
+fn ext_block(xml: &str, uri: &str) -> Option<String> {
+    let (ls, le) = find_element(xml, "extLst", 0)?;
+    let list = &xml[ls..le];
+    let mut from = 0;
+    while let Some((es, ee)) = find_element(list, "ext", from) {
+        if list[es..ee].contains(uri) {
+            return Some(list[es..ee].to_string());
+        }
+        from = ee;
+    }
+    None
+}
+
+/// 확장 목록의 uri 확장 안 list_tag 목록에 항목을 더한다 (없으면 새 확장)
+fn merge_ext(xml: &str, uri: &str, list_tag: &str, ns: &str, added: &str, root: &str) -> String {
+    let block = match ext_block(xml, uri) {
+        Some(ext) => {
+            let close = format!("</{list_tag}>");
+            let mut e = ext.clone();
+            match e.rfind(&close) {
+                Some(at) => e.insert_str(at, added),
+                None => {
+                    let at = e.rfind("</").unwrap_or(e.len());
+                    e.insert_str(at, &format!("<{list_tag}>{added}</{list_tag}>"));
+                }
+            }
+            e
+        }
+        None => format!(r#"<ext uri="{uri}" {ns}><{list_tag}>{added}</{list_tag}></ext>"#),
+    };
+    set_sheet_ext(xml, uri, Some(&block), root)
+}
+
+/// 시트의 슬라이서 부분을 모델대로: 표 슬라이서 (x15 목록) · 피벗 슬라이서 (x14 목록) 를 따로 쓴다.
+/// 원본 슬라이서 요소는 그대로, 새 슬라이서는 새로 쓴다
 #[allow(clippy::too_many_arguments)]
 fn rewrite_slicers<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xml: &str, sheet: &Sheet, part: &str, sheet_index: usize, rels_in: Option<String>, base_dir: &str, content_types: &mut String, removed: &mut Vec<String>) -> (String, String, Vec<(String, String)>) {
     let mut rels_xml = rels_in.or_else(|| read_entry(zip, &rels_path(part)).ok()).unwrap_or_else(|| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
@@ -2923,69 +3227,149 @@ fn rewrite_slicers<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, 
             }
         }
     }
-    // 첫 부분만 남기고 나머지 관계 · 부분은 뗀다
-    for (id, p) in existing.iter().skip(1) {
+    let pivot_ext = ext_block(xml, PIVOT_SLICER_URI).unwrap_or_default();
+    let mut texts = Vec::new();
+    let mut x = xml.to_string();
+    for pivot in [false, true] {
+        let uri = if pivot { PIVOT_SLICER_URI } else { SLICER_LIST_URI };
+        let parts: Vec<&(String, String)> = existing.iter().filter(|(id, _)| pivot_ext.contains(&format!("\"{id}\"")) == pivot).collect();
+        let list: Vec<&SheetSlicer> = sheet.slicers.iter().filter(|sl| sl.pivot == pivot).collect();
+        // 첫 부분만 남기고 나머지 관계 · 부분은 뗀다 (슬라이서가 없으면 모두)
+        for (id, p) in parts.iter().skip(usize::from(!list.is_empty())) {
+            if let Some((a, b)) = find_relationship(&rels_xml, id) {
+                rels_xml = format!("{}{}", &rels_xml[..a], &rels_xml[b..]);
+            }
+            removed.push(p.clone());
+        }
+        if list.is_empty() {
+            x = set_sheet_ext(&x, uri, None, "worksheet");
+            continue;
+        }
+        let items: String = list
+            .iter()
+            .map(|sl| match originals.get(&sl.name).filter(|_| sl.raw) {
+                Some(el) => {
+                    // 캡션 · 스타일은 모델 것으로
+                    let mut el = set_element_attr(el, "caption", &sl.caption);
+                    if let Some(st) = &sl.style {
+                        el = set_element_attr(&el, "style", st);
+                    }
+                    el
+                }
+                None => {
+                    let mut a = format!(r#"<slicer name="{}" cache="{}" caption="{}" rowHeight="241300""#, escape_attr(&sl.name), escape_attr(&sl.cache), escape_attr(&sl.caption));
+                    if let Some(st) = &sl.style {
+                        a.push_str(&format!(r#" style="{}""#, escape_attr(st)));
+                    }
+                    if let Some(n) = sl.column_count.filter(|n| *n > 1) {
+                        a.push_str(&format!(r#" columnCount="{n}""#));
+                    }
+                    a.push_str("/>");
+                    a
+                }
+            })
+            .collect();
+        // 원본 부분이 있으면 그 뿌리 태그(이름공간 선언 · mc:Ignorable)를 그대로 쓴다 (원본 요소의 xr10:uid 등)
+        let root = parts.first().and_then(|(_, p)| read_entry(zip, p).ok()).and_then(|sx| {
+            let (s0, _) = find_element(&sx, "slicers", 0)?;
+            let (ts, te) = open_tag(&sx, s0);
+            let tag = sx[ts..te].to_string();
+            Some(if tag.ends_with("/>") { format!("{}>", &tag[..tag.len() - 2]) } else { tag })
+        });
+        let open = root.unwrap_or_else(|| format!(r#"<slicers xmlns="{X14}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x" xmlns:x="{S}">"#));
+        let body = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{open}{items}</slicers>"#);
+        let rid = match parts.first() {
+            Some((id, p)) => {
+                texts.push((p.clone(), body));
+                id.clone()
+            }
+            None => {
+                let tag = if pivot { "p" } else { "" };
+                let path = (0..).map(|n| if n == 0 { format!("{base_dir}/slicers/slicer_omni{sheet_index}{tag}.xml") } else { format!("{base_dir}/slicers/slicer_omni{sheet_index}{tag}_{n}.xml") }).find(|p| zip.by_name(p).is_err()).unwrap_or_default();
+                let id = (1..).map(|n| format!("rIdOmniSl{n}")).find(|i| !rels_xml.contains(&format!("Id=\"{i}\""))).unwrap_or_default();
+                let at = rels_xml.rfind("</Relationships>").unwrap_or(rels_xml.len());
+                rels_xml.insert_str(at, &format!(r#"<Relationship Id="{id}" Type="http://schemas.microsoft.com/office/2007/relationships/slicer" Target="/{path}"/>"#));
+                if let Some(at) = content_types.rfind("</Types>") {
+                    content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.ms-excel.slicer+xml"/>"#));
+                }
+                texts.push((path, body));
+                id
+            }
+        };
+        ensure_r_namespace(&mut x);
+        let ext = if pivot {
+            format!(r#"<ext uri="{PIVOT_SLICER_URI}" xmlns:x14="{X14}"><x14:slicerList><x14:slicer r:id="{rid}"/></x14:slicerList></ext>"#)
+        } else {
+            format!(r#"<ext uri="{SLICER_LIST_URI}" xmlns:x15="{X15}"><x14:slicerList xmlns:x14="{X14}"><x14:slicer r:id="{rid}"/></x14:slicerList></ext>"#)
+        };
+        x = set_sheet_ext(&x, uri, Some(&ext), "worksheet");
+    }
+    (x, rels_xml, texts)
+}
+
+/// 시트의 시간 표시 막대 부분을 모델대로
+#[allow(clippy::too_many_arguments)]
+fn rewrite_timelines<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xml: &str, sheet: &Sheet, part: &str, sheet_index: usize, rels_in: Option<String>, base_dir: &str, content_types: &mut String, removed: &mut Vec<String>) -> (String, String, Vec<(String, String)>) {
+    let mut rels_xml = rels_in.or_else(|| read_entry(zip, &rels_path(part)).ok()).unwrap_or_else(|| format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="{REL}"></Relationships>"#));
+    let existing: Vec<(String, String)> = read_rels(zip, part).into_iter().filter(|(_, r)| r.kind.ends_with("/timeline")).map(|(id, r)| (id, r.target)).collect();
+    let mut originals: HashMap<String, String> = HashMap::new();
+    for (_, p) in &existing {
+        if let Ok(tx) = read_entry(zip, p) {
+            for el in all_elements(&tx, "timeline") {
+                if let Some(n) = el.split("name=\"").nth(1).and_then(|v| v.split('"').next()) {
+                    originals.insert(xml_unescape(n), el.clone());
+                }
+            }
+        }
+    }
+    for (id, p) in existing.iter().skip(usize::from(!sheet.timelines.is_empty())) {
         if let Some((a, b)) = find_relationship(&rels_xml, id) {
             rels_xml = format!("{}{}", &rels_xml[..a], &rels_xml[b..]);
         }
         removed.push(p.clone());
     }
     let mut texts = Vec::new();
-    if sheet.slicers.is_empty() {
-        if let Some((id, p)) = existing.first() {
-            if let Some((a, b)) = find_relationship(&rels_xml, id) {
-                rels_xml = format!("{}{}", &rels_xml[..a], &rels_xml[b..]);
-            }
-            removed.push(p.clone());
-        }
-        return (set_sheet_ext(xml, SLICER_LIST_URI, None, "worksheet"), rels_xml, texts);
+    if sheet.timelines.is_empty() {
+        return (set_sheet_ext(xml, TIMELINE_REFS_URI, None, "worksheet"), rels_xml, texts);
     }
     let items: String = sheet
-        .slicers
+        .timelines
         .iter()
-        .map(|sl| match originals.get(&sl.name).filter(|_| sl.raw) {
+        .map(|t| match originals.get(&t.name).filter(|_| t.raw) {
             Some(el) => {
-                // 캡션 · 스타일은 모델 것으로
-                let mut el = set_element_attr(el, "caption", &sl.caption);
-                if let Some(st) = &sl.style {
+                let mut el = set_element_attr(el, "caption", &t.caption);
+                el = set_element_attr(&el, "level", &t.level.to_string());
+                if let Some(st) = &t.style {
                     el = set_element_attr(&el, "style", st);
                 }
                 el
             }
             None => {
-                let mut a = format!(r#"<slicer name="{}" cache="{}" caption="{}" rowHeight="241300""#, escape_attr(&sl.name), escape_attr(&sl.cache), escape_attr(&sl.caption));
-                if let Some(st) = &sl.style {
-                    a.push_str(&format!(r#" style="{}""#, escape_attr(st)));
-                }
-                if let Some(n) = sl.column_count.filter(|n| *n > 1) {
-                    a.push_str(&format!(r#" columnCount="{n}""#));
-                }
-                a.push_str("/>");
-                a
+                let style = t.style.as_ref().map(|st| format!(r#" style="{}""#, escape_attr(st))).unwrap_or_default();
+                format!(r#"<timeline name="{}" cache="{}" caption="{}" level="{l}" selectionLevel="{l}"{style}/>"#, escape_attr(&t.name), escape_attr(&t.cache), escape_attr(&t.caption), l = t.level)
             }
         })
         .collect();
-    // 원본 부분이 있으면 그 뿌리 태그(이름공간 선언 · mc:Ignorable)를 그대로 쓴다 (원본 요소의 xr10:uid 등)
-    let root = existing.first().and_then(|(_, p)| read_entry(zip, p).ok()).and_then(|sx| {
-        let (s0, _) = find_element(&sx, "slicers", 0)?;
-        let (ts, te) = open_tag(&sx, s0);
-        let tag = sx[ts..te].to_string();
+    let root = existing.first().and_then(|(_, p)| read_entry(zip, p).ok()).and_then(|tx| {
+        let (s0, _) = find_element(&tx, "timelines", 0)?;
+        let (ts, te) = open_tag(&tx, s0);
+        let tag = tx[ts..te].to_string();
         Some(if tag.ends_with("/>") { format!("{}>", &tag[..tag.len() - 2]) } else { tag })
     });
-    let open = root.unwrap_or_else(|| format!(r#"<slicers xmlns="{X14}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x" xmlns:x="{S}">"#));
-    let body = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{open}{items}</slicers>"#);
+    let open = root.unwrap_or_else(|| format!(r#"<timelines xmlns="{X15}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x" xmlns:x="{S}">"#));
+    let body = format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{open}{items}</timelines>"#);
     let rid = match existing.first() {
         Some((id, p)) => {
             texts.push((p.clone(), body));
             id.clone()
         }
         None => {
-            let path = (0..).map(|n| if n == 0 { format!("{base_dir}/slicers/slicer_omni{sheet_index}.xml") } else { format!("{base_dir}/slicers/slicer_omni{sheet_index}_{n}.xml") }).find(|p| zip.by_name(p).is_err()).unwrap_or_default();
-            let id = (1..).map(|n| format!("rIdOmniSl{n}")).find(|i| !rels_xml.contains(&format!("Id=\"{i}\""))).unwrap_or_default();
+            let path = (0..).map(|n| if n == 0 { format!("{base_dir}/timelines/timeline_omni{sheet_index}.xml") } else { format!("{base_dir}/timelines/timeline_omni{sheet_index}_{n}.xml") }).find(|p| zip.by_name(p).is_err()).unwrap_or_default();
+            let id = (1..).map(|n| format!("rIdOmniTl{n}")).find(|i| !rels_xml.contains(&format!("Id=\"{i}\""))).unwrap_or_default();
             let at = rels_xml.rfind("</Relationships>").unwrap_or(rels_xml.len());
-            rels_xml.insert_str(at, &format!(r#"<Relationship Id="{id}" Type="http://schemas.microsoft.com/office/2007/relationships/slicer" Target="/{path}"/>"#));
+            rels_xml.insert_str(at, &format!(r#"<Relationship Id="{id}" Type="http://schemas.microsoft.com/office/2011/relationships/timeline" Target="/{path}"/>"#));
             if let Some(at) = content_types.rfind("</Types>") {
-                content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.ms-excel.slicer+xml"/>"#));
+                content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="application/vnd.ms-excel.timeline+xml"/>"#));
             }
             texts.push((path, body));
             id
@@ -2993,8 +3377,13 @@ fn rewrite_slicers<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, 
     };
     let mut x = xml.to_string();
     ensure_r_namespace(&mut x);
-    let ext = format!(r#"<ext uri="{SLICER_LIST_URI}" xmlns:x15="http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"><x14:slicerList xmlns:x14="{X14}"><x14:slicer r:id="{rid}"/></x14:slicerList></ext>"#);
-    (set_sheet_ext(&x, SLICER_LIST_URI, Some(&ext), "worksheet"), rels_xml, texts)
+    let ext = format!(r#"<ext uri="{TIMELINE_REFS_URI}" xmlns:x15="{X15}"><x15:timelineRefs><x15:timelineRef r:id="{rid}"/></x15:timelineRefs></ext>"#);
+    (set_sheet_ext(&x, TIMELINE_REFS_URI, Some(&ext), "worksheet"), rels_xml, texts)
+}
+
+/// 같은 항목인지 (숫자는 값으로)
+fn same_item(a: &str, b: &str) -> bool {
+    a == b || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y)
 }
 
 fn xml_unescape(s: &str) -> String {
@@ -3168,6 +3557,23 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
             fresh.insert(k, xml);
             continue;
         }
+        // 시간 표시 막대
+        if let Some(name) = p.timeline.as_ref().filter(|_| p.raw.is_none()) {
+            let id = next_shape;
+            next_shape += 1;
+            let [w, h] = p.size.unwrap_or([400.0, 152.0]);
+            let (cx, cy) = ((w * EMU).round() as i64, (h * EMU).round() as i64);
+            let frame = format!(
+                r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:tsle="http://schemas.microsoft.com/office/drawing/2012/timeslicer" Requires="tsle"><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{id}" name="{n}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2012/timeslicer"><tsle:timeslicer xmlns:tsle="http://schemas.microsoft.com/office/drawing/2012/timeslicer" name="{n}"/></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="0" name=""/><xdr:cNvSpPr><a:spLocks noTextEdit="1"/></xdr:cNvSpPr></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:prstClr val="white"/></a:solidFill><a:ln w="1"><a:solidFill><a:prstClr val="green"/></a:solidFill></a:ln></xdr:spPr><xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip"/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR" altLang="en-US" sz="1100"/><a:t>시간 표시 막대: Excel 2013 이상에서 작동합니다.</a:t></a:r></a:p></xdr:txBody></xdr:sp></mc:Fallback></mc:AlternateContent>"#,
+                n = escape_attr(name)
+            );
+            let xml = match p.to {
+                Some(to) => format!(r#"<xdr:twoCellAnchor editAs="oneCell">{}{}{frame}<xdr:clientData/></xdr:twoCellAnchor>"#, marker_xml("from", &p.from), marker_xml("to", &to)),
+                None => format!(r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{cx}" cy="{cy}"/>{frame}<xdr:clientData/></xdr:oneCellAnchor>"#, marker_xml("from", &p.from)),
+            };
+            fresh.insert(k, xml);
+            continue;
+        }
         // 도형 · 텍스트 상자 · 선: 새로 쓰기 (원본 도형도 고쳤으면)
         if let Some(sp) = &p.shape {
             let id = next_shape;
@@ -3250,7 +3656,7 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
             out.push_str(x);
         }
     }
-    let shapes_added = sheet.pictures.iter().any(|p| p.shape.as_ref().is_some_and(|sp| sp.edited) || (p.raw.is_none() && (p.shape.is_some() || p.slicer.is_some())));
+    let shapes_added = sheet.pictures.iter().any(|p| p.shape.as_ref().is_some_and(|sp| sp.edited) || (p.raw.is_none() && (p.shape.is_some() || p.slicer.is_some() || p.timeline.is_some())));
     d = format!("{head}{out}{tail}");
     // 뿌리에 a: 이름공간이 없으면 더한다 (원본 그림 부분이 다른 접두어를 쓰는 경우)
     if (!added.is_empty() || shapes_added) && !d.contains("xmlns:a=") {
@@ -3511,17 +3917,38 @@ struct PivotBook {
     caches: Vec<(u32, String)>,
     rels: String,
     next: u32,
+    /// 이번에 새로 쓴 피벗들
+    generated: Vec<PivotGen>,
 }
 
-/// 원본 범위 → (시트 이름, A1 범위, 필드마다 (이름, 값들))
-fn pivot_source(wb: &Workbook, source: &str) -> Option<(String, String, Vec<(String, Vec<CellValue>)>)> {
+/// 날짜 서식인지 (y · m · d · h · s, 따옴표 · 대괄호 안은 빼고)
+fn is_date_fmt(fmt: &str) -> bool {
+    let mut plain = String::new();
+    let mut quoted = false;
+    let mut bracket = false;
+    for ch in fmt.chars() {
+        match ch {
+            '"' => quoted = !quoted,
+            '[' if !quoted => bracket = true,
+            ']' if !quoted => bracket = false,
+            _ if !quoted && !bracket => plain.push(ch.to_ascii_lowercase()),
+            _ => {}
+        }
+    }
+    plain != "general" && plain.chars().any(|c| matches!(c, 'y' | 'd' | 'h' | 'm' | 's')) && !plain.contains("e+")
+}
+
+/// 원본 범위 → (시트 이름, A1 범위, 필드마다 (이름, 값들, 날짜 서식인지))
+#[allow(clippy::type_complexity)]
+fn pivot_source(wb: &Workbook, source: &str) -> Option<(String, String, Vec<(String, Vec<CellValue>, bool)>)> {
     let (sheet_name, addr) = match source.rsplit_once('!') {
         Some((s, a)) => (s.trim_matches('\'').replace("''", "'"), a.replace('$', "")),
         None => (wb.sheets.first()?.name.clone(), source.replace('$', "")),
     };
     let sheet = wb.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(&sheet_name))?;
     let rg = parse_range(&addr)?;
-    let cell = |r: u32, c: u32| sheet.rows.iter().find(|x| x.index == r).and_then(|x| x.cells.iter().find(|y| y.col == c)).map(|y| y.value.clone()).unwrap_or(CellValue::Empty);
+    let at = |r: u32, c: u32| sheet.rows.iter().find(|x| x.index == r).and_then(|x| x.cells.iter().find(|y| y.col == c));
+    let cell = |r: u32, c: u32| at(r, c).map(|y| y.value.clone()).unwrap_or(CellValue::Empty);
     let fields = (rg.c1..=rg.c2)
         .map(|c| {
             let name = match cell(rg.r1, c) {
@@ -3529,7 +3956,8 @@ fn pivot_source(wb: &Workbook, source: &str) -> Option<(String, String, Vec<(Str
                 CellValue::Number(n) => num_text(n),
                 _ => format!("열{}", c - rg.c1 + 1),
             };
-            (name, ((rg.r1 + 1)..=rg.r2).map(|r| cell(r, c)).collect())
+            let date = ((rg.r1 + 1)..=rg.r2).filter_map(|r| at(r, c)).find(|x| matches!(x.value, CellValue::Number(_))).and_then(|x| wb.styles.get(x.style as usize)).is_some_and(|st| is_date_fmt(&st.num_fmt));
+            (name, ((rg.r1 + 1)..=rg.r2).map(|r| cell(r, c)).collect(), date)
         })
         .collect();
     Some((sheet.name.clone(), range_ref(&rg), fields))
@@ -3563,21 +3991,75 @@ fn distinct_items(vals: &[CellValue]) -> Vec<(bool, String)> {
     out
 }
 
+/// 새로 쓴 피벗의 캐시 정보 (슬라이서 · 시간 표시 막대 캐시가 가리킨다)
+#[derive(Default, Clone)]
+struct PivotGen {
+    name: String,
+    tab_id: u32,
+    pivot_cache_id: u32,
+    /// 필드마다 (이름, 항목들, 날짜인지, 최소 · 최대 값)
+    fields: Vec<(String, Vec<(bool, String)>, bool, f64, f64)>,
+}
+
+/// 슬라이서 · 시간 표시 막대가 이 피벗에 붙어 있는지 (필드 이름들)
+fn linked_fields(wb: &Workbook, pivot: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for sh in &wb.sheets {
+        for sl in sh.slicers.iter().filter(|sl| sl.pivot && sl.table.as_deref() == Some(pivot)) {
+            out.extend(sl.column.clone());
+        }
+        for t in sh.timelines.iter().filter(|t| t.pivot == pivot) {
+            out.push(t.field.clone());
+        }
+    }
+    out
+}
+
+fn pivot_cache_id(p: &PivotTable) -> u32 {
+    p.cache_id.unwrap_or_else(|| {
+        // 이름 · 원본으로 정한 번호 (FNV-1a)
+        let mut h: u32 = 0x811c9dc5;
+        for b in p.name.bytes().chain(p.source.bytes()) {
+            h ^= b as u32;
+            h = h.wrapping_mul(0x01000193);
+        }
+        (h & 0x7fff_ffff) | 0x1000_0000
+    })
+}
+
 /// 캐시 정의 · 피벗 표 정의 XML
-fn pivot_xml(wb: &Workbook, p: &PivotTable, cache_id: u32) -> Option<(String, String)> {
+fn pivot_xml(wb: &Workbook, p: &PivotTable, cache_id: u32, tab_id: u32) -> Option<(String, String, PivotGen)> {
     let (sheet_name, src_ref, fields) = pivot_source(wb, &p.source)?;
-    let idx = |name: &str| fields.iter().position(|(n, _)| n.eq_ignore_ascii_case(name));
+    let idx = |name: &str| fields.iter().position(|(n, _, _)| n.eq_ignore_ascii_case(name));
     let axis: Vec<usize> = p.rows.iter().chain(&p.cols).chain(p.filters.iter().map(|f| &f.field)).filter_map(|n| idx(n)).collect();
+    // 항목 목록이 필요한 필드: 축 · 숨긴 항목 · 날짜 필터 · 슬라이서 · 시간 표시 막대
+    let linked = linked_fields(wb, &p.name);
+    let mut listed: Vec<usize> = axis.clone();
+    listed.extend(p.hidden.iter().filter_map(|h| idx(&h.field)));
+    listed.extend(p.date_filter.iter().filter_map(|d| idx(&d.field)));
+    listed.extend(linked.iter().filter_map(|f| idx(f)));
+    let pivot_cache_id = pivot_cache_id(p);
     let mut cache_fields = String::new();
     let mut items_of: Vec<Vec<(bool, String)>> = Vec::new();
-    for (i, (name, vals)) in fields.iter().enumerate() {
+    let mut info = PivotGen { name: p.name.clone(), tab_id, pivot_cache_id, fields: Vec::new() };
+    for (i, (name, vals, date)) in fields.iter().enumerate() {
         let nums: Vec<f64> = vals.iter().filter_map(|v| if let CellValue::Number(n) = v { Some(*n) } else { None }).collect();
         let all_num = !nums.is_empty() && vals.iter().all(|v| matches!(v, CellValue::Number(_) | CellValue::Empty));
+        let date = *date && all_num;
         let has_blank = vals.iter().any(|v| matches!(v, CellValue::Empty));
-        let items = if axis.contains(&i) || !all_num { distinct_items(vals) } else { vec![] };
-        let shared = if all_num && !axis.contains(&i) {
-            let min = nums.iter().cloned().fold(f64::INFINITY, f64::min);
-            let max = nums.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let items = if listed.contains(&i) || !all_num { distinct_items(vals) } else { vec![] };
+        let min = nums.iter().cloned().fold(f64::INFINITY, f64::min);
+        let max = nums.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let shared = if date {
+            let list: String = items.iter().map(|(_, v)| format!(r#"<d v="{}"/>"#, serial_iso(v.parse::<f64>().unwrap_or(0.0)))).collect();
+            let count = if items.is_empty() { String::new() } else { format!(r#" count="{}""#, items.len()) };
+            format!(
+                r#"<sharedItems containsSemiMixedTypes="0" containsNonDate="0" containsDate="1" containsString="0"{} minDate="{}" maxDate="{}"{count}>{list}</sharedItems>"#,
+                if has_blank { r#" containsBlank="1""# } else { "" },
+                serial_iso(min),
+                serial_iso(max.floor() + 1.0)
+            )
+        } else if all_num && !listed.contains(&i) {
             let int = nums.iter().all(|n| n.fract() == 0.0);
             format!(
                 r#"<sharedItems containsSemiMixedTypes="0" containsString="0" containsNumber="1"{}{} minValue="{}" maxValue="{}"/>"#,
@@ -3599,11 +4081,12 @@ fn pivot_xml(wb: &Workbook, p: &PivotTable, cache_id: u32) -> Option<(String, St
             let list: String = items.iter().map(|(n, v)| if *n { format!(r#"<n v="{}"/>"#, escape_attr(v)) } else { format!(r#"<s v="{}"/>"#, escape_attr(v)) }).collect();
             format!(r#"<sharedItems{attrs} count="{}">{list}</sharedItems>"#, items.len())
         };
-        cache_fields.push_str(&format!(r#"<cacheField name="{}" numFmtId="0">{shared}</cacheField>"#, escape_attr(name)));
+        cache_fields.push_str(&format!(r#"<cacheField name="{}" numFmtId="{}">{shared}</cacheField>"#, escape_attr(name), if date { 14 } else { 0 }));
+        info.fields.push((name.clone(), items.clone(), date, min, max));
         items_of.push(items);
     }
     let cache = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><pivotCacheDefinition xmlns="{S}" xmlns:r="{R}" saveData="0" refreshOnLoad="1" createdVersion="6" refreshedVersion="6" minRefreshableVersion="3" recordCount="0"><cacheSource type="worksheet"><worksheetSource ref="{src_ref}" sheet="{}"/></cacheSource><cacheFields count="{}">{cache_fields}</cacheFields></pivotCacheDefinition>"#,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><pivotCacheDefinition xmlns="{S}" xmlns:r="{R}" saveData="0" refreshOnLoad="1" createdVersion="6" refreshedVersion="6" minRefreshableVersion="3" recordCount="0"><cacheSource type="worksheet"><worksheetSource ref="{src_ref}" sheet="{}"/></cacheSource><cacheFields count="{}">{cache_fields}</cacheFields><extLst><ext uri="{{725AE2AE-9491-48be-B2B4-4EB974FC3084}}" xmlns:x14="{X14}"><x14:pivotCacheDefinition pivotCacheId="{pivot_cache_id}"/></ext></extLst></pivotCacheDefinition>"#,
         escape_attr(&sheet_name),
         fields.len()
     );
@@ -3612,16 +4095,19 @@ fn pivot_xml(wb: &Workbook, p: &PivotTable, cache_id: u32) -> Option<(String, St
     let col_ix: Vec<usize> = p.cols.iter().filter_map(|n| idx(n)).collect();
     let page_ix: Vec<(usize, Option<String>)> = p.filters.iter().filter_map(|f| idx(&f.field).map(|i| (i, f.item.clone()))).collect();
     let data_ix: Vec<(usize, &PivotValue)> = p.values.iter().filter_map(|v| idx(&v.field).map(|i| (i, v))).collect();
+    let same = |a: &str, b: &str| a == b || matches!((a.parse::<f64>(), b.parse::<f64>()), (Ok(x), Ok(y)) if x == y);
     let mut pf = String::new();
     for (i, items) in items_of.iter().enumerate() {
         let ax = if row_ix.contains(&i) { Some("axisRow") } else if col_ix.contains(&i) { Some("axisCol") } else if page_ix.iter().any(|(k, _)| *k == i) { Some("axisPage") } else { None };
         let data = if data_ix.iter().any(|(k, _)| *k == i) { r#" dataField="1""# } else { "" };
-        match ax {
-            Some(a) => {
-                let list: String = (0..items.len()).map(|k| format!(r#"<item x="{k}"/>"#)).collect();
-                pf.push_str(&format!(r#"<pivotField axis="{a}"{data} showAll="0"><items count="{}">{list}<item t="default"/></items></pivotField>"#, items.len() + 1));
-            }
-            None => pf.push_str(&format!(r#"<pivotField{data} showAll="0"/>"#)),
+        let fmt = if info.fields[i].2 { r#" numFmtId="14""# } else { "" };
+        let hidden: Vec<&String> = p.hidden.iter().filter(|h| h.field.eq_ignore_ascii_case(&fields[i].0)).flat_map(|h| h.items.iter()).collect();
+        let list: String = (0..items.len()).map(|k| if hidden.iter().any(|h| same(h, &items[k].1)) { format!(r#"<item h="1" x="{k}"/>"#) } else { format!(r#"<item x="{k}"/>"#) }).collect();
+        let axis_attr = ax.map(|a| format!(r#" axis="{a}""#)).unwrap_or_default();
+        if listed.contains(&i) && !items.is_empty() {
+            pf.push_str(&format!(r#"<pivotField{axis_attr}{data}{fmt} showAll="0"><items count="{}">{list}<item t="default"/></items></pivotField>"#, items.len() + 1));
+        } else {
+            pf.push_str(&format!(r#"<pivotField{axis_attr}{data}{fmt} showAll="0"/>"#));
         }
     }
     let rows: String = row_ix.iter().map(|i| format!(r#"<field x="{i}"/>"#)).collect();
@@ -3633,7 +4119,7 @@ fn pivot_xml(wb: &Workbook, p: &PivotTable, cache_id: u32) -> Option<(String, St
     let pages: String = page_ix
         .iter()
         .map(|(i, item)| {
-            let at = item.as_ref().and_then(|it| items_of[*i].iter().position(|(_, v)| v == it));
+            let at = item.as_ref().and_then(|it| items_of[*i].iter().position(|(_, v)| same(v, it)));
             match at {
                 Some(k) => format!(r#"<pageField fld="{i}" item="{k}" hier="-1"/>"#),
                 None => format!(r#"<pageField fld="{i}" hier="-1"/>"#),
@@ -3675,11 +4161,19 @@ fn pivot_xml(wb: &Workbook, p: &PivotTable, cache_id: u32) -> Option<(String, St
         body.push_str(&format!(r#"<dataFields count="{}">{datas}</dataFields>"#, data_ix.len()));
     }
     body.push_str(&format!(r#"<pivotTableStyleInfo name="{}" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="0" showLastColumn="1"/>"#, escape_attr(p.style.as_deref().unwrap_or("PivotStyleLight16"))));
+    if let Some((df, fld)) = p.date_filter.as_ref().and_then(|d| idx(&d.field).map(|i| (d, i))) {
+        body.push_str(&format!(
+            r#"<filters count="1"><filter fld="{fld}" type="dateBetween" evalOrder="-1" id="1" name="{}"><autoFilter ref="A1"><filterColumn colId="0"><customFilters and="1"><customFilter operator="greaterThanOrEqual" val="{}"/><customFilter operator="lessThanOrEqual" val="{}"/></customFilters></filterColumn></autoFilter></filter></filters>"#,
+            escape_attr(&df.field),
+            num_text(df.start),
+            num_text(df.end)
+        ));
+    }
     let table = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><pivotTableDefinition xmlns="{S}" name="{}" cacheId="{cache_id}" applyNumberFormats="0" applyBorderFormats="0" applyFontFormats="0" applyPatternFormats="0" applyAlignmentFormats="0" applyWidthHeightFormats="1" dataCaption="값" updatedVersion="6" minRefreshableVersion="3" useAutoFormatting="1" itemPrintTitles="1" createdVersion="6" indent="0" outline="1" outlineData="1" multipleFieldFilters="0">{body}</pivotTableDefinition>"#,
         escape_attr(&p.name)
     );
-    Some((cache, table))
+    Some((cache, table, info))
 }
 
 /// 피벗 테이블을 모델대로: 새 피벗 · 고친 피벗은 캐시와 표 부분을 쓰고, 지운 피벗은 뺀다
@@ -3715,7 +4209,8 @@ fn rewrite_pivots<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, s
         }
         let id = book.next;
         book.next += 1;
-        let Some((cache, table)) = pivot_xml(wb, p, id) else { continue };
+        let Some((cache, table, info)) = pivot_xml(wb, p, id, sheet.sheet_id) else { continue };
+        book.generated.push(info);
         let cache_path = format!("{base_dir}/pivotCache/pivotCacheDefinition_omni{id}.xml");
         texts.push((cache_path.clone(), cache));
         if let Some(at) = content_types.rfind("</Types>") {
@@ -4236,7 +4731,10 @@ mod tests {
         let json = std::env::var("OMNIDOC_XLSX_JSON").expect("OMNIDOC_XLSX_JSON");
         let dst = std::env::var("OMNIDOC_XLSX_DST").expect("OMNIDOC_XLSX_DST");
         let wb: Workbook = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
-        let saved = write(&std::fs::read(src).unwrap(), &wb).unwrap();
+        let saved = match std::env::var("OMNIDOC_XLSX_EXT") {
+            Ok(ext) => write_as(&std::fs::read(src).unwrap(), &wb, &ext).unwrap(),
+            Err(_) => write(&std::fs::read(src).unwrap(), &wb).unwrap(),
+        };
         let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
         assert_eq!(back.sheets.len(), wb.sheets.len());
         std::fs::write(dst, saved).unwrap();
