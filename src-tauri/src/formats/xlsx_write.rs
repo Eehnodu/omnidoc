@@ -793,7 +793,7 @@ fn rewrite_workbook(xml: &str, wb: &Workbook, sheet_rels: &[String], names_chang
             .iter()
             .map(|d| {
                 let local = d.sheet.map(|s| format!(r#" localSheetId="{s}""#)).unwrap_or_default();
-                let hidden = if d.name.starts_with("_xlnm._FilterDatabase") { r#" hidden="1""# } else { "" };
+                let hidden = if d.hidden || d.name.starts_with("_xlnm._FilterDatabase") { r#" hidden="1""# } else { "" };
                 format!(r#"<definedName name="{}"{local}{hidden}>{}</definedName>"#, escape_attr(&d.name), escape(&add_xlfn(&d.value)))
             })
             .collect();
@@ -2730,6 +2730,104 @@ fn note_shape(id: u32, n: &SheetNote, z: usize) -> String {
 }
 
 /// VML에서 메모 모양만 뺀다
+const CONTROL_SHAPETYPE: &str = r#"<v:shapetype id="_x0000_t201" coordsize="21600,21600" o:spt="201" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path shadowok="f" o:extrusionok="f" strokeok="f" fillok="f" o:connecttype="rect"/><o:lock v:ext="edit" shapetype="t"/></v:shapetype>"#;
+
+/// 양식 컨트롤 VML 모양
+fn control_shape(id: u32, c: &FormControl, z: usize) -> String {
+    let anchor = format!("{}, {}, {}, {}, {}, {}, {}, {}", c.from[0] as i64, c.from[1].round() as i64, c.from[2] as i64, c.from[3].round() as i64, c.to[0] as i64, c.to[1].round() as i64, c.to[2] as i64, c.to[3].round() as i64);
+    let text = c.text.as_deref().unwrap_or("");
+    let font = |align: &str, size: u32| format!(r#"<v:textbox style='mso-direction-alt:auto' o:singleclick="f"><div style='text-align:{align}'><font face="맑은 고딕" size="{size}" color="auto">{}</font></div></v:textbox>"#, escape(text).replace('\n', "<br>"));
+    let mut data = format!("<x:Anchor>{anchor}</x:Anchor>");
+    let opt = |data: &mut String, name: &str, v: Option<String>| {
+        if let Some(v) = v {
+            data.push_str(&format!("<x:{name}>{}</x:{name}>", escape(&v)));
+        }
+    };
+    let (attrs, inner) = match c.kind.as_str() {
+        "Button" => {
+            data.push_str("<x:PrintObject>False</x:PrintObject><x:AutoFill>False</x:AutoFill>");
+            opt(&mut data, "FmlaMacro", c.macro_name.clone());
+            data.push_str("<x:TextHAlign>Center</x:TextHAlign><x:TextVAlign>Center</x:TextVAlign>");
+            (r#" o:button="t" fillcolor="buttonFace [67]" o:insetmode="auto""#, format!(r#"<v:fill color2="buttonFace [67]" o:detectmouseclick="t"/><o:lock v:ext="edit" rotation="t"/>{}"#, font("center", 220)))
+        }
+        "Label" | "GBox" => {
+            data.push_str("<x:AutoFill>False</x:AutoFill><x:AutoLine>False</x:AutoLine>");
+            opt(&mut data, "FmlaMacro", c.macro_name.clone());
+            if c.kind == "GBox" {
+                data.push_str("<x:NoThreeD/>");
+            }
+            (r#" filled="f" stroked="f" o:insetmode="auto""#, format!(r#"<o:lock v:ext="edit" rotation="t"/>{}"#, font("left", 180)))
+        }
+        _ => {
+            data.push_str("<x:AutoFill>False</x:AutoFill>");
+            if matches!(c.kind.as_str(), "Checkbox" | "Radio") {
+                data.push_str("<x:AutoLine>False</x:AutoLine><x:TextVAlign>Center</x:TextVAlign>");
+                if c.checked > 0 {
+                    data.push_str(&format!("<x:Checked>{}</x:Checked>", c.checked));
+                }
+            }
+            opt(&mut data, "FmlaMacro", c.macro_name.clone());
+            opt(&mut data, "FmlaLink", c.link.clone());
+            opt(&mut data, "FmlaRange", c.range.clone());
+            if matches!(c.kind.as_str(), "Drop" | "List") {
+                data.push_str(&format!("<x:Sel>{}</x:Sel>", c.sel));
+                if c.kind == "Drop" {
+                    data.push_str(&format!("<x:DropStyle>Combo</x:DropStyle><x:DropLines>{}</x:DropLines>", c.drop_lines.unwrap_or(8)));
+                } else {
+                    data.push_str("<x:SelType>Single</x:SelType>");
+                }
+                data.push_str("<x:NoThreeD/>");
+            }
+            if matches!(c.kind.as_str(), "Scroll" | "Spin") {
+                for (name, v) in [("Val", c.val), ("Min", c.min), ("Max", c.max), ("Inc", c.inc), ("Page", c.page)] {
+                    opt(&mut data, name, v.map(|n| n.to_string()));
+                }
+                if c.horiz {
+                    data.push_str("<x:Horiz/>");
+                }
+            }
+            if matches!(c.kind.as_str(), "Checkbox" | "Radio") {
+                data.push_str("<x:NoThreeD/>");
+                if c.first_button {
+                    data.push_str("<x:FirstButton/>");
+                }
+            }
+            let tb = if matches!(c.kind.as_str(), "Checkbox" | "Radio") { font("left", 180) } else { String::new() };
+            (r#" filled="f" fillcolor="window [65]" stroked="f" strokecolor="windowText [64]" o:insetmode="auto""#, format!(r#"<v:fill color2="window [65]"/><o:lock v:ext="edit" rotation="t"/>{tb}"#))
+        }
+    };
+    format!(
+        r##"<v:shape id="_x0000_s{id}" type="#_x0000_t201" style='position:absolute;margin-left:0;margin-top:0;width:72pt;height:24pt;z-index:{z};mso-wrap-style:tight'{attrs}>{inner}<x:ClientData ObjectType="{}">{data}</x:ClientData></v:shape>"##,
+        escape_attr(&c.kind)
+    )
+}
+
+/// 양식 컨트롤 모양 빼기 (메모 · 다른 모양은 둔다)
+fn strip_control_shapes(vml: &str) -> String {
+    let mut out = String::with_capacity(vml.len());
+    let mut i = 0;
+    while let Some(p) = vml[i..].find("<v:shape") {
+        let at = i + p;
+        let next = vml.as_bytes().get(at + 8).copied().unwrap_or(b'>');
+        if next == b' ' || next == b'>' {
+            if let Some(end) = vml[at..].find("</v:shape>").map(|e| at + e + "</v:shape>".len()) {
+                out.push_str(&vml[i..at]);
+                let seg = &vml[at..end];
+                let control = seg.split("ObjectType=\"").nth(1).and_then(|v| v.split('"').next()).is_some_and(|k| matches!(k, "Button" | "Checkbox" | "Radio" | "Drop" | "List" | "Scroll" | "Spin" | "Label" | "GBox" | "Edit"));
+                if !control {
+                    out.push_str(seg);
+                }
+                i = end;
+                continue;
+            }
+        }
+        out.push_str(&vml[i..at + 8]);
+        i = at + 8;
+    }
+    out.push_str(&vml[i..]);
+    out
+}
+
 fn strip_note_shapes(vml: &str) -> String {
     let mut out = String::with_capacity(vml.len());
     let mut i = 0;
@@ -2800,6 +2898,7 @@ fn rewrite_notes<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xm
             parts.push((path, format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments" xmlns:x="{S}">{items}</ThreadedComments>"#)));
         }
     }
+    let notes_on = sheet.notes_edited || sheet.threads_edited || (sheet.part.is_empty() && (!sheet.notes.is_empty() || !sheet.threads.is_empty()));
     // 옛 메모 목록 = 노트 + 스레드마다 대신 글 (작성자 tc={id})
     let mut all_notes = sheet.notes.clone();
     for t in &sheet.threads {
@@ -2811,7 +2910,9 @@ fn rewrite_notes<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xm
         all_notes.push(SheetNote { row: t.row, col: t.col, author: format!("tc={}", t.id), text });
     }
     // comments
-    let comments_path = match existing.values().find(|r| r.kind.ends_with("/comments")) {
+    let comments_path = if !notes_on {
+        String::new()
+    } else { match existing.values().find(|r| r.kind.ends_with("/comments")) {
         Some(r) => r.target.clone(),
         None => {
             let path = (0..).map(|k| if k == 0 { format!("{base_dir}/comments_omni{sheet_index}.xml") } else { format!("{base_dir}/comments_omni{sheet_index}_{k}.xml") }).find(|p| zip.by_name(p).is_err()).unwrap_or_default();
@@ -2823,10 +2924,10 @@ fn rewrite_notes<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xm
             }
             path
         }
-    };
+    } };
     let mut authors: Vec<String> = Vec::new();
     let mut list = String::new();
-    for n in &all_notes {
+    for n in all_notes.iter().filter(|_| notes_on) {
         let a = match authors.iter().position(|x| *x == n.author) {
             Some(i) => i,
             None => {
@@ -2844,7 +2945,9 @@ fn rewrite_notes<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xm
         authors.push(String::new());
     }
     let authors_xml: String = authors.iter().map(|a| format!("<author>{}</author>", escape(a))).collect();
-    parts.push((comments_path, format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><comments xmlns="{S}"><authors>{authors_xml}</authors><commentList>{list}</commentList></comments>"#)));
+    if notes_on {
+        parts.push((comments_path, format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><comments xmlns="{S}"><authors>{authors_xml}</authors><commentList>{list}</commentList></comments>"#)));
+    }
     // VML (legacyDrawing)
     let legacy = find_element(&x, "legacyDrawing", 0).and_then(|(s, e)| {
         let tag = &x[s..e];
@@ -2852,7 +2955,10 @@ fn rewrite_notes<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xm
         existing.get(&id).map(|r| r.target.clone())
     });
     let (vml_path, vml_body) = match legacy.as_ref().and_then(|p| read_entry(zip, p).ok().map(|v| (p.clone(), v))) {
-        Some((p, v)) => (p, strip_note_shapes(&v)),
+        Some((p, v)) => {
+            let v = if notes_on { strip_note_shapes(&v) } else { v };
+            (p, if sheet.controls_edited { strip_control_shapes(&v) } else { v })
+        }
         None => {
             // 다른 VML과 겹치지 않는 모양 번호 묶음
             let names: Vec<String> = zip.file_names().filter(|n| n.ends_with(".vml")).map(String::from).collect();
@@ -2890,12 +2996,53 @@ fn rewrite_notes<Rd: std::io::Read + std::io::Seek>(zip: &mut ZipArchive<Rd>, xm
     let data: u32 = vml.split("data=\"").nth(1).and_then(|p| p.split(|c: char| !c.is_ascii_digit()).next()).and_then(|d| d.parse().ok()).unwrap_or(1);
     let mut next = data * 1024 + 1;
     let mut shapes = String::new();
-    for (z, n) in all_notes.iter().enumerate() {
+    for (z, n) in all_notes.iter().enumerate().filter(|_| notes_on) {
         while vml.contains(&format!("_x0000_s{next}\"")) {
             next += 1;
         }
         shapes.push_str(&note_shape(next, n, z + 1));
         next += 1;
+    }
+    // 양식 컨트롤: 원래 모양 번호는 그대로 (Excel 2010 의 controls 목록 · 그림 쪽 compatExt 가 가리킨다)
+    if sheet.controls_edited && !sheet.controls.is_empty() {
+        if !vml.contains("_x0000_t201") {
+            if let Some(at) = vml.rfind("</xml>") {
+                vml.insert_str(at, CONTROL_SHAPETYPE);
+            }
+        }
+        for (z, c) in sheet.controls.iter().enumerate() {
+            let id = match c.shape_id.filter(|id| !shapes.contains(&format!("_x0000_s{id}\"")) && !vml.contains(&format!("_x0000_s{id}\""))) {
+                Some(id) => id,
+                None => {
+                    while vml.contains(&format!("_x0000_s{next}\"")) || shapes.contains(&format!("_x0000_s{next}\"")) || sheet.controls.iter().any(|x| x.shape_id == Some(next)) {
+                        next += 1;
+                    }
+                    next += 1;
+                    next - 1
+                }
+            };
+            shapes.push_str(&control_shape(id, c, all_notes.len() + z + 1));
+        }
+    }
+    // 컨트롤을 고쳤으면 Excel 2010 의 controls 목록 · ctrlProp 관계는 뺀다 (VML 이 기준이 된다)
+    if sheet.controls_edited {
+        loop {
+            let Some(cs) = x.find("<controls>") else { break };
+            let start = x[..cs].rfind("<mc:AlternateContent").filter(|a| !x[*a..cs].contains("</mc:AlternateContent>")).unwrap_or(cs);
+            let end = if start < cs {
+                // 바깥 AlternateContent 끝: controls 다음의 첫 바깥 닫기
+                let after = x[cs..].find("</controls>").map(|e| cs + e + "</controls>".len()).unwrap_or(x.len());
+                x[after..].find("</mc:AlternateContent>").map(|e| after + e + "</mc:AlternateContent>".len()).unwrap_or(after)
+            } else {
+                x[cs..].find("</controls>").map(|e| cs + e + "</controls>".len()).unwrap_or(x.len())
+            };
+            x = format!("{}{}", &x[..start], &x[end..]);
+        }
+        for el in all_elements(&rels_xml, "Relationship") {
+            if el.contains("/ctrlProp\"") {
+                rels_xml = rels_xml.replacen(&el, "", 1);
+            }
+        }
     }
     if let Some(at) = vml.rfind("</xml>") {
         vml.insert_str(at, &shapes);
@@ -2986,7 +3133,7 @@ fn rewrite_attached<Rd: std::io::Read + std::io::Seek>(
         rels_xml = Some(r);
         replaced.extend(texts);
     }
-    if sheet.notes_edited || sheet.threads_edited || (new_sheet && (!sheet.notes.is_empty() || !sheet.threads.is_empty())) {
+    if sheet.notes_edited || sheet.threads_edited || sheet.controls_edited || (new_sheet && (!sheet.notes.is_empty() || !sheet.threads.is_empty() || !sheet.controls.is_empty())) {
         let (nx, r, parts) = rewrite_notes(zip, &x, sheet, part, k, rels_xml.take(), base_dir, content_types);
         x = nx;
         rels_xml = Some(r);
@@ -3062,6 +3209,75 @@ fn hex6(c: &str) -> String {
 }
 
 /// 도형 명세 → 그림 요소 (twoCellAnchor · oneCellAnchor)
+const DGM_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+
+/// SmartArt 레이아웃 정의: 짧지만 올바른 정의 (uniqueId 가 Office 내장 레이아웃이면 Excel 이 내장 정의로 다시 그린다)
+fn smartart_layout_def(id: &str, category: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><dgm:layoutDef xmlns:dgm="{DGM_NS}" xmlns:a="{DML}" uniqueId="{id}"><dgm:title val=""/><dgm:desc val=""/><dgm:catLst><dgm:cat type="{}" pri="1000"/></dgm:catLst><dgm:layoutNode name="diagram"><dgm:alg type="snake"/><dgm:shape xmlns:r="{R}" r:blip=""><dgm:adjLst/></dgm:shape><dgm:presOf/><dgm:constrLst><dgm:constr type="w" for="ch" forName="node" refType="w"/><dgm:constr type="h" for="ch" forName="node" refType="w" refFor="ch" refForName="node" fact="0.6"/></dgm:constrLst><dgm:ruleLst/><dgm:forEach name="nodes" axis="ch" ptType="node"><dgm:layoutNode name="node"><dgm:alg type="tx"/><dgm:shape type="rect" xmlns:r="{R}" r:blip=""><dgm:adjLst/></dgm:shape><dgm:presOf axis="desOrSelf" ptType="node"/><dgm:constrLst/><dgm:ruleLst/></dgm:layoutNode></dgm:forEach></dgm:layoutNode></dgm:layoutDef>"#,
+        escape_attr(category)
+    )
+}
+
+/// SmartArt 스타일 정의 (uniqueId 의 내장 스타일로 다시 그린다)
+fn smartart_style_def(id: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><dgm:styleDef xmlns:dgm="{DGM_NS}" xmlns:a="{DML}" uniqueId="{id}"><dgm:title val=""/><dgm:desc val=""/><dgm:catLst><dgm:cat type="simple" pri="10100"/></dgm:catLst><dgm:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></dgm:scene3d><dgm:styleLbl name="node0"><dgm:scene3d><a:camera prst="orthographicFront"/><a:lightRig rig="threePt" dir="t"/></dgm:scene3d><dgm:sp3d/><dgm:txPr/><dgm:style><a:lnRef idx="2"><a:scrgbClr r="0" g="0" b="0"/></a:lnRef><a:fillRef idx="1"><a:scrgbClr r="0" g="0" b="0"/></a:fillRef><a:effectRef idx="0"><a:scrgbClr r="0" g="0" b="0"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></dgm:style></dgm:styleLbl></dgm:styleDef>"#
+    )
+}
+
+/// SmartArt 색 정의 (uniqueId 의 내장 색으로 다시 그린다)
+fn smartart_colors_def(id: &str) -> String {
+    let accent = id.rsplit('/').next().and_then(|t| t.strip_prefix("accent")).and_then(|t| t.chars().next()).filter(|c| c.is_ascii_digit()).map(|c| format!("accent{c}")).unwrap_or_else(|| "accent1".into());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><dgm:colorsDef xmlns:dgm="{DGM_NS}" xmlns:a="{DML}" uniqueId="{id}"><dgm:title val=""/><dgm:desc val=""/><dgm:catLst><dgm:cat type="{accent}" pri="11200"/></dgm:catLst><dgm:styleLbl name="node0"><dgm:fillClrLst meth="repeat"><a:schemeClr val="{accent}"/></dgm:fillClrLst><dgm:linClrLst meth="repeat"><a:schemeClr val="lt1"/></dgm:linClrLst><dgm:effectClrLst/><dgm:txLinClrLst/><dgm:txFillClrLst meth="repeat"><a:schemeClr val="lt1"/></dgm:txFillClrLst><dgm:txEffectClrLst/></dgm:styleLbl></dgm:colorsDef>"#
+    )
+}
+
+/// SmartArt 데이터 모델: 문서 점 + 글 점들 (수준으로 부모 · 자식) + 연결
+fn smartart_data(art: &SmartArt) -> String {
+    const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+    let seed = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1) & 0xFFFF_FFFF) as u32;
+    let mut counter = 0u64;
+    let mut guid = || {
+        counter += 1;
+        format!("{{{seed:08X}-0000-4000-8000-{counter:012X}}}")
+    };
+    let empty_t = r#"<dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="ko-KR" altLang="en-US"/></a:p></dgm:t>"#;
+    let doc = guid();
+    let cat = escape_attr(art.category.as_deref().unwrap_or("list"));
+    let style = escape_attr(art.style.as_deref().unwrap_or("urn:microsoft.com/office/officeart/2005/8/quickstyle/simple1"));
+    let colors = escape_attr(art.colors.as_deref().unwrap_or("urn:microsoft.com/office/officeart/2005/8/colors/accent1_2"));
+    let mut pts = format!(
+        r#"<dgm:pt modelId="{doc}" type="doc"><dgm:prSet loTypeId="{}" loCatId="{cat}" qsTypeId="{style}" qsCatId="simple" csTypeId="{colors}" csCatId="accent1" phldr="1"/><dgm:spPr/>{empty_t}</dgm:pt>"#,
+        escape_attr(&art.layout)
+    );
+    let mut cxns = String::new();
+    // 수준별 마지막 점 (부모 찾기) · 부모마다 자식 수
+    let mut stack: Vec<String> = vec![doc.clone()];
+    let mut ords: HashMap<String, u32> = HashMap::new();
+    for node in &art.nodes {
+        let level = (node.level as usize).min(stack.len() - 1);
+        stack.truncate(level + 1);
+        let parent = stack[level].clone();
+        let id = guid();
+        let cxn = guid();
+        let (par, sib) = (guid(), guid());
+        let t = if node.text.is_empty() {
+            empty_t.to_string()
+        } else {
+            format!(r#"<dgm:t><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR" altLang="en-US"/><a:t>{}</a:t></a:r></a:p></dgm:t>"#, escape(&node.text))
+        };
+        pts.push_str(&format!(r#"<dgm:pt modelId="{id}"><dgm:prSet phldrT="[텍스트]"/><dgm:spPr/>{t}</dgm:pt>"#));
+        pts.push_str(&format!(r#"<dgm:pt modelId="{par}" type="parTrans" cxnId="{cxn}"><dgm:prSet/><dgm:spPr/>{empty_t}</dgm:pt><dgm:pt modelId="{sib}" type="sibTrans" cxnId="{cxn}"><dgm:prSet/><dgm:spPr/>{empty_t}</dgm:pt>"#));
+        let ord = ords.entry(parent.clone()).or_insert(0);
+        cxns.push_str(&format!(r#"<dgm:cxn modelId="{cxn}" srcId="{parent}" destId="{id}" srcOrd="{ord}" destOrd="0" parTransId="{par}" sibTransId="{sib}"/>"#));
+        *ord += 1;
+        stack.push(id);
+    }
+    format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><dgm:dataModel xmlns:dgm="{DGM}" xmlns:a="{DML}"><dgm:ptLst>{pts}</dgm:ptLst><dgm:cxnLst>{cxns}</dgm:cxnLst><dgm:bg/><dgm:whole/></dgm:dataModel>"#)
+}
+
 fn shape_anchor(p: &SheetPicture, sp: &ShapeSpec, id: u32) -> String {
     let [w, h] = p.size.unwrap_or([160.0, 100.0]);
     let (cx, cy) = ((w * EMU).round() as i64, (h * EMU).round() as i64);
@@ -3132,7 +3348,18 @@ fn shape_anchor(p: &SheetPicture, sp: &ShapeSpec, id: u32) -> String {
         let anchor = sp.anchor.as_deref().unwrap_or(if sp.text_box { "t" } else { "ctr" });
         let tx = format!(r#"<xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip" wrap="square" rtlCol="0" anchor="{anchor}"/><a:lstStyle/>{paras}</xdr:txBody>"#);
         let txbox = if sp.text_box { r#" txBox="1""# } else { "" };
-        format!(r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{name}"{descr}/><xdr:cNvSpPr{txbox}/></xdr:nvSpPr>{sppr}{tx}</xdr:sp>"#)
+        match &sp.omml {
+            // 수식: a14:m 안 Office Math, 옛 Excel 은 글 (선형 꼴)
+            Some(omml) => {
+                const MATH: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+                let omml = if omml.contains("xmlns:m=") { omml.clone() } else { omml.replacen("<m:oMathPara", &format!(r#"<m:oMathPara xmlns:m="{MATH}""#), 1) };
+                let math_tx = format!(r#"<xdr:txBody><a:bodyPr vertOverflow="clip" horzOverflow="clip" wrap="none" rtlCol="0" anchor="t"><a:spAutoFit/></a:bodyPr><a:lstStyle/><a:p><a14:m>{omml}</a14:m><a:endParaRPr lang="ko-KR" altLang="en-US" sz="1100"/></a:p></xdr:txBody>"#);
+                format!(
+                    r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14"><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{name}"{descr}/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>{sppr}{math_tx}</xdr:sp></mc:Choice><mc:Fallback><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{name}"{descr}/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr>{sppr}{tx}</xdr:sp></mc:Fallback></mc:AlternateContent>"#
+                )
+            }
+            None => format!(r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="{id}" name="{name}"{descr}/><xdr:cNvSpPr{txbox}/></xdr:nvSpPr>{sppr}{tx}</xdr:sp>"#),
+        }
     };
     match p.to {
         Some(to) => format!(r#"<xdr:twoCellAnchor>{}{}{body}<xdr:clientData/></xdr:twoCellAnchor>"#, marker_xml("from", &p.from), marker_xml("to", &to)),
@@ -3538,7 +3765,7 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
     let mut next_shape = d.split("<xdr:cNvPr id=\"").skip(1).filter_map(|p| p.split('"').next()?.parse::<u32>().ok()).max().unwrap_or(1) + 1;
     let mut added = String::new();
     let mut fresh: HashMap<usize, String> = HashMap::new();
-    for (n, (k, p)) in sheet.pictures.iter().enumerate().filter(|(_, p)| p.raw.is_none() || p.shape.as_ref().is_some_and(|sp| sp.edited)).enumerate() {
+    for (n, (k, p)) in sheet.pictures.iter().enumerate().filter(|(_, p)| p.raw.is_none() || p.shape.as_ref().is_some_and(|sp| sp.edited) || p.model3d.as_ref().is_some_and(|m| m.edited) || p.smartart.as_ref().is_some_and(|a| a.edited)).enumerate() {
         let _ = n;
         // 슬라이서: AlternateContent 안 graphicFrame (옛 Excel 은 대신 상자)
         if let Some(name) = p.slicer.as_ref().filter(|_| p.raw.is_none()) {
@@ -3571,6 +3798,95 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
                 Some(to) => format!(r#"<xdr:twoCellAnchor editAs="oneCell">{}{}{frame}<xdr:clientData/></xdr:twoCellAnchor>"#, marker_xml("from", &p.from), marker_xml("to", &to)),
                 None => format!(r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{cx}" cy="{cy}"/>{frame}<xdr:clientData/></xdr:oneCellAnchor>"#, marker_xml("from", &p.from)),
             };
+            fresh.insert(k, xml);
+            continue;
+        }
+        // 3D 모델: AlternateContent (am3d) + 대체 그림
+        if let Some(m) = p.model3d.as_ref().filter(|m| p.raw.is_none() || m.edited) {
+            let Some((_, glb)) = images.get(&m.glb).and_then(|v| crate::images::bytes_of(v)) else { continue };
+            let Some((_, png)) = images.get(&p.image).and_then(|v| crate::images::bytes_of(v)) else { continue };
+            let stem = (0..).map(|k| format!("{base_dir}/media/model3d_omni{sheet_index}_{n}_{k}")).find(|m| zip.by_name(&format!("{m}.glb")).is_err()).unwrap_or_default();
+            bins.push((format!("{stem}.glb"), glb));
+            bins.push((format!("{stem}.png"), png));
+            for (ext, mime) in [("glb", "model/gltf.binary"), ("png", "image/png")] {
+                if !content_types.contains(&format!("Extension=\"{ext}\"")) {
+                    if let Some(at) = content_types.find("<Default ").or_else(|| content_types.rfind("</Types>")) {
+                        content_types.insert_str(at, &format!(r#"<Default Extension="{ext}" ContentType="{mime}"/>"#));
+                    }
+                }
+            }
+            let mrid = new_id(&drawing_rels, "P");
+            let at = drawing_rels.rfind("</Relationships>").unwrap_or(drawing_rels.len());
+            drawing_rels.insert_str(at, &format!(r#"<Relationship Id="{mrid}" Type="http://schemas.microsoft.com/office/2017/06/relationships/model3d" Target="/{stem}.glb"/>"#));
+            let irid = new_id(&drawing_rels, "P");
+            let at = drawing_rels.rfind("</Relationships>").unwrap_or(drawing_rels.len());
+            drawing_rels.insert_str(at, &format!(r#"<Relationship Id="{irid}" Type="{R}/image" Target="/{stem}.png"/>"#));
+            let [w, h] = p.size.unwrap_or([200.0, 200.0]);
+            let (cx, cy) = ((w * EMU).round() as i64, (h * EMU).round() as i64);
+            let id = next_shape;
+            next_shape += 1;
+            let name = escape_attr(&p.name.clone().unwrap_or_else(|| format!("3D 모델 {id}")));
+            let [mpu, ox, oy, oz] = m.fit.unwrap_or([0.5, 0.0, 0.0, 0.0]);
+            let ang = |d: f64| (d * 60000.0).round() as i64;
+            let fixed = |v: f64| (v * 1_000_000.0).round() as i64;
+            let frame = format!(
+                r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:am3d="http://schemas.microsoft.com/office/drawing/2017/model3d" Requires="am3d"><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{id}" name="{name}"/><xdr:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></xdr:cNvGraphicFramePr></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2017/model3d"><am3d:model3d xmlns:r="{R}" r:embed="{mrid}"><am3d:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></am3d:spPr><am3d:camera><am3d:pos x="0" y="0" z="81469202"/><am3d:up dx="0" dy="36000000" dz="0"/><am3d:lookAt x="0" y="0" z="0"/><am3d:perspective fov="2700000"/></am3d:camera><am3d:trans><am3d:meterPerModelUnit n="{mpu_n}" d="1000000"/><am3d:preTrans dx="{dx}" dy="{dy}" dz="{dz}"/><am3d:scale><am3d:sx n="1000000" d="1000000"/><am3d:sy n="1000000" d="1000000"/><am3d:sz n="1000000" d="1000000"/></am3d:scale><am3d:rot ax="{ax}" ay="{ay}" az="{az}"/><am3d:postTrans dx="0" dy="0" dz="0"/></am3d:trans><am3d:raster rName="Office3DRenderer" rVer="16.0.8326"><am3d:blip r:embed="{irid}"/></am3d:raster><am3d:objViewport viewportSz="{vp}"/><am3d:ambientLight><am3d:clr><a:scrgbClr r="50000" g="50000" b="50000"/></am3d:clr><am3d:illuminance n="500000" d="1000000"/></am3d:ambientLight><am3d:ptLight rad="0"><am3d:clr><a:scrgbClr r="100000" g="75000" b="50000"/></am3d:clr><am3d:intensity n="9765625" d="1000000"/><am3d:pos x="21959998" y="70920001" z="16344003"/></am3d:ptLight><am3d:ptLight rad="0"><am3d:clr><a:scrgbClr r="40000" g="60000" b="95000"/></am3d:clr><am3d:intensity n="12250000" d="1000000"/><am3d:pos x="-37964106" y="51130435" z="57631972"/></am3d:ptLight><am3d:ptLight rad="0"><am3d:clr><a:scrgbClr r="86837" g="72700" b="100000"/></am3d:clr><am3d:intensity n="3125000" d="1000000"/><am3d:pos x="-37739122" y="58056624" z="-34769649"/></am3d:ptLight></am3d:model3d></a:graphicData></a:graphic></xdr:graphicFrame></mc:Choice><mc:Fallback><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{id}" name="{name}"/><xdr:cNvPicPr><a:picLocks noGrp="1" noRot="1" noChangeAspect="1" noMove="1" noResize="1" noEditPoints="1" noAdjustHandles="1" noChangeArrowheads="1" noChangeShapeType="1" noCrop="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r="{R}" r:embed="{irid}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></mc:Fallback></mc:AlternateContent>"#,
+                mpu_n = fixed(mpu),
+                dx = fixed(-ox),
+                dy = fixed(-oy),
+                dz = fixed(-oz),
+                ax = ang(m.rot[0]),
+                ay = ang(m.rot[1]),
+                az = ang(m.rot[2]),
+                vp = (cx.max(cy) as f64 * 1.4576).round() as i64,
+            );
+            let xml = match p.to {
+                Some(to) => format!(r#"<xdr:twoCellAnchor editAs="oneCell">{}{}{frame}<xdr:clientData/></xdr:twoCellAnchor>"#, marker_xml("from", &p.from), marker_xml("to", &to)),
+                None => format!(r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{cx}" cy="{cy}"/>{frame}<xdr:clientData/></xdr:oneCellAnchor>"#, marker_xml("from", &p.from)),
+            };
+            added.push_str(&xml);
+            fresh.insert(k, xml);
+            continue;
+        }
+        // SmartArt: 데이터 · 레이아웃 · 스타일 · 색 부분 (그림 캐시는 쓰지 않는다: Excel 이 열 때 다시 그린다)
+        if let Some(art) = p.smartart.as_ref().filter(|a| p.raw.is_none() || a.edited) {
+            let stem = (0..).map(|k| format!("{base_dir}/diagrams/data_omni{sheet_index}_{n}_{k}.xml")).find(|m| zip.by_name(m).is_err()).unwrap_or_default();
+            let tag = stem.trim_start_matches(&format!("{base_dir}/diagrams/data")).trim_end_matches(".xml").to_string();
+            const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
+            let layout = escape_attr(&art.layout);
+            let style = escape_attr(art.style.as_deref().unwrap_or("urn:microsoft.com/office/officeart/2005/8/quickstyle/simple1"));
+            let colors = escape_attr(art.colors.as_deref().unwrap_or("urn:microsoft.com/office/officeart/2005/8/colors/accent1_2"));
+            let parts = [
+                (format!("{base_dir}/diagrams/data{tag}.xml"), smartart_data(art), "diagramData", "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"),
+                (format!("{base_dir}/diagrams/layout{tag}.xml"), smartart_layout_def(&layout, art.category.as_deref().unwrap_or("list")), "diagramLayout", "application/vnd.openxmlformats-officedocument.drawingml.diagramLayout+xml"),
+                (format!("{base_dir}/diagrams/quickStyle{tag}.xml"), smartart_style_def(&style), "diagramQuickStyle", "application/vnd.openxmlformats-officedocument.drawingml.diagramStyle+xml"),
+                (format!("{base_dir}/diagrams/colors{tag}.xml"), smartart_colors_def(&colors), "diagramColors", "application/vnd.openxmlformats-officedocument.drawingml.diagramColors+xml"),
+            ];
+            let mut ids = Vec::new();
+            for (path, xml, kind, ct) in parts {
+                texts.push((path.clone(), xml));
+                if let Some(at) = content_types.rfind("</Types>") {
+                    content_types.insert_str(at, &format!(r#"<Override PartName="/{path}" ContentType="{ct}"/>"#));
+                }
+                let rid = new_id(&drawing_rels, "P");
+                let at = drawing_rels.rfind("</Relationships>").unwrap_or(drawing_rels.len());
+                drawing_rels.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="{R}/{kind}" Target="/{path}"/>"#));
+                ids.push(rid);
+            }
+            let id = next_shape;
+            next_shape += 1;
+            let name = escape_attr(&p.name.clone().unwrap_or_else(|| format!("다이어그램 {id}")));
+            let [w, h] = p.size.unwrap_or([400.0, 260.0]);
+            let (cx, cy) = ((w * EMU).round() as i64, (h * EMU).round() as i64);
+            let frame = format!(
+                r#"<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{id}" name="{name}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="{DGM}"><dgm:relIds xmlns:dgm="{DGM}" xmlns:r="{R}" r:dm="{}" r:lo="{}" r:qs="{}" r:cs="{}"/></a:graphicData></a:graphic></xdr:graphicFrame>"#,
+                ids[0], ids[1], ids[2], ids[3]
+            );
+            let xml = match p.to {
+                Some(to) => format!(r#"<xdr:twoCellAnchor>{}{}{frame}<xdr:clientData/></xdr:twoCellAnchor>"#, marker_xml("from", &p.from), marker_xml("to", &to)),
+                None => format!(r#"<xdr:oneCellAnchor>{}<xdr:ext cx="{cx}" cy="{cy}"/>{frame}<xdr:clientData/></xdr:oneCellAnchor>"#, marker_xml("from", &p.from)),
+            };
+            added.push_str(&xml);
             fresh.insert(k, xml);
             continue;
         }
@@ -3627,12 +3943,27 @@ fn rewrite_pictures<Rd: std::io::Read + std::io::Seek>(
         let rid = new_id(&drawing_rels, "P");
         let at = drawing_rels.rfind("</Relationships>").unwrap_or(drawing_rels.len());
         drawing_rels.insert_str(at, &format!(r#"<Relationship Id="{rid}" Type="{R}/image" Target="/{media}"/>"#));
+        // SVG 그림 (아이콘): PNG 는 대체 그림, SVG 는 blip 확장
+        let mut blip_ext = String::new();
+        if let Some((_, svg)) = p.svg.as_ref().and_then(|k| images.get(k)).and_then(|v| crate::images::bytes_of(v)) {
+            let svg_path = media.rsplit_once('.').map(|(a, _)| format!("{a}.svg")).unwrap_or_default();
+            bins.push((svg_path.clone(), svg));
+            if !content_types.contains("Extension=\"svg\"") {
+                if let Some(at) = content_types.find("<Default ").or_else(|| content_types.rfind("</Types>")) {
+                    content_types.insert_str(at, r#"<Default Extension="svg" ContentType="image/svg+xml"/>"#);
+                }
+            }
+            let srid = new_id(&drawing_rels, "P");
+            let at = drawing_rels.rfind("</Relationships>").unwrap_or(drawing_rels.len());
+            drawing_rels.insert_str(at, &format!(r#"<Relationship Id="{srid}" Type="{R}/image" Target="/{svg_path}"/>"#));
+            blip_ext = format!(r#"<a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{srid}"/></a:ext></a:extLst>"#);
+        }
         let [w, h] = p.size.unwrap_or([200.0, 150.0]);
         let (cx, cy) = ((w * EMU).round() as i64, (h * EMU).round() as i64);
         let id = next_shape;
         next_shape += 1;
         let pic = format!(
-            r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{id}" name="그림 {id}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r="{R}" r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/>"#
+            r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="{id}" name="그림 {id}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r="{R}" r:embed="{rid}">{blip_ext}</a:blip><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/>"#
         );
         let xml = match p.to {
             Some(to) => format!(r#"<xdr:twoCellAnchor editAs="oneCell">{}{}{pic}</xdr:twoCellAnchor>"#, marker_xml("from", &p.from), marker_xml("to", &to)),
@@ -4619,7 +4950,7 @@ mod tests {
         let first = wb.sheets.remove(0);
         wb.sheets.push(first);
         wb.sheets.push(copy);
-        wb.defined_names.push(DefinedName { name: "_xlnm.Print_Area".into(), value: "매출!$A$1:$F$14".into(), sheet: Some(1) });
+        wb.defined_names.push(DefinedName { name: "_xlnm.Print_Area".into(), value: "매출!$A$1:$F$14".into(), sheet: Some(1), hidden: false });
         wb.active = 1;
         let saved = write(&bytes, &wb).unwrap();
         let back = xlsx::read_from(Cursor::new(saved.clone())).unwrap();
@@ -4753,7 +5084,7 @@ mod tests {
         sh.slicers_edited = true;
         sh.pictures.push(SheetPicture { from: [8.0, 0.0, 1.0, 0.0], size: Some([192.0, 200.0]), slicer: Some("지역".into()), ..Default::default() });
         sh.pics_edited = true;
-        wb.defined_names.push(DefinedName { name: "슬라이서_지역".into(), value: "#N/A".into(), sheet: None });
+        wb.defined_names.push(DefinedName { name: "슬라이서_지역".into(), value: "#N/A".into(), sheet: None, hidden: false });
         let out = write(&bytes, &wb).unwrap();
         let back = xlsx::read_from(Cursor::new(out.clone())).unwrap();
         assert_eq!(back.slicer_caches.len(), 1);

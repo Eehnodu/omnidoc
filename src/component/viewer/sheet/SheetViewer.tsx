@@ -127,8 +127,16 @@ import {
   TrendingUp,
   LayoutTemplate,
   CalendarRange,
+  Sparkles,
+  Box,
+  Network,
   Circle,
   Square,
+  SquarePlus,
+  SpellCheck,
+  Database,
+  PencilRuler,
+  SlidersHorizontal,
 } from "lucide-react";
 import { autoFillTarget, columnChoices, copySheet, deleteCells, fillBack, fillInput, insertCells, moveCells, moveSheet, pasteSpecial, PasteOptions, printName, setPage, setPrintName, sortLevels, textToColumns } from "./editing";
 import { MARGIN_PRESETS, MoveSheetDialog, PageSetupDialog, PAPERS, PasswordDialog, PasteSpecialDialog, ProtectDialog, ShiftChoice, ShiftDialog, SizeDialog, SortDialog, SparklineDialog, TableDialog, TextColumnsDialog } from "./EditDialogs";
@@ -145,6 +153,13 @@ import { layoutPages } from "./pages";
 import { CondManager } from "./CondManager";
 import { addPivotSlicers, addSlicers, pickSlicerItem, removeSlicer, SLICER_STYLES, slicerColors } from "./slicers";
 import { addTimeline, pickTimeline, removeTimeline, setTimelineLevel, TIMELINE_LEVELS } from "./timelines";
+import { IconDialog, recolorSvg, svgDataUrl, svgToPng } from "./icons";
+import { glbFit, loadGlb, snapshotGlb, VIEW_PRESETS } from "./model3d";
+import { layoutName, SMARTART_COLORS, SMARTART_STYLES, SmartArtDialog, SmartArtTextPane } from "./smartart";
+import { EquationDialog } from "./equation";
+import { SpellDialog, SpellHit, spellCheck } from "./spell";
+import { applyRefresh, QueriesPane, refreshSource } from "./queries";
+import { anchorAt, CONTROL_KINDS, controlActions, controlRect, FormControlDialog } from "./formControls";
 import { SlicerInsertDialog } from "./ViewDialogs";
 import { addThread, CommentsPane, deleteThread, editComment, notesToThreads, replyThread, resolveThread, threadAt } from "./comments";
 import { fillSeries, GotoDialog, GotoSpecialDialog, SeriesDialog, SpecialOptions, specialCells } from "./GotoTools";
@@ -153,10 +168,10 @@ import { CustomViewsDialog, addCustomView, deleteCustomView, showCustomView } fr
 import { DocPropsDialog, EnterMove, KindSheet, OptionsDialog, PicturePropsDialog, SymbolDialog, ZoomDialog } from "./ViewDialogs";
 import { newShape, SHAPE_COLORS, SHAPE_GROUPS } from "./shapes";
 import { autoFill, currentRegion, findAll, FindHit, hideCols, hideRows, looksLikeHeader, replaceIn, sortRange } from "./ops";
-import { loadImage, newXlsxDocument, pickExportPath, pickImagePath, pickSavePath, pickTextPath, readTextDocument, readXlsxDocument, saveTextFile, saveXlsxDocument } from "../../../api/document";
+import { loadImage, loadModel3d, newXlsxDocument, pickExportPath, pickImagePath, pickModelPath, pickSavePath, pickTextPath, readTextDocument, readXlsxDocument, saveTextFile, saveXlsxDocument } from "../../../api/document";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { DocumentInfo } from "../../../types/document";
-import { CellStyle, PageSetup, Range, ShapeSpec, SheetPicture, Workbook } from "../../../types/sheet";
+import { CellStyle, Connection, FormControl, PageSetup, Range, ShapeSpec, SheetPicture, VbaModule, Workbook } from "../../../types/sheet";
 import ViewerShell, { ViewerError, ViewerLoading } from "../ViewerShell";
 import { applyBorders, BorderKind, cellStyles, changeDecimals, NUMBER_FORMATS, SHEET_FONTS, SHEET_SIZES } from "./format";
 import { quoteSheet } from "./formula/parse";
@@ -208,7 +223,7 @@ import { CondEval } from "./conditional";
 import { buildChart, CHART_KINDS, chartRange, PALETTE, parseRef } from "./chart";
 import { addSparklines, sparklineMap, updateSparkGroup } from "./sparkline";
 import { dateFields, newPivotName, pivotAt, pivotSource, renderPivot, updatePivot } from "./pivot";
-import { MacroDialog, VbaViewer } from "./MacroDialog";
+import { MacroDialog, runnableSubs, VbaViewer } from "./MacroDialog";
 import { fireEvent, MacroRun, runImmediate, runMacro, withMacros } from "./vba";
 import { a1ToR1c1 } from "./vba/excel";
 import { addSubtotals, applyAdvancedFilter, consolidate, flashFill, hasAdvancedFilter, importRows, invalidCells, removeSubtotals, showAllData } from "./datatools";
@@ -1073,6 +1088,8 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
         return;
       case "F9":
         return stop(() => calcNow(e.shiftKey));
+      case "F7":
+        return stop(() => void runSpell());
       case "Delete":
       case "Backspace":
         return stop(() => {
@@ -1231,7 +1248,8 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   /** 매크로 사용 (보안 경고에서 콘텐츠 사용을 눌렀다) */
   const [macrosOn, setMacrosOn] = useState(false);
   const [macroBar, setMacroBar] = useState(() => !!initial.macros?.length);
-  const macroInput = () => ({ wb: ed.wb, active: ed.sheet, sel: { rg: clipRange(range, sheet), cell: sel.focus }, fileName: doc.name });
+  /** mods: 편집기에서 막 고친 모듈 (상태에 들어가기 전에 바로 실행할 때) */
+  const macroInput = (mods?: VbaModule[]) => ({ wb: mods ? withMacros(ed.wb, mods) : ed.wb, active: ed.sheet, sel: { rg: clipRange(range, sheet), cell: sel.focus }, fileName: doc.name });
   /** 매크로 결과를 한 번에 (Ctrl+Z 로 한 번에 되돌린다) */
   const applyMacro = (out: MacroRun | null, label: string) => {
     if (!out) return;
@@ -1249,13 +1267,13 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
       if (window.confirm(`${label}\n\n${out.error.message}${where}\n\n코드를 볼까요?`) && out.error.module) setVbaView({ module: out.error.module, line: out.error.line });
     }
   };
-  const runMacroNow = (name: string) => {
+  const runMacroNow = (name: string, mods?: VbaModule[]) => {
     if (!name) {
       setMacroDialog(true);
       return;
     }
     if (editing) commit();
-    applyMacro(runMacro(macroInput(), name), `매크로 '${name}' 실행 중 오류`);
+    applyMacro(runMacro(macroInput(mods), name), `매크로 '${name}' 실행 중 오류`);
   };
   /** 이벤트: Workbook_Open · Worksheet_Change · Worksheet_SelectionChange · Worksheet_Activate */
   const fire = (module: string | undefined, proc: string, target?: { s: number; rg: Range }) => {
@@ -1597,6 +1615,191 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
       sheets[k] = { ...sheets[k], ...fn(sheets[k]), picsEdited: true, dirty: true };
       return { ...book, sheets };
     });
+  // ───── 아이콘 · 3D 모델 · SmartArt · 수식 ─────
+  const [iconDlg, setIconDlg] = useState(false);
+  const [smartArtDlg, setSmartArtDlg] = useState<{ index?: number } | null>(null);
+  const [textPane, setTextPane] = useState<number | null>(null);
+  const [equationDlg, setEquationDlg] = useState<{ index?: number } | null>(null);
+  const newPicture = (pics: Workbook["sheets"][number]["pictures"], images: Record<string, string>) => {
+    const before = sheet.pictures?.length ?? 0;
+    ed.apply((book, sh) => {
+      const sheets = [...book.sheets];
+      sheets[sh] = { ...sheets[sh], pictures: [...(sheets[sh].pictures ?? []), ...(pics ?? [])], picsEdited: true, dirty: true };
+      return { ...book, sheets, images: { ...book.images, ...images } };
+    });
+    setSelectedPic(before);
+  };
+  const insertIcons = async (list: { svg: string; name: string }[]) => {
+    setIconDlg(false);
+    const at = sel.focus;
+    const pics: NonNullable<Workbook["sheets"][number]["pictures"]> = [];
+    const images: Record<string, string> = {};
+    const stamp = Date.now();
+    for (const [i, it] of list.entries()) {
+      try {
+        const png = await svgToPng(it.svg, 96, 96);
+        const key = `icon:${stamp}:${i}`;
+        images[`${key}.png`] = png;
+        images[`${key}.svg`] = svgDataUrl(it.svg);
+        pics.push({ image: `${key}.png`, svg: `${key}.svg`, from: [at.c, 8 + i * 100, at.r, 8], size: [96, 96], name: `그래픽 ${it.name}` });
+      } catch (e) {
+        setNotice(`아이콘을 넣지 못했어요: ${String(e)}`);
+      }
+    }
+    if (pics.length) newPicture(pics, images);
+    refocus();
+  };
+  const insertModel3d = async () => {
+    if (editing) commit();
+    const path = await pickModelPath();
+    if (!path) return;
+    try {
+      const url = await loadModel3d(path);
+      const g = loadGlb(url);
+      if (!g) throw new Error("모델에 그릴 메시가 없습니다");
+      const rot: [number, number, number] = [-20, 30, 0];
+      const png = snapshotGlb(g, rot, 200, 200);
+      if (!png) throw new Error("3D 그리기(WebGL)를 쓸 수 없습니다");
+      const key = `model3d:${Date.now()}`;
+      newPicture([{ image: `${key}.png`, from: [sel.focus.c, 0, sel.focus.r, 0], size: [200, 200], model3d: { glb: `${key}.glb`, rot, fit: glbFit(g), edited: true }, name: path.split(/[\\/]/).pop()?.replace(/\.glb$/i, "") }], { [`${key}.png`]: png, [`${key}.glb`]: url });
+    } catch (e) {
+      setNotice(`3D 모델을 넣지 못했어요: ${String(e)}`);
+    }
+    refocus();
+  };
+  const patchPicture = (i: number, patch: Partial<NonNullable<Workbook["sheets"][number]["pictures"]>[number]>, images?: Record<string, string>) =>
+    ed.apply((book, sh) => {
+      const sheets = [...book.sheets];
+      sheets[sh] = { ...sheets[sh], pictures: sheets[sh].pictures?.map((p, k) => (k === i ? { ...p, ...patch } : p)), picsEdited: true, dirty: true };
+      return { ...book, sheets, images: images ? { ...book.images, ...images } : book.images };
+    });
+  const rotateModel = (i: number, rot: [number, number, number]) => {
+    const p = sheet.pictures?.[i];
+    if (!p?.model3d) return;
+    const g = loadGlb(wb.images[p.model3d.glb]);
+    const png = g ? snapshotGlb(g, rot, p.size?.[0] ?? 200, p.size?.[1] ?? 200) : null;
+    const key = `model3d:${Date.now()}.png`;
+    patchPicture(i, { model3d: { ...p.model3d, rot, fit: p.model3d.fit ?? (g ? glbFit(g) : undefined), edited: true }, ...(png ? { image: key } : {}) }, png ? { [key]: png } : undefined);
+  };
+  // ───── 쿼리 및 연결 ─────
+  const [queriesOpen, setQueriesOpen] = useState(false);
+  const refreshConnection = async (c: Connection): Promise<boolean> => {
+    const src = refreshSource(wb, c);
+    if (!src) return false;
+    try {
+      const doc = await readTextDocument(src.path);
+      const rows = parseDelimited(doc.text, src.delimiter).filter((r) => r.some((x) => x !== ""));
+      ed.apply((book) => applyRefresh(book, c, rows, src.headers));
+      return true;
+    } catch (e) {
+      setNotice(`'${c.name}' 을(를) 새로 고치지 못했어요: ${String(e)}`);
+      return false;
+    }
+  };
+  const refreshAll = async () => {
+    for (const c of wb.connections ?? []) if (refreshSource(wb, c)) await refreshConnection(c);
+    refreshPivots(true);
+    calcNow();
+  };
+  // ───── 맞춤법 검사 ─────
+  const [spell, setSpell] = useState<{ hits: SpellHit[]; languages: string[] } | null>(null);
+  const runSpell = async () => {
+    if (editing) commit();
+    const rg = clipRange(range, sheet);
+    const multi = rg.r1 !== rg.r2 || rg.c1 !== rg.c2;
+    const cells: { r: number; c: number; text: string }[] = [];
+    for (const row of sheet.rows) {
+      if (multi && (row.index < rg.r1 || row.index > rg.r2)) continue;
+      for (const c of row.cells) {
+        if (multi && (c.col < rg.c1 || c.col > rg.c2)) continue;
+        if (c.formula || c.value.t !== "text" || !c.value.v.trim()) continue;
+        cells.push({ r: row.index, c: c.col, text: c.value.v });
+      }
+    }
+    const res = await spellCheck(cells.map((x) => x.text));
+    const hits: SpellHit[] = cells.flatMap((x, i) => res.issues[i].map((issue) => ({ ...x, issue })));
+    setSpell({ hits, languages: res.languages });
+    if (hits[0]) ed.setSel({ anchor: { r: hits[0].r, c: hits[0].c }, focus: { r: hits[0].r, c: hits[0].c } });
+  };
+  const spellReplace = (h: SpellHit, to: string, all: boolean) => {
+    const targets = all ? (spell?.hits ?? []).filter((x) => x.issue.word === h.issue.word) : [h];
+    const done = new Set<string>();
+    ed.apply((book, sh) => {
+      let b = book;
+      for (const t of targets) {
+        const key = `${t.r}:${t.c}`;
+        if (done.has(key) && !all) continue;
+        done.add(key);
+        const cur = getCell(b.sheets[sh], t.r, t.c)?.value;
+        if (!cur || cur.t !== "text") continue;
+        const text = all ? cur.v.split(h.issue.word).join(to) : cur.v.slice(0, t.issue.start) + to + cur.v.slice(t.issue.start + t.issue.len);
+        if (text !== cur.v) b = setInput(b, sh, t.r, t.c, text);
+      }
+      return b;
+    });
+  };
+  // ───── 양식 컨트롤 ─────
+  const [designMode, setDesignMode] = useState(false);
+  const [selControl, setSelControl] = useState<number | null>(null);
+  const [controlDlg, setControlDlg] = useState<number | null>(null);
+  const setControls = (fn: (list: FormControl[]) => FormControl[], book?: Workbook) =>
+    ed.apply((b0, sh) => {
+      const b = book ?? b0;
+      const sheets = [...b.sheets];
+      sheets[sh] = { ...sheets[sh], controls: fn(sheets[sh].controls ?? []), controlsEdited: true, dirty: true };
+      return { ...b, sheets };
+    });
+  const actControl = (k: number, input: { checked?: boolean; sel?: number; val?: number }) => {
+    const acts = controlActions(wb, s, k, input, geo.cols, geo.rows);
+    ed.apply((book, sh) => {
+      let b = book;
+      for (const a of acts) if (a.link) b = setInput(b, a.link.s, a.link.r, a.link.c, a.link.value);
+      const sheets = [...b.sheets];
+      sheets[sh] = { ...sheets[sh], controls: sheets[sh].controls?.map((c, i) => { const a = acts.find((x) => x.k === i); return a ? { ...c, ...(a.checked !== undefined ? { checked: a.checked } : {}), ...(a.sel !== undefined ? { sel: a.sel } : {}), ...(a.val !== undefined ? { val: a.val } : {}) } : c; }), controlsEdited: true, dirty: true };
+      return { ...b, sheets };
+    });
+    const c = sheet.controls?.[k];
+    if (c) queueChangeRef.current?.(s, { r1: 0, c1: 0, r2: 0, c2: 0 });
+  };
+  const controlMacro = (k: number) => {
+    const name = sheet.controls?.[k]?.macro?.replace(/^.*!/, "");
+    if (!name) return;
+    if (!wb.macros?.length) {
+      setNotice(`매크로 '${name}'을(를) 실행할 수 없습니다. 이 통합 문서에 매크로가 없습니다.`);
+      return;
+    }
+    if (!macrosOn) {
+      if (!window.confirm("이 통합 문서의 매크로를 사용하도록 설정할까요? (보안 경고의 [콘텐츠 사용]과 같습니다)")) return;
+      setMacrosOn(true);
+      setMacroBar(false);
+    }
+    runMacroNow(name);
+  };
+  const moveControl = (k: number, dx: number, dy: number) => {
+    const c = sheet.controls?.[k];
+    if (!c) return;
+    const r = controlRect(c, geo.cols, geo.rows);
+    const x = r.l + dx / zoom;
+    const y = r.t + dy / zoom;
+    setControls((list) => list.map((x0, i) => (i === k ? { ...x0, from: anchorAt(x, y, geo.cols, geo.rows), to: anchorAt(x + r.w, y + r.h, geo.cols, geo.rows) } : x0)));
+  };
+  const insertControl = (kind: string) => {
+    if (editing) commit();
+    const def = CONTROL_KINDS.find((x) => x.kind === kind)!;
+    const x = geo.cols[sel.focus.c] + 4;
+    const y = geo.rows[sel.focus.r] + 4;
+    const c: FormControl = { kind, from: anchorAt(x, y, geo.cols, geo.rows), to: anchorAt(x + def.size[0], y + def.size[1], geo.cols, geo.rows), text: def.text, ...(kind === "Scroll" ? { min: 0, max: 100, val: 0, inc: 1, page: 10 } : kind === "Spin" ? { min: 0, max: 100, val: 0, inc: 1 } : {}) };
+    const k = sheet.controls?.length ?? 0;
+    setControls((list) => [...list, c]);
+    setDesignMode(true);
+    setSelControl(k);
+    if (kind === "Button" || kind === "Drop" || kind === "List") setControlDlg(k);
+  };
+  const editObject = (i: number) => {
+    const p = sheet.pictures?.[i];
+    if (p?.smartart) setTextPane(i);
+    else if (p?.shape?.mathml) setEquationDlg({ index: i });
+  };
   const deletePicture = (i: number) => {
     const sl = sheet.pictures?.[i]?.slicer;
     if (sl) {
@@ -2782,6 +2985,9 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
           name: "일러스트레이션",
           items: [
             { label: "그림", icon: <ImagePlus size={20} />, big: true, run: insertPicture, title: "그림 넣기 (PNG · JPG · GIF · BMP)" },
+            { label: "아이콘", icon: <Sparkles size={20} />, big: true, run: () => setIconDlg(true), title: "아이콘 넣기 (SVG)" },
+            { label: "3D 모델", icon: <Box size={20} />, big: true, run: insertModel3d, title: "3D 모델 넣기 (GLB) · 끌어서 돌리기" },
+            { label: "SmartArt", icon: <Network size={20} />, big: true, run: () => setSmartArtDlg({}), title: "정보를 시각적으로 나타내는 SmartArt 그래픽" },
             {
               label: "도형",
               icon: <Shapes size={20} />,
@@ -2811,6 +3017,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
           items: [
             { label: "함수", icon: <FunctionSquare size={20} />, big: true, run: () => setFnDialog({}), title: "함수 삽입 (Shift+F3)" },
             { label: "기호", icon: <Omega size={20} />, big: true, run: () => setSymbolDlg(true), title: "특수 문자 넣기" },
+            { label: "수식", icon: <Sigma size={20} />, big: true, run: () => setEquationDlg({}), title: "수식 넣기 (수식 편집기)" },
           ],
         },
       ],
@@ -3002,7 +3209,10 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
         },
         {
           name: "쿼리 및 연결",
-          items: [{ label: "모두 새로 고침", icon: <RefreshCw size={20} />, big: true, run: () => (refreshPivots(true), calcNow()), title: "피벗 테이블 · 수식을 모두 새로 고침 (Ctrl+Alt+F5)" }],
+          items: [
+            { label: "모두 새로 고침", icon: <RefreshCw size={20} />, big: true, run: () => void refreshAll(), title: "쿼리 · 연결 · 피벗 테이블 · 수식을 모두 새로 고침 (Ctrl+Alt+F5)" },
+            { label: "쿼리 및 연결", icon: <Database size={20} />, big: true, on: queriesOpen, run: () => setQueriesOpen((v) => !v), title: "Power Query 쿼리와 데이터 연결 보기 · 새로 고침" },
+          ],
         },
         {
           name: "정렬 및 필터",
@@ -3139,6 +3349,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
         {
           name: "언어 교정 · 접근성",
           items: [
+            { label: "맞춤법 검사", icon: <SpellCheck size={20} />, big: true, run: () => void runSpell(), title: "맞춤법 검사 (F7)" },
             { label: "통합 문서 통계", icon: <ChartNoAxesColumn size={20} />, big: true, run: () => setStatsDlg(true) },
             { label: "접근성 검사", icon: <Accessibility size={20} />, big: true, on: a11yOpen, run: () => setA11yOpen((v) => !v) },
           ],
@@ -3204,6 +3415,16 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
     {
       name: "개발 도구",
       groups: [
+        {
+          name: "컨트롤",
+          items: [
+            { label: "삽입", icon: <SquarePlus size={20} />, big: true, menu: [{ label: "양식 컨트롤", disabled: true }, ...CONTROL_KINDS.map((k) => ({ label: k.label, run: () => insertControl(k.kind) }))] },
+            { label: "디자인 모드", icon: <PencilRuler size={20} />, big: true, on: designMode, run: () => (setDesignMode((v) => !v), setSelControl(null)), title: "컨트롤을 고르고 옮기기 (끄면 누르면 동작)" },
+            { label: "속성", icon: <SlidersHorizontal size={15} />, disabled: selControl === null, run: () => selControl !== null && setControlDlg(selControl), title: "컨트롤 서식" },
+            { label: "코드 보기", icon: <FileCode size={15} />, disabled: selControl === null || !sheet.controls?.[selControl]?.macro, run: () => { const m = selControl !== null ? sheet.controls?.[selControl]?.macro : undefined; const mod = wb.macros?.find((x) => new RegExp(`\\bsub\\s+${m}\\b`, "i").test(x.code)); if (mod) setVbaView({ module: mod.name, proc: m }); } },
+            { label: "컨트롤 삭제", icon: <Eraser size={15} />, disabled: selControl === null, run: () => { const k = selControl; if (k === null) return; setControls((list) => list.filter((_, i) => i !== k)); setSelControl(null); } },
+          ],
+        },
         {
           name: "코드",
           items: [
@@ -3300,6 +3521,64 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   }
   const selectedSlicer = selectedPicture?.slicer ? sheet.slicers?.find((x) => x.name === selectedPicture.slicer) : undefined;
   const selectedTimeline = selectedPicture?.timeline ? sheet.timelines?.find((x) => x.name === selectedPicture.timeline) : undefined;
+  const selArt = selectedPicture?.smartart;
+  const selModel = selectedPicture?.model3d;
+  const selSvg = selectedPicture?.svg;
+  if (selArt && selectedPic !== null) {
+    const k = selectedPic;
+    const setArt = (patch: Partial<typeof selArt>) => patchPicture(k, { smartart: { ...selArt, ...patch, shapes: [], edited: true } });
+    ribbonTabs.push({
+      name: "SmartArt 디자인",
+      contextual: true,
+      groups: [
+        {
+          name: "그래픽 만들기",
+          items: [
+            { label: "텍스트 창", icon: <TextCursorInput size={20} />, big: true, run: () => setTextPane(k) },
+            { label: "도형 추가", icon: <Plus size={20} />, big: true, run: () => setArt({ nodes: [...selArt.nodes, { text: "", level: selArt.nodes[selArt.nodes.length - 1]?.level ?? 0 }] }) },
+            { label: "도형 삭제", icon: <Minus size={20} />, big: true, disabled: selArt.nodes.length <= 1, run: () => setArt({ nodes: selArt.nodes.slice(0, -1) }) },
+          ],
+        },
+        {
+          name: "레이아웃",
+          items: [{ label: layoutName(selArt), icon: <Network size={20} />, big: true, run: () => setSmartArtDlg({ index: k }), title: "레이아웃 변경" }],
+        },
+        {
+          name: "SmartArt 스타일",
+          items: [
+            { label: "색 변경", icon: <Palette size={20} />, big: true, menu: SMARTART_COLORS.map((c) => ({ label: c.label, on: (selArt.colors ?? "").endsWith(c.id), run: () => setArt({ colors: `urn:microsoft.com/office/officeart/2005/8/colors/${c.id}` }) })) },
+            { label: "스타일", icon: <Paintbrush size={20} />, big: true, menu: SMARTART_STYLES.map((st) => ({ label: st.label, on: (selArt.style ?? "simple1").endsWith(st.id), run: () => setArt({ style: `urn:microsoft.com/office/officeart/2005/8/quickstyle/${st.id}` }) })) },
+          ],
+        },
+        { name: "원래대로", items: [{ label: "그래픽 원래대로", icon: <RotateCcw size={20} />, big: true, run: () => setArt({ colors: undefined, style: undefined }) }] },
+      ],
+    });
+  } else if (selModel && selectedPic !== null) {
+    const k = selectedPic;
+    ribbonTabs.push({
+      name: "3D 모델",
+      contextual: true,
+      groups: [
+        { name: "3D 모델 보기", items: VIEW_PRESETS.map((v) => ({ label: v.label, icon: <Box size={15} />, run: () => rotateModel(k, v.rot) })) },
+        { name: "조정", items: [{ label: "3D 모델 원래대로", icon: <RotateCcw size={20} />, big: true, run: () => rotateModel(k, [0, 0, 0]) }] },
+      ],
+    });
+  } else if (selSvg && selectedPic !== null) {
+    const k = selectedPic;
+    const pic = selectedPicture!;
+    const fillWith = async (color: string) => {
+      const svg = recolorSvg(wb.images[selSvg], color);
+      const text = decodeURIComponent(escape(atob(svg.slice(svg.indexOf(",") + 1))));
+      const png = await svgToPng(text, pic.size?.[0] ?? 96, pic.size?.[1] ?? 96);
+      const key = `icon:${Date.now()}`;
+      patchPicture(k, { svg: `${key}.svg`, image: `${key}.png`, raw: undefined }, { [`${key}.svg`]: svg, [`${key}.png`]: png });
+    };
+    ribbonTabs.push({
+      name: "그래픽 형식",
+      contextual: true,
+      groups: [{ name: "그래픽 스타일", items: [{ label: "그래픽 채우기", icon: <PaintBucket size={20} />, big: true, menu: SHAPE_COLORS.map((c) => ({ label: c.label, icon: <span className="xr__swatch" style={{ background: c.v }} />, run: () => void fillWith(c.v) })) }] }],
+    });
+  }
   if (selectedTimeline) {
     const tl = selectedTimeline;
     const setTl = (patch: Partial<typeof tl>) => ed.apply((book, sh) => updateSheet(book, sh, (x) => ({ ...x, timelines: x.timelines?.map((y) => (y.name === tl.name ? { ...y, ...patch } : y)), timelinesEdited: true, dirty: true })));
@@ -3742,6 +4021,9 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
                     if (tl) ed.apply((book) => pickTimeline(book, tl, range));
                   }}
                   onTimelineLevel={(name, level) => ed.apply((book, sh) => setTimelineLevel(book, sh, name, level))}
+                  onObjectEdit={editObject}
+                  controls={{ design: designMode, selected: selControl, onAct: actControl, onMacro: controlMacro, onSelect: (k) => (setSelControl(k), setSelectedPic(null)), onMove: moveControl }}
+                  onModelRotate={(i, rot, done) => done && rotateModel(i, rot)}
                   extraSel={extraSel}
                   onSelectAdd={() => {
                     addingSel.current = true;
@@ -4147,6 +4429,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
             onClose={() => setWatchOpen(false)}
           />
         )}
+        {queriesOpen && <QueriesPane wb={wb} onClose={() => setQueriesOpen(false)} onRefresh={(c) => void refreshConnection(c)} onRefreshAll={() => void refreshAll()} />}
         {panelPivot && (
           <PivotPanel
             wb={wb}
@@ -5069,6 +5352,64 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
             onClose={() => (setErrorDialog(null), refocus())}
           />
         )}
+        {spell && (
+          <SpellDialog
+            hits={spell.hits}
+            languages={spell.languages}
+            onGo={(h) => ed.setSel({ anchor: { r: h.r, c: h.c }, focus: { r: h.r, c: h.c } })}
+            onReplace={spellReplace}
+            onClose={() => (setSpell(null), refocus())}
+          />
+        )}
+        {controlDlg !== null && sheet.controls?.[controlDlg] && (
+          <FormControlDialog
+            control={sheet.controls[controlDlg]}
+            macros={(wb.macros ?? []).flatMap((m) => runnableSubs(m.code).map((p) => (m.kind === "standard" ? p : `${m.name}.${p}`)))}
+            onClose={() => (setControlDlg(null), refocus())}
+            onApply={(c) => {
+              const k = controlDlg;
+              setControlDlg(null);
+              setControls((list) => list.map((x, i) => (i === k ? c : x)));
+              refocus();
+            }}
+          />
+        )}
+        {iconDlg && <IconDialog onClose={() => (setIconDlg(false), refocus())} onInsert={insertIcons} />}
+        {smartArtDlg && (
+          <SmartArtDialog
+            wb={wb}
+            current={smartArtDlg.index !== undefined ? sheet.pictures?.[smartArtDlg.index]?.smartart : undefined}
+            onClose={() => (setSmartArtDlg(null), refocus())}
+            onApply={(art) => {
+              const k = smartArtDlg.index;
+              setSmartArtDlg(null);
+              if (k !== undefined) patchPicture(k, { smartart: art });
+              else {
+                newPicture([{ image: "", from: [sel.focus.c, 0, sel.focus.r, 0], size: [400, 260], smartart: art }], {});
+                setTextPane(sheet.pictures?.length ?? 0);
+              }
+              refocus();
+            }}
+          />
+        )}
+        {textPane !== null && sheet.pictures?.[textPane]?.smartart && (
+          <SmartArtTextPane art={sheet.pictures[textPane].smartart!} onClose={() => (setTextPane(null), refocus())} onChange={(nodes) => patchPicture(textPane, { smartart: { ...sheet.pictures![textPane].smartart!, nodes, shapes: [], edited: true } })} />
+        )}
+        {equationDlg && (
+          <EquationDialog
+            initial={equationDlg.index !== undefined ? sheet.pictures?.[equationDlg.index]?.shape?.text : undefined}
+            onClose={() => (setEquationDlg(null), refocus())}
+            onApply={(eq) => {
+              const k = equationDlg.index;
+              setEquationDlg(null);
+              const w = Math.min(600, Math.max(80, eq.script.length * 9));
+              const shape = { prst: "rect", textBox: true, mathml: eq.mathml, omml: eq.omml, text: eq.script, fontSize: 14, edited: true };
+              if (k !== undefined) patchPicture(k, { shape: { ...sheet.pictures![k].shape!, ...shape } });
+              else newPicture([{ image: "", from: [sel.focus.c, 4, sel.focus.r, 4], size: [w, 48], shape, name: "수식" }], {});
+              refocus();
+            }}
+          />
+        )}
         {macroDialog && (
           <MacroDialog
             modules={wb.macros ?? []}
@@ -5123,7 +5464,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
             }}
             onChange={(mods) => ed.apply((book) => withMacros(book, mods))}
             onRun={runMacroNow}
-            onImmediate={(line) => applyMacro(runImmediate(macroInput(), line), "직접 실행 창 오류")}
+            onImmediate={(line, mods) => applyMacro(runImmediate(macroInput(mods), line), "직접 실행 창 오류")}
           />
         )}
         {nameDialog && (

@@ -40,6 +40,24 @@ export interface Workbook {
   /** 사용자 지정 보기 */
   customViews?: CustomView[];
   customViewsEdited?: boolean;
+  /** 데이터 연결 · Power Query */
+  connections?: Connection[];
+  queries?: { name: string; formula: string }[];
+}
+
+export interface Connection {
+  id: number;
+  name: string;
+  description?: string;
+  /** 1 ODBC · 4 웹 · 5 OLE DB · 6 텍스트 */
+  kind: number;
+  connection?: string;
+  command?: string;
+  sourceFile?: string;
+  delimiter?: string;
+  url?: string;
+  refreshOnLoad?: boolean;
+  mashup?: boolean;
 }
 
 export interface CustomView {
@@ -70,6 +88,8 @@ export interface DefinedName {
   name: string;
   value: string;
   sheet?: number;
+  /** 이름 관리자에 안 보이는 이름 */
+  hidden?: boolean;
 }
 
 export interface Sheet {
@@ -163,6 +183,34 @@ export interface Sheet {
   customViewsEdited?: boolean;
   timelines?: SheetTimeline[];
   timelinesEdited?: boolean;
+  /** 범위에 붙은 쿼리 표 (이름 = 시트 범위 이름) */
+  queryTables?: { name: string; connectionId: number }[];
+  /** 양식 컨트롤 */
+  controls?: FormControl[];
+  controlsEdited?: boolean;
+}
+
+/** 양식 컨트롤 (단추 · 확인란 · 옵션 단추 · 콤보 상자 · 목록 상자 · 스크롤 막대 · 스핀 단추 · 레이블 · 그룹 상자) */
+export interface FormControl {
+  /** Button · Checkbox · Radio · Drop · List · Scroll · Spin · Label · GBox · Edit */
+  kind: string;
+  from: [number, number, number, number];
+  to: [number, number, number, number];
+  text?: string;
+  macro?: string;
+  link?: string;
+  range?: string;
+  checked?: number;
+  sel?: number;
+  min?: number;
+  max?: number;
+  val?: number;
+  inc?: number;
+  page?: number;
+  horiz?: boolean;
+  firstButton?: boolean;
+  dropLines?: number;
+  shapeId?: number;
 }
 
 export interface PivotTable {
@@ -253,6 +301,8 @@ export interface SheetTable {
   filter?: boolean;
   /** 원본 표 부분 경로 (새 표는 없음) */
   raw?: string;
+  /** 쿼리 표: 데이터 연결 번호 */
+  connectionId?: number;
   /** 표 필터 (열 번호는 표 안에서 0부터) · 고쳤다 (저장할 때 autoFilter 를 새로 쓴다) */
   filterColumns?: FilterColumn[];
   filtersEdited?: boolean;
@@ -419,6 +469,10 @@ export interface SheetPicture {
   slicer?: string;
   /** 시간 표시 막대 (Sheet.timelines 의 이름) */
   timeline?: string;
+  /** SVG 그림 (images 열쇠, image 는 PNG 대체 그림) */
+  svg?: string;
+  model3d?: Model3d;
+  smartart?: SmartArt;
   /** 그리지 못하는 원본 요소 (그룹 · OLE): 차례만 지킨다 */
   opaque?: boolean;
   /** 대체 텍스트 · 이름 */
@@ -426,8 +480,45 @@ export interface SheetPicture {
   name?: string;
 }
 
+export interface Model3d {
+  /** GLB data URL 열쇠 */
+  glb: string;
+  /** 회전 (도) x · y · z */
+  rot: [number, number, number];
+  /** 모델 단위 → 미터 · 가운데 */
+  fit?: [number, number, number, number];
+  edited?: boolean;
+}
+
+export interface SmartNode {
+  text: string;
+  level: number;
+}
+
+export interface GroupShape {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  shape: ShapeSpec;
+}
+
+export interface SmartArt {
+  layout: string;
+  category?: string;
+  style?: string;
+  colors?: string;
+  nodes: SmartNode[];
+  /** Excel 이 그려 둔 도형 (틀 비율) */
+  shapes?: GroupShape[];
+  edited?: boolean;
+}
+
 export interface ShapeSpec {
   prst: string;
+  /** 수식: 그리기용 MathML · 저장용 OMML */
+  mathml?: string;
+  omml?: string;
   textBox?: boolean;
   connector?: boolean;
   fill?: string;

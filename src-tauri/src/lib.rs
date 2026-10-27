@@ -3,6 +3,7 @@ mod formats;
 mod images;
 mod model;
 mod packages;
+mod spell;
 mod text;
 mod workbook;
 
@@ -209,6 +210,36 @@ async fn load_image(path: PathBuf) -> Result<LoadedImage, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// 맞춤법 검사 (Windows 맞춤법 검사기)
+#[tauri::command]
+async fn spell_check(texts: Vec<String>) -> Result<spell::SpellResult, String> {
+    tauri::async_runtime::spawn_blocking(move || spell::check(&texts)).await.map_err(|e| e.to_string())
+}
+
+/// 사용자 사전에 낱말 더하기
+#[tauri::command]
+async fn spell_add(word: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || spell::add_word(&word)).await.map_err(|e| e.to_string())
+}
+
+/// 3D 모델 (GLB) 파일 → data URL (화면 쪽이 그리고, 저장할 때 그대로 넣는다)
+#[tauri::command]
+async fn load_model3d(path: PathBuf) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = std::fs::read(&path).map_err(|e| format!("3D 모델을 열 수 없습니다: {e}"))?;
+        if bytes.len() < 12 || &bytes[..4] != b"glTF" {
+            return Err("GLB (glTF 2.0 바이너리) 3D 모델만 넣을 수 있습니다.".into());
+        }
+        if bytes.len() > 64 * 1024 * 1024 {
+            return Err("64MB 보다 큰 3D 모델은 넣을 수 없습니다.".into());
+        }
+        use base64::Engine;
+        Ok(format!("data:model/gltf-binary;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 그림은 JSON에 싣지 않고 omnidoc:// 주소로 따로 내준다 (그림 많은 문서도 빨리 열리게)
 fn with_image_urls(mut doc: model::FlowDocument) -> model::FlowDocument {
     images::externalize(&mut doc);
@@ -254,7 +285,10 @@ pub fn run() {
             new_xlsx_document,
             save_xlsx_document,
             save_text_file,
-            load_image
+            load_image,
+            load_model3d,
+            spell_check,
+            spell_add
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

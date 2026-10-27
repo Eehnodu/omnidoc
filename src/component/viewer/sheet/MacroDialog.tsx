@@ -80,7 +80,7 @@ function procAt(code: string, line: number): string | null {
 }
 
 /** 개발 도구 › Visual Basic (Alt+F11): 프로젝트 탐색기 + 코드 창 (편집) + 직접 실행 창 */
-export function VbaViewer({ modules, initial, output, onClose, onChange, onRun, onImmediate }: { modules: VbaModule[]; initial?: { module: string; proc?: string; line?: number }; output: string[]; onClose: () => void; onChange: (mods: VbaModule[]) => void; onRun: (name: string) => void; onImmediate: (line: string) => void }) {
+export function VbaViewer({ modules, initial, output, onClose, onChange, onRun, onImmediate }: { modules: VbaModule[]; initial?: { module: string; proc?: string; line?: number }; output: string[]; onClose: () => void; onChange: (mods: VbaModule[]) => void; onRun: (name: string, mods?: VbaModule[]) => void; onImmediate: (line: string, mods?: VbaModule[]) => void }) {
   const [mods, setMods] = useState(modules);
   const [cur, setCur] = useState(() => mods.find((m) => m.name === initial?.module)?.name ?? mods.find((m) => m.kind === "standard")?.name ?? mods[0]?.name);
   const [dirty, setDirty] = useState(false);
@@ -110,6 +110,11 @@ export function VbaViewer({ modules, initial, output, onClose, onChange, onRun, 
   useEffect(() => {
     outRef.current?.scrollTo(0, outRef.current.scrollHeight);
   }, [output]);
+  // 통합 문서 쪽에서 모듈이 바뀌면 (새 프로젝트의 문서 모듈 등) 고치는 중이 아닐 때 따른다
+  useEffect(() => {
+    if (!dirty) setMods(modules);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modules]);
   const edit = (code: string) => {
     setMods((list) => list.map((m) => (m.name === cur ? { ...m, code, procs: undefined, edited: true } : m)));
     setDirty(true);
@@ -123,8 +128,8 @@ export function VbaViewer({ modules, initial, output, onClose, onChange, onRun, 
     const el = area.current;
     const line = el && mod ? mod.code.slice(0, el.selectionStart).split("\n").length - 1 : 0;
     const name = mod ? procAt(mod.code, line) : null;
-    commit();
-    if (name && mod) onRun(`${mod.name}.${name}`);
+    const now = commit();
+    if (name && mod) onRun(`${mod.name}.${name}`, now);
     else onRun("");
   };
   const addModule = (kind: "standard" | "class") => {
@@ -248,8 +253,7 @@ export function VbaViewer({ modules, initial, output, onClose, onChange, onRun, 
               onKeyDown={(e) => {
                 if (e.key === "Enter" && cmd.trim()) {
                   e.stopPropagation();
-                  commit();
-                  onImmediate(cmd);
+                  onImmediate(cmd, commit());
                   setCmd("");
                 }
               }}

@@ -80,6 +80,55 @@ pub struct Workbook {
     pub custom_views_edited: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timeline_caches: Vec<TimelineCache>,
+    /// 데이터 연결 (connections.xml)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<Connection>,
+    /// Power Query 쿼리 (DataMashup 의 M 수식)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queries: Vec<Query>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Connection {
+    pub id: u32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// 1 ODBC · 5 OLE DB · 6 텍스트 · 4 웹 …
+    #[serde(default)]
+    pub kind: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// 텍스트 파일 원본 · 구분 기호
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub refresh_on_load: bool,
+    /// Power Query 연결 (Microsoft.Mashup)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mashup: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryTableRef {
+    pub name: String,
+    pub connection_id: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Query {
+    pub name: String,
+    /// M 수식 (let … in …)
+    pub formula: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +140,9 @@ pub struct DefinedName {
     /// 이 시트에서만 쓰는 이름 (시트 번호)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet: Option<usize>,
+    /// 이름 관리자에 안 보이는 이름 (ExternalData_1 · 슬라이서 캐시 등)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -259,6 +311,14 @@ pub struct Sheet {
     pub custom_views: Vec<SheetCustomView>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub custom_views_edited: bool,
+    /// 범위에 붙은 쿼리 표 (이름 = 시트 범위 이름, 데이터 연결 번호)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub query_tables: Vec<QueryTableRef>,
+    /// 양식 컨트롤 (단추 · 확인란 · 옵션 단추 · 콤보 상자 · 목록 상자 · 스크롤 막대 · 스핀 단추 · 레이블 · 그룹 상자)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<FormControl>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub controls_edited: bool,
     /// 시간 표시 막대
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub timelines: Vec<SheetTimeline>,
@@ -368,6 +428,56 @@ pub struct SlicerCache {
     pub pivot_table: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+}
+
+/// 양식 컨트롤 (VML x:ClientData)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormControl {
+    /// Button · Checkbox · Radio · Drop · List · Scroll · Spin · Label · GBox · Edit
+    pub kind: String,
+    /// [열, 열 안 px, 행, 행 안 px]
+    pub from: [f64; 4],
+    pub to: [f64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// 지정한 매크로 (FmlaMacro)
+    #[serde(default, rename = "macro", skip_serializing_if = "Option::is_none")]
+    pub macro_name: Option<String>,
+    /// 셀 연결 (FmlaLink) · 입력 범위 (FmlaRange)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// 확인란 · 옵션 단추: 0 꺼짐 · 1 켜짐 · 2 혼합
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub checked: u32,
+    /// 콤보 · 목록: 고른 항목 (1부터, 0 없음)
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub sel: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub val: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inc: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<i64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub horiz: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub first_button: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_lines: Option<u32>,
+    /// VML 모양 번호 (_x0000_s1025 → 1025)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_id: Option<u32>,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// 시간 표시 막대 캐시 (파일에서 읽은 것)
@@ -695,6 +805,9 @@ pub struct SheetTable {
     /// 필터 단추
     #[serde(default, skip_serializing_if = "is_false")]
     pub filter: bool,
+    /// 쿼리 표: 데이터 연결 번호 (queryTable connectionId)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_id: Option<u32>,
     /// 원본 표 부분 경로 (새 표는 없음)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
@@ -1145,6 +1258,15 @@ pub struct SheetPicture {
     /// 시간 표시 막대 (Sheet.timelines 의 이름)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<String>,
+    /// SVG 그림 (Workbook.images 열쇠, image 는 PNG 대체 그림)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg: Option<String>,
+    /// 3D 모델
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model3d: Option<Model3d>,
+    /// SmartArt
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smartart: Option<SmartArt>,
     /// 그리지 못하는 원본 요소 (그룹 · OLE 개체 등): 차례만 지키고 그대로 옮긴다
     #[serde(default, skip_serializing_if = "is_false")]
     pub opaque: bool,
@@ -1156,11 +1278,74 @@ pub struct SheetPicture {
     pub name: Option<String>,
 }
 
+/// 3D 모델 (GLB)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Model3d {
+    /// GLB (Workbook.images 열쇠, data URL)
+    pub glb: String,
+    /// 회전 (도): x · y · z
+    #[serde(default)]
+    pub rot: [f64; 3],
+    /// 모델 단위 → 미터 · 가운데 (모델 단위): 새로 넣을 때 화면 쪽이 잰다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edited: bool,
+}
+
+/// SmartArt: 레이아웃 · 글 목록 · (그려 둔) 도형들
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartArt {
+    /// 레이아웃 uniqueId (urn:microsoft.com/office/officeart/2005/8/layout/default)
+    pub layout: String,
+    /// 레이아웃 범주 (list · process · cycle · hierarchy · relationship · matrix · pyramid …)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<String>,
+    #[serde(default)]
+    pub nodes: Vec<SmartNode>,
+    /// Excel 이 그려 둔 도형 (틀 안 비율 0~1)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<GroupShape>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub edited: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartNode {
+    pub text: String,
+    /// 0 부터 (들여쓰기 수준)
+    #[serde(default)]
+    pub level: u32,
+}
+
+/// 묶음 안 도형 (틀에 대한 비율)
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupShape {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub shape: ShapeSpec,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeSpec {
     /// 미리 정한 모양 (rect · roundRect · ellipse · triangle · rightArrow · line · straightConnector1 …)
     pub prst: String,
+    /// 수식 (Office Math): 그리기용 MathML · 저장용 OMML (m:oMathPara)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mathml: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omml: Option<String>,
     /// 텍스트 상자
     #[serde(default, skip_serializing_if = "is_false")]
     pub text_box: bool,

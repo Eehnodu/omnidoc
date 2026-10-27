@@ -1141,3 +1141,121 @@
   background: transparent;
   font-size: 16px;
 }
+
+/* SmartArt · 3D 모델 · 수식 */
+.sg-smartart {
+  position: absolute;
+  z-index: 4;
+  cursor: move;
+}
+
+.sg-smartart__text {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 2px 4px;
+  font-family: "맑은 고딕", "Malgun Gothic", sans-serif;
+  line-height: 1.15;
+  text-align: center;
+  white-space: pre-wrap;
+  pointer-events: none;
+}
+
+.sg-model3d {
+  z-index: 4;
+  cursor: grab;
+}
+
+.sg-shape__math math {
+  font-size: 1.25em;
+}
+
+/* 양식 컨트롤 */
+.sg-ctl {
+  position: absolute;
+  z-index: 6;
+  box-sizing: border-box;
+  margin: 0;
+  color: #000000;
+  font: 11px "맑은 고딕", "Malgun Gothic", sans-serif;
+}
+
+.sg-ctl--button {
+  border: 1px solid #8a8a8a;
+  border-radius: 2px;
+  background: linear-gradient(#fbfbfb, #e3e3e3);
+  cursor: pointer;
+}
+
+.sg-ctl--button:active {
+  background: #d6d6d6;
+}
+
+.sg-ctl--checkbox,
+.sg-ctl--radio {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.sg-ctl--drop,
+.sg-ctl--list {
+  border: 1px solid #a0a0a0;
+  background: #ffffff;
+}
+
+.sg-ctl--scroll.is-vertical {
+  writing-mode: vertical-lr;
+  direction: rtl;
+}
+
+.sg-ctl--spin {
+  display: flex;
+  flex-direction: column;
+}
+
+.sg-ctl--spin button {
+  flex: 1;
+  padding: 0;
+  border: 1px solid #a0a0a0;
+  background: #f0f0f0;
+  font-size: 7px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sg-ctl--gbox {
+  z-index: 5;
+  padding: 0 6px;
+  border: 1px solid #a0a0a0;
+  pointer-events: none;
+}
+
+.sg-ctl--gbox legend {
+  padding: 0 3px;
+  pointer-events: auto;
+}
+
+.sg-ctl--label {
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+
+.sg-ctl.is-design {
+  outline: 1px dashed #6f6f6f;
+  cursor: move;
+  pointer-events: auto;
+}
+
+.sg-ctl.is-design * {
+  pointer-events: none;
+}
+
+.sg-ctl.is-sel {
+  outline: 2px solid #217346;
+}

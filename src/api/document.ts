@@ -76,6 +76,17 @@ export function loadImage(path: string): Promise<{ image: string; width: number;
   return invoke("load_image", { path });
 }
 
+/** 3D 모델 (GLB) 파일을 읽어 data URL 로 */
+export function loadModel3d(path: string): Promise<string> {
+  return invoke("load_model3d", { path });
+}
+
+/** 3D 모델 파일 고르기. 취소하면 null. */
+export async function pickModelPath(): Promise<string | null> {
+  const selected = await open({ multiple: false, directory: false, filters: [{ name: "3D 모델 (glTF 바이너리)", extensions: ["glb"] }] });
+  return typeof selected === "string" ? selected : null;
+}
+
 /** 그림 파일 고르기. 취소하면 null. */
 export async function pickImagePath(): Promise<string | null> {
   const selected = await open({

@@ -1865,3 +1865,272 @@ button.sheet-formula__fx:hover {
   color: var(--text, #222222);
   cursor: pointer;
 }
+
+/* ───────── SmartArt · 아이콘 · 수식 대화 상자 ───────── */
+.sheet-smartart,
+.sheet-icons {
+  width: min(860px, calc(100vw - 32px));
+}
+
+.sheet-smartart__body,
+.sheet-icons__body {
+  display: grid;
+  grid-template-columns: 140px 1fr 220px;
+  gap: 10px;
+  height: min(480px, calc(100vh - 220px));
+}
+
+.sheet-icons__body {
+  grid-template-columns: 140px 1fr;
+}
+
+.sheet-smartart__cats {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.sheet-smartart__cats button {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text, #222222);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sheet-smartart__cats button.is-on {
+  background: var(--accent-soft, #dbe8fb);
+}
+
+.sheet-smartart__grid,
+.sheet-icons__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  align-content: start;
+  gap: 6px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+}
+
+.sheet-icons__grid {
+  grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
+}
+
+.sheet-smartart__grid button,
+.sheet-icons__grid button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text, #222222);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.sheet-smartart__grid button.is-on,
+.sheet-icons__grid button.is-on {
+  border-color: var(--accent, #217346);
+  background: var(--accent-soft, #e3f0e8);
+}
+
+.sheet-smartart__grid button span {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet-smartart__preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+}
+
+.sheet-icons__main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.sheet-icons__main input {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+}
+
+.sheet-icons__grid {
+  flex: 1;
+  min-height: 0;
+  background: #ffffff;
+}
+
+.sheet-icons__grid button {
+  color: #222222;
+}
+
+.sheet-equation {
+  width: min(720px, calc(100vw - 32px));
+}
+
+.sheet-equation__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheet-equation__tools {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px 12px;
+}
+
+.sheet-equation__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.sheet-equation__row button {
+  padding: 2px 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 3px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  cursor: pointer;
+}
+
+.sheet-equation__input {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.sheet-equation__input textarea {
+  padding: 6px 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  font: 13px Consolas, "D2Coding", monospace;
+}
+
+.sheet-equation__preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 70px;
+  padding: 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: #ffffff;
+  color: #000000;
+  font-size: 20px;
+}
+
+.sheet-spell__context {
+  max-height: 90px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 4px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  white-space: pre-wrap;
+}
+
+.sheet-spell__context mark {
+  background: #ffd8d8;
+  color: #c00000;
+  text-decoration: underline wavy #c00000;
+}
+
+/* 쿼리 및 연결 */
+.queries-pane__tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 0 6px;
+}
+
+.queries-pane__tabs button {
+  padding: 3px 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 3px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.queries-pane__tabs button.is-on {
+  border-color: var(--accent, #217346);
+  color: var(--accent, #217346);
+}
+
+.queries-pane__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.queries-pane__item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 6px;
+  border: 1px solid var(--border, #e0e0e0);
+  border-radius: 4px;
+}
+
+.queries-pane__item button {
+  padding: 2px 8px;
+  border: 1px solid var(--border, #cfcfcf);
+  border-radius: 3px;
+  background: var(--bg-sunken, #ffffff);
+  color: var(--text, #222222);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.queries-pane__item .queries-pane__name {
+  border: 0;
+  background: transparent;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.queries-pane__m {
+  align-self: stretch;
+  max-height: 200px;
+  margin: 0;
+  overflow: auto;
+  padding: 6px;
+  border-radius: 3px;
+  background: var(--bg-sunken, #f6f6f6);
+  font: 11px/1.4 Consolas, "D2Coding", monospace;
+  white-space: pre;
+  user-select: text;
+}
+
+.sheet-spell {
+  width: min(560px, calc(100vw - 32px));
+}

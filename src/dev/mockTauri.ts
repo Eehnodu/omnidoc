@@ -166,6 +166,10 @@ export function installMockTauri() {
           // test_file/sample.xlsx 를 Rust 파서로 읽은 결과 (cargo test xlsx::tests::export_preview_fixture -- --ignored)
           // 매크로.xlsm 은 같은 내용에 VBA 모듈을 붙여 매크로 대화 상자를 확인한다
           return import("./sample-xlsx.json").then((m) => (String(args?.path).endsWith(".xlsm") ? { ...m.default, macros: MOCK_MACROS } : m.default));
+        case "load_model3d": {
+          // 브라우저 미리보기: 정육면체 GLB
+          return makeCubeGlb();
+        }
         case "load_image": {
           // 브라우저 미리보기: 그러데이션 그림을 만들어 돌려준다
           const canvas = document.createElement("canvas");
@@ -220,4 +224,70 @@ export function installMockTauri() {
   console.info(
     `[mock] Tauri 백엔드 흉내 중. 샘플: ${names.map((n) => FORMAT_META[SAMPLES[n].format].label).join(", ")}`,
   );
+}
+
+/** 미리보기용 정육면체 GLB (data URL) */
+function makeCubeGlb(): string {
+  const faces: [number[], number[][]][] = [
+    [[1, 0, 0], [[1, -1, -1], [1, 1, -1], [1, 1, 1], [1, -1, 1]]],
+    [[-1, 0, 0], [[-1, -1, 1], [-1, 1, 1], [-1, 1, -1], [-1, -1, -1]]],
+    [[0, 1, 0], [[-1, 1, -1], [-1, 1, 1], [1, 1, 1], [1, 1, -1]]],
+    [[0, -1, 0], [[-1, -1, 1], [-1, -1, -1], [1, -1, -1], [1, -1, 1]]],
+    [[0, 0, 1], [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]]],
+    [[0, 0, -1], [[1, -1, -1], [-1, -1, -1], [-1, 1, -1], [1, 1, -1]]],
+  ];
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const idx: number[] = [];
+  faces.forEach(([n, quad]) => {
+    const b = pos.length / 3;
+    quad.forEach((p) => (pos.push(...p), nor.push(...n)));
+    idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  });
+  const pb = new Float32Array(pos).buffer;
+  const nb = new Float32Array(nor).buffer;
+  const ib = new Uint16Array(idx).buffer;
+  const bin = new Uint8Array(pb.byteLength + nb.byteLength + ib.byteLength);
+  bin.set(new Uint8Array(pb), 0);
+  bin.set(new Uint8Array(nb), pb.byteLength);
+  bin.set(new Uint8Array(ib), pb.byteLength + nb.byteLength);
+  const gltf = {
+    asset: { version: "2.0" },
+    scene: 0,
+    scenes: [{ nodes: [0] }],
+    nodes: [{ mesh: 0 }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] }],
+    materials: [{ pbrMetallicRoughness: { baseColorFactor: [0.27, 0.45, 0.77, 1] } }],
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: pb.byteLength },
+      { buffer: 0, byteOffset: pb.byteLength, byteLength: nb.byteLength },
+      { buffer: 0, byteOffset: pb.byteLength + nb.byteLength, byteLength: ib.byteLength },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 24, type: "VEC3", min: [-1, -1, -1], max: [1, 1, 1] },
+      { bufferView: 1, componentType: 5126, count: 24, type: "VEC3" },
+      { bufferView: 2, componentType: 5123, count: 36, type: "SCALAR" },
+    ],
+  };
+  let js = new TextEncoder().encode(JSON.stringify(gltf));
+  const pad = (4 - (js.length % 4)) % 4;
+  if (pad) js = new Uint8Array([...js, ...new Array(pad).fill(32)]);
+  const binPad = new Uint8Array(Math.ceil(bin.length / 4) * 4);
+  binPad.set(bin);
+  const total = 12 + 8 + js.length + 8 + binPad.length;
+  const out = new Uint8Array(total);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x46546c67, true);
+  dv.setUint32(4, 2, true);
+  dv.setUint32(8, total, true);
+  dv.setUint32(12, js.length, true);
+  dv.setUint32(16, 0x4e4f534a, true);
+  out.set(js, 20);
+  dv.setUint32(20 + js.length, binPad.length, true);
+  dv.setUint32(24 + js.length, 0x004e4942, true);
+  out.set(binPad, 28 + js.length);
+  let s = "";
+  out.forEach((b) => (s += String.fromCharCode(b)));
+  return `data:model/gltf-binary;base64,${btoa(s)}`;
 }

@@ -7,6 +7,9 @@ import { PageLayout } from "./pages";
 import { DASH, END_PATHS, shapePath } from "./shapes";
 import { slicerColors, slicerItems } from "./slicers";
 import { TimelineView } from "./timelines";
+import { SmartArtView } from "./smartart";
+import { Model3dView } from "./model3d";
+import { FormControlsLayer } from "./formControls";
 import { Calc, colPx, digitWidth, extent, getCell, getRow, MAX_COLS, MAX_ROWS, mergeAt, rowPx } from "./model";
 import { chartUrl } from "./chart";
 import { sparklineMap, sparkSvg, sparkValues } from "./sparkline";
@@ -140,6 +143,12 @@ interface Props {
   /** 슬라이서 항목 누르기 (value null = 필터 지우기) */
   onSlicerPick?: (name: string, value: string | null, multi: boolean) => void;
   onTimelinePick?: (name: string, range: { start: number; end: number } | null) => void;
+  /** 양식 컨트롤 (디자인 모드 · 고른 것 · 동작) */
+  controls?: { design: boolean; selected: number | null; onAct: (k: number, input: { checked?: boolean; sel?: number; val?: number }) => void; onMacro: (k: number) => void; onSelect: (k: number) => void; onMove: (k: number, dx: number, dy: number) => void };
+  /** SmartArt · 수식 두 번 누름 (텍스트 창 · 수식 편집기) */
+  onObjectEdit?: (index: number) => void;
+  /** 3D 모델 돌리기 (done: 놓았을 때) */
+  onModelRotate?: (index: number, rot: [number, number, number], done: boolean) => void;
   onTimelineLevel?: (name: string, level: number) => void;
   /** 여러 범위 선택: 더 고른 범위들 · Ctrl+누르기로 지금 범위를 더하기 */
   extraSel?: Range[];
@@ -174,7 +183,7 @@ interface Props {
 }
 
 /** 시트 격자: 보이는 칸만 그리고, 틀 고정은 위 · 왼쪽 · 모서리 층으로 붙여 둔다 */
-export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, errorCheck, arrows, circles, pages, shapeEdit, onShapeEdit, onShapeText, extraSel, onSelectAdd, onSlicerPick, onTimelinePick, onTimelineLevel, onFillAuto, onMoveCells, onOutline, onOutlineLevel, selectedPic, onPicSelect, onPicChange, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
+export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickRange, cond, showFormulas, showNotes, errorCheck, arrows, circles, pages, shapeEdit, onShapeEdit, onShapeText, extraSel, onSelectAdd, onSlicerPick, onTimelinePick, onTimelineLevel, onObjectEdit, onModelRotate, controls, onFillAuto, onMoveCells, onOutline, onOutlineLevel, selectedPic, onPicSelect, onPicChange, onSelect, onDoubleClick, onFill, onContextMenu, onResizeCol, onResizeRow, onAutoFitCol, onScroll, scrollRef, children }: Props) {
   const [scroll, setScroll] = useState({ left: 0, top: 0, w: 800, h: 600 });
   const frame = useRef(0);
   // 부르는 쪽이 매번 새 함수를 넘겨도 다시 재지 않게
@@ -502,7 +511,7 @@ export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickR
     }
     const rect = picRect?.i === i ? picRect : { l: left, t: top, w, h };
     if (p.opaque) return null;
-    const src = p.slicer ? "slicer" : p.timeline ? "timeline" : p.shape ? "shape" : p.chart ? chartUrl(wb, p.chart, rect.w, rect.h, chartCalc ?? undefined) : wb.images[p.image];
+    const src = p.slicer ? "slicer" : p.timeline ? "timeline" : p.smartart ? "smartart" : p.model3d ? "model3d" : p.svg ? wb.images[p.svg] : p.shape ? "shape" : p.chart ? chartUrl(wb, p.chart, rect.w, rect.h, chartCalc ?? undefined) : wb.images[p.image];
     if (!src || ((w <= 0 || h <= 0) && !p.shape?.connector)) return null;
     const start = (e: React.MouseEvent, mode: "move" | "resize") => {
       if (!onPicChange || e.button !== 0) return;
@@ -523,6 +532,24 @@ export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickR
             onPick={(range) => onTimelinePick?.(p.timeline!, range)}
             onLevel={(level) => onTimelineLevel?.(p.timeline!, level)}
           />
+        ) : p.smartart ? (
+          <SmartArtView
+            wb={wb}
+            art={p.smartart}
+            style={{ position: "absolute", left: HW + rect.l, top: geo.headerH + rect.t, width: Math.max(20, rect.w), height: Math.max(20, rect.h) }}
+            onMouseDown={(e) => start(e, "move")}
+            onDoubleClick={() => onObjectEdit?.(i)}
+          />
+        ) : p.model3d ? (
+          <Model3dView
+            url={wb.images[p.model3d.glb]}
+            fallback={wb.images[p.image]}
+            rot={p.model3d.rot}
+            style={{ left: HW + rect.l, top: geo.headerH + rect.t, width: Math.max(10, rect.w), height: Math.max(10, rect.h) }}
+            onMouseDown={(e) => start(e, "move")}
+            onSelect={() => onPicSelect?.(i)}
+            onRotate={(rot, done) => onModelRotate?.(i, rot, done)}
+          />
         ) : p.slicer ? (
           <SlicerView
             wb={wb}
@@ -538,7 +565,7 @@ export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickR
             style={{ left: HW + rect.l, top: geo.headerH + rect.t, width: Math.max(1, rect.w), height: Math.max(1, rect.h) }}
             editing={shapeEdit === i}
             onMouseDown={(e) => start(e, "move")}
-            onDoubleClick={() => onShapeEdit?.(i)}
+            onDoubleClick={() => (p.shape?.mathml ? onObjectEdit?.(i) : onShapeEdit?.(i))}
             onText={(text) => onShapeText?.(i, text)}
           />
         ) : (
@@ -695,6 +722,7 @@ export default function SheetGrid({ wb, sheet, sheetIndex, sel, geo, zoom, pickR
         <div className="sg-canvas" style={{ width: HW + totalW, height: geo.headerH + totalH, ...(sheet.background && wb.images[sheet.background] ? { backgroundImage: `url(${wb.images[sheet.background]})`, backgroundPosition: `${HW}px ${geo.headerH}px` } : {}) }}>
           {region(vis.r1, vis.r2, vis.c1, vis.c2)}
           {pictures}
+          {controls && <FormControlsLayer wb={wb} s={sheetIndex} cols={cols} rows={rows} headerW={HW} headerH={geo.headerH} design={controls.design} selected={controls.selected} onAct={controls.onAct} onMacro={controls.onMacro} onSelect={controls.onSelect} onMove={controls.onMove} />}
           {pages ? <PageBreakLayer geo={geo} layout={pages} width={HW + totalW} height={geo.headerH + totalH} /> : null}
           {arrows?.length || circles?.length ? <TraceLayer geo={geo} arrows={arrows ?? []} circles={circles ?? []} width={HW + totalW} height={geo.headerH + totalH} /> : null}
           {selection(vis.r1, vis.r2, vis.c1, vis.c2)}
@@ -1095,11 +1123,15 @@ function ShapeView({ shape: sp, style, editing, onMouseDown, onDoubleClick, onTe
             onBlur={(e) => onText(e.target.value)}
           />
         ) : (
-          sp.text && (
-            <div className="sg-shape__text" style={textStyle}>
-              {sp.text}
-            </div>
-          )
+          (sp.mathml ? (
+            <div className="sg-shape__text sg-shape__math" style={textStyle} dangerouslySetInnerHTML={{ __html: sp.mathml }} />
+          ) : (
+            sp.text && (
+              <div className="sg-shape__text" style={textStyle}>
+                {sp.text}
+              </div>
+            )
+          ))
         ))}
     </div>
   );
