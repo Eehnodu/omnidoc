@@ -1,3 +1,16 @@
+/* 문자표 기호 (사용자 정의 영역) 만 그리는 기호 글꼴 — 다른 글자는 이 글꼴로 그리지 않는다 */
+@font-face {
+  font-family: "OD Wingdings";
+  src: local("Wingdings"), local("Wingdings-Regular");
+  unicode-range: U+F020-F0FF;
+}
+
+@font-face {
+  font-family: "OD Symbol";
+  src: local("Symbol");
+  unicode-range: U+F020-F0FF;
+}
+
 /* ───────── 워드프로세서 문서 (HWPX · HWP) ───────── */
 
 /* 배율을 적용한 크기의 상자. 창보다 좁으면 가운데, 넓으면 왼쪽부터 놓여 가로 스크롤로 다 볼 수 있다. */
@@ -262,7 +275,7 @@
 }
 
 .flow-eq mtext {
-  font-family: "Batang", "바탕", "Malgun Gothic", serif;
+  font-family: "Batang", "바탕", "AppleMyungjo", "Malgun Gothic", "Apple SD Gothic Neo", serif;
 }
 
 .flow-eq .eq-overline {
@@ -282,7 +295,7 @@
 
 /* 옛한글 조합이 되는 글꼴 (맑은 고딕은 첫가끝 조합을 지원한다) */
 .flow-old-hangul {
-  font-family: "Malgun Gothic", "맑은 고딕", "Noto Sans KR", sans-serif;
+  font-family: "Malgun Gothic", "맑은 고딕", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
 }
 
 /* 탭: 너비는 tabs.ts가 정한다. 채울 모양은 글자 바탕선에 그린다. */
