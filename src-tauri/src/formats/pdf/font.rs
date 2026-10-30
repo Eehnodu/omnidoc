@@ -391,6 +391,14 @@ const SYSTEM_FONTS: &[(&str, &str, &str, Option<&str>)] = &[
     ("Calibri", "calibri.ttf", "calibrib.ttf", None),
     ("Verdana", "verdana.ttf", "verdanab.ttf", None),
     ("Georgia", "georgia.ttf", "georgiab.ttf", None),
+    // macOS
+    ("애플 고딕", "AppleGothic.ttf", "AppleGothic.ttf", None),
+    ("애플 명조", "AppleMyungjo.ttf", "AppleMyungjo.ttf", None),
+    ("Arial", "Arial.ttf", "Arial Bold.ttf", None),
+    ("Times New Roman", "Times New Roman.ttf", "Times New Roman Bold.ttf", None),
+    ("Courier New", "Courier New.ttf", "Courier New Bold.ttf", None),
+    ("Verdana", "Verdana.ttf", "Verdana Bold.ttf", None),
+    ("Georgia", "Georgia.ttf", "Georgia Bold.ttf", None),
 ];
 
 fn font_dirs() -> Vec<std::path::PathBuf> {
@@ -403,6 +411,11 @@ fn font_dirs() -> Vec<std::path::PathBuf> {
     }
     dirs.push("/usr/share/fonts/truetype".into());
     dirs.push("/Library/Fonts".into());
+    dirs.push("/System/Library/Fonts".into());
+    dirs.push("/System/Library/Fonts/Supplemental".into());
+    if let Ok(h) = std::env::var("HOME") {
+        dirs.push(std::path::Path::new(&h).join("Library").join("Fonts"));
+    }
     dirs
 }
 
@@ -412,11 +425,17 @@ fn find_file(name: &str) -> Option<std::path::PathBuf> {
 
 /// 이 컴퓨터에서 쓸 수 있는 글꼴 이름
 pub fn available() -> Vec<String> {
-    SYSTEM_FONTS.iter().filter(|f| find_file(f.1).is_some()).map(|f| f.0.to_string()).collect()
+    let mut out: Vec<String> = Vec::new();
+    for f in SYSTEM_FONTS.iter().filter(|f| find_file(f.1).is_some()) {
+        if !out.iter().any(|x| x == f.0) {
+            out.push(f.0.to_string());
+        }
+    }
+    out
 }
 
 fn load_family(family: &str, bold: bool) -> Option<TtFont> {
-    let spec = SYSTEM_FONTS.iter().find(|f| f.0.eq_ignore_ascii_case(family))?;
+    let spec = SYSTEM_FONTS.iter().filter(|f| f.0.eq_ignore_ascii_case(family)).find(|f| find_file(f.1).is_some())?;
     let file = if bold { find_file(spec.2).or_else(|| find_file(spec.1)) } else { find_file(spec.1) }?;
     TtFont::load(&file, spec.3)
 }
@@ -472,7 +491,7 @@ impl FontBook {
     pub fn runs(&mut self, store: &mut Store, family: &str, bold: bool, text: &str) -> Vec<Run> {
         let primary = self.get(store, family, bold);
         let mut fallbacks = Vec::new();
-        for f in ["맑은 고딕", "굴림", "바탕", "Arial", "Segoe UI"] {
+        for f in ["맑은 고딕", "애플 고딕", "굴림", "바탕", "Arial", "Segoe UI"] {
             if let Some(i) = self.get(store, f, bold) {
                 fallbacks.push(i);
             }

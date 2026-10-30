@@ -277,7 +277,13 @@ function PdfEditor({ info, pdf, bytes, password, meta, onStatus, onModified, onR
 
   // ── 처음: 글꼴 · 책갈피 · 첨부 · 레이어 · 문서 정보 · 쪽
   useEffect(() => {
-    pdfFonts().then(setFonts, () => setFonts([DEFAULT_FONT]));
+    pdfFonts().then(
+      (list) => {
+        setFonts(list);
+        if (list.length) setOpts((o) => (list.includes(o.font) ? o : { ...o, font: list[0] }));
+      },
+      () => setFonts([DEFAULT_FONT]),
+    );
     (async () => {
       const outline = await pdf.getOutline().catch(() => null);
       const conv = async (items: Awaited<ReturnType<PDFDocumentProxy["getOutline"]>> | null): Promise<OutlineNode[]> =>
@@ -848,7 +854,7 @@ function PdfEditor({ info, pdf, bytes, password, meta, onStatus, onModified, onR
       const c = document.createElement("canvas");
       await renderPage(p, c, o.dpi / 72, p.rotate, true);
       const url = c.toDataURL(o.format === "png" ? "image/png" : "image/jpeg", 0.92);
-      await saveBinaryFile(`${folder}\\${base}_${i + 1}.${o.format === "png" ? "png" : "jpg"}`, url);
+      await saveBinaryFile(joinPath(folder, `${base}_${i + 1}.${o.format === "png" ? "png" : "jpg"}`), url);
     }
     setNotice(null);
     setNotice(`${o.pages.length}개 그림을 저장했습니다.`);
@@ -937,7 +943,7 @@ function PdfEditor({ info, pdf, bytes, password, meta, onStatus, onModified, onR
     const base = (info.name || "문서").replace(/\.pdf$/i, "");
     for (let g = 0; g < groups.length; g++) {
       setNotice(`나누는 중… (${g + 1}/${groups.length})`);
-      if (!(await writeTo(`${folder}\\${base}_${g + 1}.pdf`, subsetEdits(groups[g])))) return;
+      if (!(await writeTo(joinPath(folder, `${base}_${g + 1}.pdf`), subsetEdits(groups[g])))) return;
     }
     setNotice(`${groups.length}개 파일로 나눴습니다.`);
   };
@@ -1975,6 +1981,12 @@ function transformAnnotBy<T extends Omit<NewAnnot, "page">>(a: T, box: Rect, d: 
 function moveContentBy<T extends Omit<ContentItem, "page">>(c: T, d: number): T {
   const box: Rect = c.rect ?? [c.x ?? 0, c.y ?? 0, (c.x ?? 0) + 1, (c.y ?? 0) + 1];
   return moveContent(c, box, [box[0] + d, box[1] - d, box[2] + d, box[3] - d]);
+}
+
+/** 폴더 + 파일 이름 (Windows 는 \\, macOS 는 /) */
+function joinPath(folder: string, name: string) {
+  const sep = folder.includes("\\") ? "\\" : "/";
+  return folder.endsWith(sep) ? folder + name : folder + sep + name;
 }
 
 function stop(e: KeyboardEvent, f: () => void) {

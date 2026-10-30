@@ -1116,7 +1116,7 @@ export function OcrDialog({ total, current, languages, onApply, onClose }: { tot
     <Dialog title="글자 인식 (OCR)" className="pdf-dialog" onClose={onClose} onOk={() => onApply({ pages: pickedPages(pages, total, current), lang, skipText, dpi })} okLabel="인식" okDisabled={!languages.length}>
       <div className="sheet-form pdf-props">
         <span className="sheet-dialog__hint">스캔한 쪽의 글자를 읽어 보이지 않는 글자 층을 넣습니다. 저장하면 찾기 · 복사 · 형광펜이 됩니다.</span>
-        {!languages.length && <span className="sheet-dialog__hint" style={{ color: "#c00" }}>Windows 글자 인식 언어가 없습니다 (설정 › 시간 및 언어 › 언어에서 추가).</span>}
+        {!languages.length && <span className="sheet-dialog__hint" style={{ color: "#c00" }}>이 컴퓨터에서는 글자 인식을 쓸 수 없습니다. Windows 10 이상에서 되며, 설정 › 시간 및 언어 › 언어에서 인식 언어를 추가해야 합니다.</span>}
         <label>
           언어
           <select value={lang} onChange={(e) => setLang(e.target.value)}>

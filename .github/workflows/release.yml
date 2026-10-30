@@ -1,0 +1,67 @@
+# 설치 파일 만들기: v* 태그를 올리면 macOS (Apple 실리콘 · 인텔) · Windows 설치 파일을 만들어 GitHub 릴리스에 올린다
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles app,dmg
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles app,dmg
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: ""
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: omnidoc v__VERSION__
+          releaseBody: |
+            ## 설치
+            - **Windows**: `omnidoc_*_x64-setup.exe` 를 내려받아 실행
+            - **macOS (Apple 실리콘 M1~)**: `omnidoc_*_aarch64.dmg`
+            - **macOS (인텔)**: `omnidoc_*_x64.dmg`
+
+            macOS 는 Apple 개발자 인증서로 서명하지 않은 앱이라 처음 열 때 막힐 수 있습니다.
+            dmg 에서 omnidoc 을 응용 프로그램 폴더로 끌어 넣은 뒤, 터미널에서 한 번 실행하세요:
+            ```
+            xattr -cr /Applications/omnidoc.app
+            ```
+            그다음부터는 그냥 열립니다. (또는 Finder 에서 앱을 우클릭 › 열기)
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

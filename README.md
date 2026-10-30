@@ -32,6 +32,15 @@
 - PDF 양식 · 보안: 양식 채우기 · 필드 만들기 · 평면화, 가리기 (글자 · 그림 · 선을 실제로 지움), 암호 (AES-256 · AES-128), 숨은 정보 지우기, 문서 비교, Word · Excel · 그림 · 텍스트로 내보내기
 - 열 수 없는 것: 암호를 건 HWP, 한글 97 이전 HWP
 
+## 설치
+
+[Releases](https://github.com/Eehnodu/omnidoc/releases) 에서 내려받습니다.
+
+- Windows: `omnidoc_*_x64-setup.exe`
+- macOS: Apple 실리콘은 `*_aarch64.dmg`, 인텔은 `*_x64.dmg`. Apple 인증서로 서명하지 않은 앱이라 응용 프로그램 폴더에 넣은 뒤 터미널에서 `xattr -cr /Applications/omnidoc.app` 를 한 번 실행합니다. (글자 인식 · Windows 맞춤법 사전은 Windows 에서만 됩니다)
+
+`v*` 태그를 올리면 GitHub Actions 가 설치 파일을 만들어 릴리스에 올립니다.
+
 ## 실행
 
 필요: Node.js 22+, Rust (stable). Windows 는 Visual Studio C++ 빌드 도구와 WebView2 가 있어야 합니다.

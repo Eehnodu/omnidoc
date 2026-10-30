@@ -8,13 +8,15 @@ const CSS: Record<string, string> = {
   궁서: "Gungsuh, 궁서",
   나눔고딕: "NanumGothic, 나눔고딕",
   나눔명조: "NanumMyeongjo, 나눔명조",
+  "애플 고딕": "AppleGothic, 'Apple SD Gothic Neo'",
+  "애플 명조": "AppleMyungjo",
 };
 
 export const DEFAULT_FONT = "맑은 고딕";
 
 export function cssFont(name?: string): string {
   const n = name || DEFAULT_FONT;
-  return `${CSS[n] ?? `'${n}'`}, 'Malgun Gothic', sans-serif`;
+  return `${CSS[n] ?? `'${n}'`}, 'Malgun Gothic', 'Apple SD Gothic Neo', sans-serif`;
 }
 
 let ctx: CanvasRenderingContext2D | null = null;
