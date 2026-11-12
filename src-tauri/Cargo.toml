@@ -39,6 +39,10 @@ windows = { version = "0.62", features = ["Foundation", "Foundation_Collections"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+# 개발 · 테스트 컴파일에 디버깅 정보를 넣지 않는다 (target/debug 가 17.8GB 까지 쌓였다, 2026-11-12)
+[profile.dev]
+debug = 0
+
 [profile.release]
 codegen-units = 1
 lto = true
