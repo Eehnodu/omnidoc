@@ -188,6 +188,12 @@ export function installMockTauri() {
         case "pdf_preview_bytes":
           // test_file/sample.pdf (공개 표본)
           // 확인용: window.__mockPdfUrl 을 정하면 그 파일 (예: 저장 결과)
+          // PowerPoint: test_file/sample.pptx (공개 표본) · window.__mockPptxUrl 이 있으면 그 파일
+          if (/\.pptx$/i.test(String(args?.path ?? ""))) {
+            const u = (window as unknown as { __mockPptxUrl?: string }).__mockPptxUrl;
+            if (u) return fetch(u).then((r) => r.arrayBuffer());
+            return import("../../test_file/sample.pptx?url").then((m) => fetch(m.default)).then((r) => r.arrayBuffer());
+          }
           if ((window as unknown as { __mockPdfUrl?: string }).__mockPdfUrl) return fetch((window as unknown as { __mockPdfUrl: string }).__mockPdfUrl).then((r) => r.arrayBuffer());
           return import("../../test_file/sample.pdf?url").then((m) => fetch(m.default)).then((r) => r.arrayBuffer());
         case "pdf_meta":
@@ -198,9 +204,12 @@ export function installMockTauri() {
           return { lines: [{ text: "흉내 글자", words: [{ text: "흉내", rect: [100, 100, 80, 30] }, { text: "글자", rect: [190, 100, 80, 30] }] }], angle: 0, language: "ko" };
         case "pdf_fonts":
           return ["맑은 고딕", "굴림", "돋움", "바탕", "궁서", "Arial", "Times New Roman"];
+        case "save_binary_file":
+          // 개발 서버가 test_file/private/mock-saved/ 에 써 준다 (실제 Office 로 열어 보는 확인용)
+          (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;
+          return fetch(`/__mock-save?name=${encodeURIComponent(String(args?.path ?? "saved").split(/[\\/]/).pop() ?? "saved")}`, { method: "POST", body: String(args?.data ?? "").split(",").pop() }).then(() => null);
         case "pdf_export_docx":
         case "save_pdf_document":
-        case "save_binary_file":
           (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;
           return null;
         case "read_file_base64":
@@ -230,7 +239,8 @@ export function installMockTauri() {
           return ok ? "Ok" : "Cancel";
         }
         case "plugin:dialog|save":
-          return null;
+          // 확인용: window.__mockSavePath 를 정하면 그 경로를 고른 것으로
+          return (window as unknown as { __mockSavePath?: string }).__mockSavePath ?? null;
         case "plugin:dialog|open":
           // 열 때마다 샘플을 하나씩 돌아가며 고른다.
           return `${SAMPLE_DIR}\\${names[pickIndex++ % names.length]}`;

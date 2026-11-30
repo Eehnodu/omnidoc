@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
@@ -35,9 +35,33 @@ function pdfjsAssets() {
   };
 }
 
+/** 브라우저 미리보기 (가짜 Tauri) 에서 "저장" 한 파일을 test_file/private/mock-saved/ 에 쓴다 — 저장 결과를 실제 Office 로 열어 확인하는 용도. 개발 서버에만 있다 */
+function mockSave() {
+  const dir = join(process.cwd(), "test_file", "private", "mock-saved");
+  return {
+    name: "omnidoc-mock-save",
+    configureServer(server: { middlewares: { use: (fn: (req: NodeLikeReq, res: { statusCode: number; end: (b?: string) => void }, next: () => void) => void) => void } }) {
+      server.middlewares.use((req, res, next) => {
+        const m = /^\/__mock-save\?name=([^&]+)/.exec(req.url ?? "");
+        if (!m || req.method !== "POST") return next();
+        const name = basename(decodeURIComponent(m[1])).replace(/[^\w.\-가-힣 ]/g, "_");
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, name), Buffer.from(Buffer.concat(chunks).toString("utf8"), "base64"));
+          res.statusCode = 204;
+          res.end();
+        });
+      });
+    },
+  };
+}
+type NodeLikeReq = { url?: string; method?: string; on: (ev: string, fn: (c: Buffer) => void) => void };
+
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [react(), pdfjsAssets()],
+  plugins: [react(), pdfjsAssets(), mockSave()],
   build: { target: "es2022" },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`

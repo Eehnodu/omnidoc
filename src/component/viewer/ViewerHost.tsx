@@ -8,6 +8,7 @@ import FlowViewer from "./flow/FlowViewer";
 import MarkdownViewer from "./MarkdownViewer";
 import TextViewer from "./TextViewer";
 import SheetViewer from "./sheet/SheetViewer";
+import SlideViewer from "./slide/SlideViewer";
 import PdfViewer from "./pdf/PdfViewer";
 import ViewerBoundary from "./ViewerBoundary";
 
@@ -50,6 +51,8 @@ function PickViewer({ doc, onStatus, onModified, onReopen, onNew }: Props) {
       return <PdfViewer key={doc.path} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "xlsx":
       return <SheetViewer key={doc.path || doc.name} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} onNew={onNew} />;
+    case "pptx":
+      return <SlideViewer key={doc.path || doc.name} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     default:
       return <ComingSoon doc={doc} />;
   }

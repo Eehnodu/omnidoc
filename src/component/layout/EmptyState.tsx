@@ -1,8 +1,8 @@
-import { FilePlus2, FileUp, FolderOpen } from "lucide-react";
+import { FilePlus2, FileUp, FolderOpen, Presentation } from "lucide-react";
 import FormatTile from "../common/FormatTile";
 import { FORMAT_GROUPS } from "../../lib/format";
 
-export default function EmptyState({ onOpen, onNew }: { onOpen: () => void; onNew?: () => void }) {
+export default function EmptyState({ onOpen, onNew, onNewSlides }: { onOpen: () => void; onNew?: () => void; onNewSlides?: () => void }) {
   return (
     <div className="empty">
       <div className="empty__drop">
@@ -19,6 +19,11 @@ export default function EmptyState({ onOpen, onNew }: { onOpen: () => void; onNe
           {onNew && (
             <button className="button button--lg" onClick={onNew}>
               <FilePlus2 size={18} />새 통합 문서
+            </button>
+          )}
+          {onNewSlides && (
+            <button className="button button--lg" onClick={onNewSlides}>
+              <Presentation size={18} />새 프레젠테이션
             </button>
           )}
         </div>

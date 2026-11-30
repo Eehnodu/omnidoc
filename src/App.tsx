@@ -69,6 +69,16 @@ function App() {
     setError(null);
   }, []);
 
+  /** 새 프레젠테이션 (빈 16:9 한 장. 저장하면 경로를 고른다) */
+  const newPresentation = useCallback(async () => {
+    if (dirty.current && !(await confirmDiscard())) return;
+    dirty.current = false;
+    const name = `프레젠테이션${newCount.current++}.pptx`;
+    setDoc({ path: "", name, format: "pptx", kind: "slide", size: 0 });
+    setDetails([]);
+    setError(null);
+  }, []);
+
   const openFromDialog = useCallback(async () => {
     const path = await pickDocumentPath();
     if (path) await openPath(path);
@@ -166,7 +176,7 @@ function App() {
           {doc ? (
             <ViewerHost doc={doc} onStatus={setDetails} onModified={onModified} onReopen={(path) => openPath(path, true)} onNew={newWorkbook} />
           ) : (
-            <EmptyState onOpen={openFromDialog} onNew={newWorkbook} />
+            <EmptyState onOpen={openFromDialog} onNew={newWorkbook} onNewSlides={newPresentation} />
           )}
 
           {dragging && (
