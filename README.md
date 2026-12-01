@@ -57,6 +57,8 @@ npm run tauri build   # 설치 파일 만들기 (NSIS)
 
 `npm run dev` 로 브라우저에서 열면(http://localhost:1420) Tauri 백엔드 대신 샘플 응답(`src/dev/mockTauri.ts`)으로 화면만 확인할 수 있습니다.
 
+앱 아이콘 원본은 `src-tauri/icons/source.png`(1024px, 바깥 투명)입니다. 바꾸면 `npx tauri icon src-tauri/icons/source.png` 로 모든 크기를 다시 만들고, 이 명령이 함께 만드는 `android/` · `ios/` 폴더는 지웁니다. 툴바 로고는 `64x64.png` 를 그대로 씁니다.
+
 ## 테스트
 
 ```bash
