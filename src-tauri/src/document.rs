@@ -56,7 +56,8 @@ impl Format {
             // 매크로 사용 통합 문서 · 서식 파일도 같은 SpreadsheetML 패키지
             "xlsx" | "xlsm" | "xltx" | "xltm" => Self::Xlsx,
             "xls" => Self::Xls,
-            "pptx" => Self::Pptx,
+            // 매크로 사용 · 쇼 · 서식 파일도 같은 PresentationML 패키지
+            "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => Self::Pptx,
             "ppt" => Self::Ppt,
             "pdf" => Self::Pdf,
             "csv" => Self::Csv,

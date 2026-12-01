@@ -553,8 +553,40 @@ export function group(pkg: Pkg, slide: string, ids: string[], boxes: Box[]): str
   ]);
   tree.children.splice(at + 1, 0, g);
   tree.children = tree.children.filter((c) => !nodes.includes(c as XNode));
+  retargetTiming(pkg, slide, nodes.map((n) => find(n, "p:cNvPr")?.attrs.id ?? ""), String(id));
   pkg.touch(slide);
   return String(id);
+}
+
+/**
+ * 묶은 도형을 가리키던 애니메이션 · 트리거를 그룹으로 옮긴다.
+ * 그룹 안 도형은 따로 움직일 수 없어 그대로 두면 PowerPoint 가 효과를 버리거나 복구를 묻는다 (PowerPoint 자신은 묶을 때 효과를 지운다 — COM 실측).
+ * 효과를 다시 쓰거나 줄이지 않고 대상 번호만 바꾼다 — 클릭 순서 · 트리거 · 이동 경로 · 같은 효과의 반복이 그대로 남는다.
+ * 같은 효과가 그룹에 두 번 걸려도 두 번째는 보이는 변화가 없을 뿐이다.
+ * 그룹에는 글 · 차트 요소가 없으므로 하위 대상 (p:txEl · p:graphicEl · p:oleChartEl · p:subSp) 과 빌드 목록은 뺀다.
+ * 동영상 · 소리 재생 설정 (p:cMediaNode · p:cmd) 은 그 도형 자체여야 하므로 옮기지 않는다.
+ */
+export function retargetTiming(pkg: Pkg, slide: string, members: string[], groupId: string) {
+  const timing = kid(pkg.xml(slide)!.root, "p:timing");
+  if (!timing) return;
+  const set = new Set(members.filter(Boolean));
+  const walk = (n: XNode, media: boolean) => {
+    for (const c of kids(n)) {
+      if (c.name === "p:spTgt" && !media && set.has(c.attrs.spid)) {
+        c.attrs = { ...c.attrs, spid: groupId };
+        c.children = c.children.filter((x) => !(isNode(x) && /^p:(txEl|graphicEl|oleChartEl|subSp)$/.test(x.name)));
+      }
+      walk(c, media || c.name === "p:cMediaNode" || c.name === "p:cmd");
+    }
+  };
+  walk(timing, false);
+  // 빌드 목록 (글 빌드 bldP · 차트 빌드 bldGraphic) 은 그 도형 종류에만 쓰는 것이라 옮기지 않고 뺀다.
+  // PowerPoint 도 그룹 효과에는 빌드 항목을 쓰지 않는다 (COM 으로 만든 파일에서 확인)
+  const bld = kid(timing, "p:bldLst");
+  if (bld) {
+    bld.children = bld.children.filter((c) => !(isNode(c) && set.has(c.attrs.spid)));
+    if (!kids(bld).length) timing.children = timing.children.filter((c) => c !== bld);
+  }
 }
 
 /** 묶기 풀기: 자식 좌표를 그룹 좌표계에서 슬라이드 좌표로 */

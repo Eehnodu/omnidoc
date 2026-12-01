@@ -76,6 +76,7 @@ fn main() {
   "매크로.xlsm": { format: "xlsx", size: 24_576 },
   "사업계획서.hwp": { format: "hwp", size: 482_304 },
   "분기보고.pptx": { format: "pptx", size: 3_211_776 },
+  "발표.ppsx": { format: "pptx", size: 3_211_776 },
   "안내문.pdf": { format: "pdf", size: 90_236 },
 };
 
@@ -189,7 +190,7 @@ export function installMockTauri() {
           // test_file/sample.pdf (공개 표본)
           // 확인용: window.__mockPdfUrl 을 정하면 그 파일 (예: 저장 결과)
           // PowerPoint: test_file/sample.pptx (공개 표본) · window.__mockPptxUrl 이 있으면 그 파일
-          if (/\.pptx$/i.test(String(args?.path ?? ""))) {
+          if (/\.(pptx|pptm|ppsx|ppsm|potx|potm)$/i.test(String(args?.path ?? ""))) {
             const u = (window as unknown as { __mockPptxUrl?: string }).__mockPptxUrl;
             if (u) return fetch(u).then((r) => r.arrayBuffer());
             return import("../../test_file/sample.pptx?url").then((m) => fetch(m.default)).then((r) => r.arrayBuffer());

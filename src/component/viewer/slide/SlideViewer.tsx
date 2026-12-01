@@ -82,6 +82,7 @@ import { clone, find, kid, kids, path as xpath, XNode } from "./xml";
 import { fillCss, SlideCanvas } from "./SlideView";
 import TextEditor, { TextEditorHandle } from "./TextEditor";
 import SlideShow from "./SlideShow";
+import { convertTo, hasMacros, isMacroFormat, isShowFormat, SLIDE_FORMATS, slideFormatOf } from "./format";
 import { SHAPE_GROUPS, presetPaths, presetTextRect } from "./geom";
 import { addComment, deleteComment, readComments } from "./comments";
 import { slideToPng } from "./snapshot";
@@ -169,7 +170,9 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
   const [guides, setGuides] = useState(false);
   const [gray, setGray] = useState(false);
   const [dlg, setDlg] = useState<Dlg>(null);
-  const [show, setShow] = useState<{ start: number; presenter: boolean } | null>(null);
+  // PPSX · PPSM (쇼 전용) 을 탐색기에서 두 번 눌러 열면 PowerPoint 처럼 처음부터 쇼 — Esc 로 끝내면 편집 화면.
+  // 앱 안에서 연 것 (열기 · 최근 · 끌어 놓기 · 다른 이름으로 저장 뒤 다시 열기) 은 PowerPoint 처럼 편집 화면으로
+  const [show, setShow] = useState<{ start: number; presenter: boolean } | null>(() => (info.launch === "shell" && info.path && isShowFormat(slideFormatOf(info.path)) ? { start: 0, presenter: false } : null));
   const [notice, setNotice] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [penColor, setPenColor] = useState("#E53935");
@@ -293,13 +296,19 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
   const writeTo = async (path: string) => {
     if (editing) commitText();
     setNotice("저장하는 중…");
+    // 형식 맞추기는 저장이 성공해야 남긴다 — 실패하면 (파일이 잠김 등) 빠진 매크로를 되돌린다
+    const before = pkg.snapshot();
     try {
+      // 확장자 (pptx · pptm · ppsx …) 에 맞게 주 문서 형식을 맞추고, 매크로 없는 형식이면 VBA 를 뺀다
+      convertTo(pkg, doc.presPath, slideFormatOf(path));
       const bytes = await pkg.save();
       await saveBinaryFile(path, b64(bytes));
       setNotice(null);
       setDirty(false);
       return bytes;
     } catch (e) {
+      pkg.restore(before);
+      setVersion((v) => v + 1);
       setNotice(null);
       window.alert(`저장하지 못했습니다: ${String(e)}`);
       return null;
@@ -307,11 +316,15 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
   };
   const save = async () => {
     if (!info.path) return saveAs();
+    // 확장자는 매크로 없는 형식인데 VBA 가 든 파일 (이름만 바꾼 .pptm 등) — PowerPoint 처럼 묻는다
+    if (hasMacros(pkg, doc.presPath) && !isMacroFormat(slideFormatOf(info.path)) && window.confirm("VBA 매크로는 매크로 없는 프레젠테이션에 저장할 수 없어요.\n매크로 사용 프레젠테이션(.pptm)으로 다른 이름으로 저장할까요?\n(취소하면 매크로를 빼고 지금 형식으로 저장합니다)")) return saveAs();
     await writeTo(info.path);
   };
   const saveAs = async () => {
-    const path = await pickSavePath(info.path || info.name, "pptx");
+    const path = await pickSavePath(info.path || info.name, info.path ? slideFormatOf(info.path) : "pptx", [...SLIDE_FORMATS]);
     if (!path) return;
+    // 매크로 없는 형식으로 저장하면 VBA 프로젝트가 빠진다 (PowerPoint 도 묻는다)
+    if (hasMacros(pkg, doc.presPath) && !isMacroFormat(slideFormatOf(path)) && !window.confirm("VBA 매크로는 매크로 없는 프레젠테이션에 저장할 수 없어요.\n매크로를 빼고 저장할까요? (매크로를 남기려면 .pptm 으로 저장하세요)")) return;
     const bytes = await writeTo(path);
     if (!bytes) return;
     if (path !== info.path) onReopen?.(path);
@@ -824,7 +837,7 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
     const folder = await pickFolder();
     if (!folder) return;
     const sep = folder.includes("\\") ? "\\" : "/";
-    const base = (info.name || "프레젠테이션").replace(/\.pptx$/i, "");
+    const base = (info.name || "프레젠테이션").replace(/\.(pptx|pptm|ppsx|ppsm|potx|potm)$/i, "");
     for (let i = 0; i < doc.slides.length; i++) {
       setNotice(`그림으로 내보내는 중… (${i + 1}/${doc.slides.length})`);
       const el = document.querySelector<HTMLElement>(`.sl-export [data-export="${i}"] .sl-slide`);

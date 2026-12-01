@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Pkg, REL } from "./pkg";
-import { readDoc, shapeText } from "./model";
+import { readDoc, readTiming, shapeText } from "./model";
 import * as E from "./edit";
 import { el, find, findAll, kid, kids, parseXml, serializeXml } from "./xml";
 import { crc32, readZip } from "./zip";
 import { addComment, deleteComment, readComments } from "./comments";
+import * as F from "./format";
 
 beforeAll(() => {
   // 노드에는 blob URL 이 없어도 된다
@@ -346,5 +347,144 @@ describe("검토 지적 묶음을 한 파일로 (PowerPoint 로 여는 확인용
     const out = await pkg.save();
     if (process.env.PPTX_OUT) writeFileSync(process.env.PPTX_OUT.replace(/\.pptx$/, "_fix.pptx"), out);
     expect(readDoc(await Pkg.open(out)).slides).toHaveLength(2);
+  });
+});
+
+// 0.2.2 — 묶을 때 애니메이션 (PowerPoint 는 묶으면 효과를 지운다: COM 실측 2개 → 0개. omnidoc 은 그룹으로 옮긴다)
+describe("도형을 묶으면 애니메이션을 그룹으로 옮긴다", () => {
+  const setup = async () => {
+    const pkg = await open();
+    const s1 = readDoc(pkg).slides[0].path;
+    const box = { x: 10, y: 10, w: 50, h: 50 };
+    const a = E.addShape(pkg, s1, "rect", box);
+    const b = E.addShape(pkg, s1, "ellipse", { ...box, x: 100 });
+    const c = E.addShape(pkg, s1, "triangle", { ...box, x: 200 });
+    const grp = () => E.group(pkg, s1, [a, b], [box, { ...box, x: 100 }])!;
+    const root = () => pkg.xml(s1)!.root;
+    const effects = () => findAll(root(), "p:cTn").filter((n) => n.attrs.presetClass).map((n) => `${n.attrs.presetClass}${n.attrs.presetID}@${find(n, "p:spTgt")!.attrs.spid}`);
+    return { pkg, s1, a, b, c, grp, root, effects };
+  };
+
+  it("묶인 도형의 효과는 모두 그룹을 가리키고 (줄이지 않는다), 다른 도형 효과 · 순서는 그대로", async () => {
+    const { pkg, s1, a, b, c, grp, root, effects } = await setup();
+    E.setEffects(pkg, s1, [
+      { spid: a, cls: "entr", preset: 10, trigger: "click", dur: 500, delay: 0 },
+      { spid: c, cls: "entr", preset: 2, trigger: "click", dur: 500, delay: 0 },
+      { spid: b, cls: "entr", preset: 10, trigger: "with", dur: 500, delay: 0 },
+      { spid: b, cls: "emph", preset: 8, trigger: "click", dur: 500, delay: 0 },
+    ]);
+    const triggersBefore = readTiming(root()).map((e) => e.trigger);
+    // 글 빌드가 남아 있던 경우 (PowerPoint 가 글 든 도형 효과에 쓰는 것)
+    kid(root(), "p:timing")!.children.push(el("p:bldLst", {}, [el("p:bldP", { spid: a, grpId: "0", animBg: "1" })]));
+    const g = grp();
+    const spids = findAll(root(), "p:spTgt").map((t) => t.attrs.spid);
+    expect(spids).not.toContain(a);
+    expect(spids).not.toContain(b);
+    expect(kid(kid(root(), "p:timing"), "p:bldLst")).toBeUndefined();
+    expect(effects()).toEqual([`entr10@${g}`, `entr2@${c}`, `entr10@${g}`, `emph8@${g}`]);
+    expect(readTiming(root()).map((e) => e.trigger)).toEqual(triggersBefore);
+    const out = await pkg.save();
+    if (process.env.PPTX_OUT) writeFileSync(process.env.PPTX_OUT.replace(/\.pptx$/, "_grp.pptx"), out);
+    expect(readDoc(await Pkg.open(out)).slides[0].shapes.some((s) => s.id === g)).toBe(true);
+  });
+
+  it("나타내기 → 끝내기 → 다시 나타내기가 그대로 남는다 (검토 지적: 같은 효과를 줄이면 숨은 채 끝났다)", async () => {
+    const { pkg, s1, a, grp, effects } = await setup();
+    E.setEffects(pkg, s1, [
+      { spid: a, cls: "entr", preset: 10, trigger: "click", dur: 500, delay: 0 },
+      { spid: a, cls: "exit", preset: 10, trigger: "click", dur: 500, delay: 0 },
+      { spid: a, cls: "entr", preset: 10, trigger: "click", dur: 500, delay: 0 },
+    ]);
+    const g = grp();
+    expect(effects()).toEqual([`entr10@${g}`, `exit10@${g}`, `entr10@${g}`]);
+  });
+
+  it("트리거 순서 · 동영상 재생 설정 · 하위 대상: 트리거는 남고, 동영상 설정은 그대로, 글 · 차트 하위 대상은 뺀다", async () => {
+    const { a, b, c, grp, root } = await setup();
+    const P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    const timing = parseXml(`<p:timing ${P}><p:tnLst><p:par><p:cTn id="1" dur="indefinite" nodeType="tmRoot"><p:childTnLst>` +
+      `<p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>` +
+      `<p:par><p:cTn id="5" presetID="10" presetClass="entr" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="6" dur="500"/><p:tgtEl><p:spTgt spid="${a}"><p:txEl><p:pRg st="0" end="0"/></p:txEl></p:spTgt></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par>` +
+      `</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq>` +
+      `<p:seq concurrent="1" nextAc="seek"><p:cTn id="7" restart="whenNotActive" fill="hold" evtFilter="cancelBubble" nodeType="interactiveSeq"><p:stCondLst><p:cond evt="onClick" delay="0"><p:tgtEl><p:spTgt spid="${c}"/></p:tgtEl></p:cond></p:stCondLst><p:childTnLst><p:par><p:cTn id="8" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>` +
+      `<p:par><p:cTn id="9" presetID="10" presetClass="entr" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="10" dur="500"/><p:tgtEl><p:spTgt spid="${b}"><p:graphicEl><a:chart xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" seriesIdx="-3" categoryIdx="-3" bldStep="gridLegend"/></p:graphicEl></p:spTgt></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par>` +
+      `</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq>` +
+      `<p:video><p:cMediaNode vol="80000"><p:cTn id="11" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="${b}"/></p:tgtEl></p:cMediaNode></p:video>` +
+      `</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>`).root;
+    root().children.push(timing);
+    const g = grp();
+    const t = kid(root(), "p:timing")!;
+    const interactive = findAll(t, "p:cTn").find((n) => n.attrs.nodeType === "interactiveSeq")!;
+    // 트리거 효과는 지우지 않고 그룹을 가리킨다 · 트리거 단추 c 는 그대로
+    expect(findAll(interactive, "p:cTn").filter((n) => n.attrs.presetClass)).toHaveLength(1);
+    expect(find(kid(interactive, "p:stCondLst"), "p:spTgt")!.attrs.spid).toBe(c);
+    expect(find(kid(interactive, "p:childTnLst"), "p:spTgt")!.attrs.spid).toBe(g);
+    // 하위 대상 (글 문단 · 차트 요소) 은 그룹에 쓸 수 없어 뺀다
+    expect(findAll(t, "p:txEl")).toHaveLength(0);
+    expect(findAll(t, "p:graphicEl")).toHaveLength(0);
+    // 동영상 재생 설정은 그 도형을 그대로 가리킨다
+    expect(find(find(t, "p:cMediaNode"), "p:spTgt")!.attrs.spid).toBe(b);
+    // 빈 목록 (childTnLst) 이 생기지 않는다
+    expect(findAll(t, "p:childTnLst").every((n) => kids(n).length > 0)).toBe(true);
+  });
+
+  it("효과 없는 도형만 묶으면 timing 을 건드리지 않는다 (동영상 설정만 있는 슬라이드 포함)", async () => {
+    const { grp, root } = await setup();
+    const P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    root().children.push(parseXml(`<p:timing ${P}><p:tnLst><p:par><p:cTn id="1" dur="indefinite" nodeType="tmRoot"><p:childTnLst><p:video><p:cMediaNode vol="80000"><p:cTn id="2" fill="hold" display="0"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="999"/></p:tgtEl></p:cMediaNode></p:video></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>`).root);
+    const before = serializeXml({ decl: "", root: kid(root(), "p:timing")! });
+    grp();
+    expect(kid(root(), "p:timing")).toBeDefined();
+    expect(serializeXml({ decl: "", root: kid(root(), "p:timing")! })).toBe(before);
+  });
+});
+
+// 0.2.2 — PPTM · PPSX · POTX: 같은 패키지, 주 문서 내용 형식과 VBA 유무만 다르다
+describe("PowerPoint 형식 (pptm · ppsx · potx …) 으로 저장", () => {
+  const withVba = async () => {
+    const pkg = await open();
+    const pres = readDoc(pkg).presPath;
+    pkg.setBytes("ppt/vbaProject.bin", new Uint8Array([0xd0, 0xcf, 0x11, 0xe0]));
+    pkg.addDefault("bin", "application/vnd.ms-office.vbaProject");
+    pkg.addRel(pres, F.VBA_REL, "ppt/vbaProject.bin");
+    F.convertTo(pkg, pres, "pptm");
+    return { pkg, pres };
+  };
+  const mainType = (pkg: Pkg, pres: string) => pkg.contentType(pres);
+
+  it("확장자를 읽는다", () => {
+    expect(["a.PPTM", "b.ppsx", "c.potm", "d.pptx", "e.txt", "f"].map(F.slideFormatOf)).toEqual(["pptm", "ppsx", "potm", "pptx", "pptx", "pptx"]);
+    expect(F.isShowFormat("ppsm") && !F.isShowFormat("pptm")).toBe(true);
+  });
+
+  it("pptm 은 매크로를 두고 주 문서 형식만 바꾼다 · 다시 해도 같다", async () => {
+    const { pkg, pres } = await withVba();
+    expect(mainType(pkg, pres)).toContain("presentation.macroEnabled.main+xml");
+    const once = await pkg.save();
+    F.convertTo(pkg, pres, "pptm");
+    expect(await pkg.save()).toEqual(once);
+    const back = await Pkg.open(once);
+    expect(F.hasMacros(back, pres)).toBe(true);
+    expect(back.has("ppt/vbaProject.bin")).toBe(true);
+  });
+
+  it("pptx · ppsx 로 저장하면 VBA 를 빼고, 쇼 · 서식 형식은 주 문서 형식이 바뀐다", async () => {
+    const { pkg, pres } = await withVba();
+    F.convertTo(pkg, pres, "ppsx");
+    expect(mainType(pkg, pres)).toContain("presentationml.slideshow.main+xml");
+    const out = await pkg.save();
+    if (process.env.PPTX_OUT) writeFileSync(process.env.PPTX_OUT.replace(/\.pptx$/, "_show.ppsx"), out);
+    const back = await Pkg.open(out);
+    expect(F.hasMacros(back, pres)).toBe(false);
+    expect(back.has("ppt/vbaProject.bin")).toBe(false);
+    expect(readZip(out).some((e) => e.name === "ppt/vbaProject.bin")).toBe(false);
+    expect(readDoc(back).slides.length).toBe(readDoc(await open()).slides.length);
+    F.convertTo(pkg, pres, "potx");
+    expect(mainType(pkg, pres)).toContain("presentationml.template.main+xml");
+    F.convertTo(pkg, pres, "pptx");
+    expect(mainType(pkg, pres)).toBe("application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml");
+    // 주 문서 Override 는 하나만
+    const ct = pkg.xml("[Content_Types].xml")!.root;
+    expect(kids(ct, "Override").filter((o) => o.attrs.PartName === `/${pres}`)).toHaveLength(1);
   });
 });

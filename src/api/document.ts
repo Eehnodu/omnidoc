@@ -108,6 +108,11 @@ const SAVE_LABEL: Record<string, string> = {
   xltm: "Excel 매크로 사용 서식 파일",
   pdf: "PDF 문서",
   pptx: "PowerPoint 프레젠테이션",
+  pptm: "PowerPoint 매크로 사용 프레젠테이션",
+  ppsx: "PowerPoint 쇼",
+  ppsm: "PowerPoint 매크로 사용 쇼",
+  potx: "PowerPoint 서식 파일",
+  potm: "PowerPoint 매크로 사용 서식 파일",
 };
 
 /** 다른 이름으로 저장할 경로 고르기 (format 과 같은 프로그램 형식들). 취소하면 null. */

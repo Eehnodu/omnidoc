@@ -22,6 +22,8 @@ export interface DocumentInfo {
   format: Format;
   kind: DocumentKind;
   size: number;
+  /** 탐색기에서 두 번 눌러 (파일 연결) 연 문서 — PPSX 를 바로 쇼로 여는 데 쓴다 */
+  launch?: "shell";
 }
 
 export interface TextContent {
@@ -40,6 +42,11 @@ export const SUPPORTED_EXTENSIONS: string[] = [
   "xltm",
   "xls",
   "pptx",
+  "pptm",
+  "ppsx",
+  "ppsm",
+  "potx",
+  "potm",
   "ppt",
   "pdf",
   "csv",

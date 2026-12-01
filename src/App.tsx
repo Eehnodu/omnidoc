@@ -42,12 +42,12 @@ function App() {
 
   const { add: addRecent } = recent;
   const openPath = useCallback(
-    async (path: string, force = false) => {
+    async (path: string, force = false, shell = false) => {
       if (!force && dirty.current && !(await confirmDiscard())) return;
       dirty.current = false;
       try {
         const info = await inspectDocument(path);
-        setDoc(info);
+        setDoc(shell ? { ...info, launch: "shell" } : info);
         setDetails([]);
         setError(null);
         addRecent(info);
@@ -88,7 +88,7 @@ function App() {
   useEffect(() => {
     startupPath()
       .then((path) => {
-        if (path) openPath(path);
+        if (path) openPath(path, false, true);
       })
       .catch(() => undefined);
     // 처음 한 번만
@@ -112,7 +112,7 @@ function App() {
 
   // 앱이 켜져 있을 때 탐색기에서 다른 문서를 열면 이 창에서 연다
   useEffect(() => {
-    const unlisten = listen<string>("open-path", (event) => openPath(event.payload));
+    const unlisten = listen<string>("open-path", (event) => openPath(event.payload, false, true));
     return () => {
       unlisten.then((fn) => fn());
     };
