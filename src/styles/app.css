@@ -192,8 +192,15 @@ kbd {
   font-size: 12px;
 }
 
-.window-controls {
+.toolbar__end {
   justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+}
+
+.window-controls {
   display: flex;
   height: 100%;
 }

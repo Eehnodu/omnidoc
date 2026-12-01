@@ -244,6 +244,16 @@ export function installMockTauri() {
         case "plugin:dialog|open":
           // 열 때마다 샘플을 하나씩 돌아가며 고른다.
           return `${SAMPLE_DIR}\\${names[pickIndex++ % names.length]}`;
+        case "plugin:updater|check":
+          // 확인용: window.__mockUpdate = "9.9.9" 로 정하면 그 버전이 있는 것으로
+          {
+            const v = (window as unknown as { __mockUpdate?: string }).__mockUpdate;
+            return v ? { rid: 1, currentVersion: "0.0.0", version: v, rawJson: {} } : null;
+          }
+        case "plugin:updater|download_and_install":
+        case "plugin:process|restart":
+          (window as unknown as { __mockUpdated?: string }).__mockUpdated = cmd;
+          return null;
         case "plugin:opener|open_url":
           window.open(String(args?.url), "_blank");
           return null;

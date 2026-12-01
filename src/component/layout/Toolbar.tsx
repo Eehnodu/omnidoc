@@ -2,6 +2,7 @@ import { FolderOpen, PanelLeft } from "lucide-react";
 import BrandMark from "../common/BrandMark";
 import FormatTile from "../common/FormatTile";
 import WindowControls from "./WindowControls";
+import UpdateButton from "./UpdateButton";
 import { DocumentInfo } from "../../types/document";
 
 interface Props {
@@ -9,6 +10,8 @@ interface Props {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onOpen: () => void;
+  /** 업데이트로 앱이 꺼지기 전, 저장하지 않은 고침을 버려도 되는지 묻는다 */
+  confirmLeave: () => Promise<boolean>;
 }
 
 /**
@@ -16,7 +19,7 @@ interface Props {
  * 버튼이 아닌 곳은 data-tauri-drag-region으로 창을 끌거나 더블클릭으로 최대화한다.
  * (속성은 눌린 요소 자신에만 적용되므로 글자 · 타일에도 붙인다)
  */
-export default function Toolbar({ doc, sidebarOpen, onToggleSidebar, onOpen }: Props) {
+export default function Toolbar({ doc, sidebarOpen, onToggleSidebar, onOpen, confirmLeave }: Props) {
   return (
     <header className="toolbar" data-tauri-drag-region>
       <div className="toolbar__brand" data-tauri-drag-region>
@@ -49,7 +52,10 @@ export default function Toolbar({ doc, sidebarOpen, onToggleSidebar, onOpen }: P
         )}
       </div>
 
-      <WindowControls />
+      <div className="toolbar__end" data-tauri-drag-region>
+        <UpdateButton confirmLeave={confirmLeave} />
+        <WindowControls />
+      </div>
     </header>
   );
 }

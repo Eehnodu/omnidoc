@@ -151,6 +151,9 @@ function App() {
         sidebarOpen={sidebarOpen}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpen={openFromDialog}
+        // 표시(dirty)는 그대로 둔다 — 업데이트가 실패하면 고친 내용을 계속 지켜야 한다.
+        // 설치는 창 닫기 요청을 거치지 않고 앱을 끝내므로 다시 묻지 않는다 (Windows: 설치 파일을 띄운 뒤 exit)
+        confirmLeave={async () => !dirty.current || (await confirmDiscard())}
       />
 
       <div className="app__main">

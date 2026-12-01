@@ -1,5 +1,6 @@
 import { DocumentInfo } from "../../types/document";
 import { FORMAT_META, KIND_LABEL, formatSize } from "../../lib/format";
+import { version as APP_VERSION } from "../../../package.json";
 
 interface Props {
   doc: DocumentInfo | null;
@@ -24,7 +25,7 @@ export default function StatusBar({ doc, details }: Props) {
         <span>준비됨</span>
       )}
       <span className="statusbar__spacer" />
-      <span>omnidoc 0.1.0</span>
+      <span>omnidoc {APP_VERSION}</span>
     </footer>
   );
 }

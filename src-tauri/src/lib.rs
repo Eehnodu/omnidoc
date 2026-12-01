@@ -358,6 +358,14 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        // 앱 안 업데이트: GitHub 릴리스의 latest.json 을 보고 서명을 확인해 설치한 뒤 다시 켠다
+        .plugin(tauri_plugin_process::init())
+        .setup(|app| {
+            #[cfg(desktop)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            let _ = app;
+            Ok(())
+        })
         .register_uri_scheme_protocol("omnidoc", |_ctx, request| serve_image(request))
         .invoke_handler(tauri::generate_handler![
             inspect_document,

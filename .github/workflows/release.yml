@@ -1,4 +1,4 @@
-# 설치 파일 만들기: v* 태그를 올리면 macOS (Apple 실리콘 · 인텔) · Windows 설치 파일을 만들어 GitHub 릴리스에 올린다
+# 설치 파일 만들기: v* 태그를 올리면 초안 릴리스 → macOS (Apple 실리콘 · 인텔) · Windows 빌드 → 앱 안 업데이트용 latest.json → 공개 순으로 돈다
 name: release
 
 on:
@@ -10,7 +10,32 @@ permissions:
   contents: write
 
 jobs:
+  # 초안 릴리스를 한 번만 만든다 — 세 빌드가 저마다 만들면 동시에 끝날 때 릴리스가 여럿 생길 수 있다.
+  # 다시 돌리면 같은 태그의 릴리스를 그대로 쓴다
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.release.outputs.id }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: release
+        run: |
+          set -euo pipefail
+          TAG="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          find_id() { gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1; }
+          id=$(find_id)
+          if [ -z "$id" ]; then
+            gh release create "$TAG" --draft --verify-tag --title "omnidoc $TAG" --notes-file .github/release-notes.md
+            id=$(find_id)
+          fi
+          [ -n "$id" ] || { echo "릴리스를 찾지 못함: $TAG" >&2; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: create-release
     strategy:
       fail-fast: false
       matrix:
@@ -47,21 +72,52 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 앱 안 업데이트용 서명 (설치 파일마다 .sig 를 함께 올린다). 키는 비밀번호 없이 만들었다
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          tagName: v__VERSION__
-          releaseName: omnidoc v__VERSION__
-          releaseBody: |
-            ## 설치
-            - **Windows**: `omnidoc_*_x64-setup.exe` 를 내려받아 실행
-            - **macOS (Apple 실리콘 M1~)**: `omnidoc_*_aarch64.dmg`
-            - **macOS (인텔)**: `omnidoc_*_x64.dmg`
-
-            macOS 는 Apple 개발자 인증서로 서명하지 않은 앱이라 처음 열 때 막힐 수 있습니다.
-            dmg 에서 omnidoc 을 응용 프로그램 폴더로 끌어 넣은 뒤, 터미널에서 한 번 실행하세요:
-            ```
-            xattr -cr /Applications/omnidoc.app
-            ```
-            그다음부터는 그냥 열립니다. (또는 Finder 에서 앱을 우클릭 › 열기)
-          releaseDraft: false
-          prerelease: false
+          # create-release 가 만든 초안에 올린다 (설명은 .github/release-notes.md)
+          releaseId: ${{ needs.create-release.outputs.id }}
+          # 세 작업이 동시에 latest.json 을 읽고 지우고 올리면 플랫폼이 빠질 수 있어(잠금 없음) 여기서는 만들지 않는다
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
+
+  # 앱 안 업데이트용 latest.json 을 .sig 셋으로 한 번에 만들고 릴리스를 공개한다.
+  # 빌드 하나라도 실패하면 돌지 않아 릴리스는 초안으로 남는다 (깨진 판이 '최신'이 되지 않게)
+  updater-json:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: latest.json 만들고 릴리스 공개
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          TAG="v$VERSION"
+          mkdir -p sig && cd sig
+          gh release download "$TAG" --pattern '*.sig' --clobber
+          ls -l
+          pick() { # 이름 끝이 $1 인 .sig 하나 (없거나 둘 이상이면 멈춘다)
+            local f; f=$(ls | grep -E "$1\$" || true)
+            [ "$(printf '%s\n' "$f" | grep -c .)" = 1 ] || { echo "서명 파일을 찾지 못함: $1 → '$f'" >&2; exit 1; }
+            echo "$f"
+          }
+          MAC_ARM=$(pick 'aarch64\.app\.tar\.gz\.sig')
+          MAC_X64=$(pick 'x64\.app\.tar\.gz\.sig')
+          WIN=$(pick '_x64-setup\.exe\.sig')
+          base="https://github.com/$GH_REPO/releases/download/$TAG"
+          jq -n --arg v "$VERSION" --arg d "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg sa "$(cat "$MAC_ARM")" --arg ua "$base/${MAC_ARM%.sig}" \
+            --arg sx "$(cat "$MAC_X64")" --arg ux "$base/${MAC_X64%.sig}" \
+            --arg sw "$(cat "$WIN")" --arg uw "$base/${WIN%.sig}" \
+            '{version: $v, notes: "", pub_date: $d, platforms: {
+              "darwin-aarch64": {signature: $sa, url: $ua},
+              "darwin-x86_64": {signature: $sx, url: $ux},
+              "windows-x86_64": {signature: $sw, url: $uw}}}' > latest.json
+          cat latest.json
+          gh release upload "$TAG" latest.json --clobber
+          gh release edit "$TAG" --draft=false --latest

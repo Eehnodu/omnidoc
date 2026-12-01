@@ -45,6 +45,14 @@
 
 `v*` 태그를 올리면 GitHub Actions 가 설치 파일을 만들어 릴리스에 올립니다.
 
+### 앱 안 업데이트 (0.2.1 부터)
+
+앱을 켜면 몇 초 뒤 최신 릴리스의 `latest.json` 을 확인해, 새 버전이 있으면 위쪽 오른편에 **업데이트 x.y.z** 버튼이 나옵니다. 평소에는 같은 자리의 ↻ 버튼으로 직접 확인합니다. 누르면 받아서 설치하고 앱을 다시 켭니다(저장하지 않은 고침이 있으면 먼저 묻습니다). 0.2.0 이하는 이 기능이 없어 0.2.1 은 한 번 직접 내려받아 설치해야 합니다.
+
+- 설치 파일은 서명을 확인한 뒤에만 설치됩니다. 공개 키는 `src-tauri/tauri.conf.json` 의 `plugins.updater.pubkey`, 비밀 키는 저장소 비밀값 `TAURI_SIGNING_PRIVATE_KEY`(원본은 개발자 PC 의 `~/.config/xerostai/secrets/omnidoc-updater.key`, 비밀번호 없음)입니다.
+- **비밀 키를 잃으면 이미 설치된 앱에 업데이트를 보낼 수 없습니다** — 새 키로 바꾼 판은 다시 직접 설치해야 합니다. 키 파일을 따로 보관해 두세요.
+- 릴리스 워크플로(`.github/workflows/release.yml`)는 초안 릴리스를 한 번 만들고 → 세 빌드가 설치 파일과 `.sig` 를 올리고 → 셋이 모두 성공하면 `latest.json` 을 한 번에 만들어 릴리스를 공개합니다. 빌드가 하나라도 실패하면 초안으로 남아 앱이 그 판을 받지 않습니다. 릴리스 설명은 `.github/release-notes.md` 입니다.
+
 ## 실행
 
 필요: Node.js 22+, Rust (stable). Windows 는 Visual Studio C++ 빌드 도구와 WebView2 가 있어야 합니다.
