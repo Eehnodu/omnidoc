@@ -1713,10 +1713,12 @@ impl Reader {
                 }
                 (Some(W), "fldSimple") => {
                     let instr = wattr(c, "instr").unwrap_or("").trim().to_ascii_uppercase();
-                    if instr.starts_with("PAGE") || instr.starts_with("NUMPAGES") {
+                    // 필드 이름만 본다 — PAGEREF (목차의 쪽 번호) 를 현재 쪽 번호로 바꾸면 안 된다
+                    let name = instr.split(|ch: char| ch.is_whitespace() || ch == '\\').next().unwrap_or("");
+                    if name == "PAGE" || name == "NUMPAGES" {
                         out.push(Inline::Hidden { src: src_of(c), show: None });
                         let style = self.run_style(rc, None);
-                        out.push(if instr.starts_with("PAGE") { page_number(style) } else { total_pages(style) });
+                        out.push(if name == "PAGE" { page_number(style) } else { total_pages(style) });
                     } else {
                         self.inline_children(c, rc, out);
                     }

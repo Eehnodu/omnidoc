@@ -243,6 +243,7 @@ import { Pos, SheetSel, selRange, useSheetEditor } from "./useSheetEditor";
 const SHEET_SAVE_FORMATS = ["xlsx", "xlsm", "xltx", "xltm"];
 import "../../../styles/sheet.css";
 import "../../../styles/sheet-ribbon.css";
+import { modernName, readXlsDocument } from "../../../api/legacy";
 
 interface Props {
   doc: DocumentInfo;
@@ -265,12 +266,14 @@ async function loadSheetDoc(key: string): Promise<Workbook> {
     const named = { ...wb, sheets: wb.sheets.map((x, i) => (i === 0 ? { ...x, name: stem, dirty: true } : x)) };
     return importRows(named, 0, { r: 0, c: 0 }, parseDelimited(text.text, delimiter), true);
   }
+  // Excel 97-2003 (.xls) 은 XLSX 로 바꿔 연다 — 저장은 .xlsx 로
+  if (kind === "xls") return readXlsDocument(path);
   return readXlsxDocument(path);
 }
 
 /** XLSX 시트 보기 · 고치기 */
 export default function SheetViewer(props: Props) {
-  const key = props.doc.path === "" ? "new\u0000" : props.doc.format === "csv" ? `csv\u0000${props.doc.path}` : `xlsx\u0000${props.doc.path}`;
+  const key = props.doc.path === "" ? "new\u0000" : props.doc.format === "csv" ? `csv\u0000${props.doc.path}` : props.doc.format === "xls" ? `xls\u0000${props.doc.path}` : `xlsx\u0000${props.doc.path}`;
   const state = useLoaded(loadSheetDoc, key);
   if (state.status === "loading") return <ViewerLoading />;
   if (state.status === "error") return <ViewerError message={state.message} />;
@@ -751,7 +754,8 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   const save = useCallback(() => {
     if (editing) commit();
     // 새 문서는 저장할 곳을 고르고, CSV 는 지금 시트를 CSV 로
-    if (!doc.path) return saveAsRef.current();
+    // 새 문서 · 옛 형식 (.xls) 은 저장할 곳 (.xlsx) 을 고른다
+    if (!doc.path || doc.format === "xls") return saveAsRef.current();
     if (doc.format === "csv") return saveCsv(doc.path);
     // 매크로를 만든 .xlsx 는 .xlsm 으로 저장해야 매크로가 남는다 (Excel 처럼 묻는다)
     if (wb.macros?.length && wb.macrosEdited && /\.xl[st]x$/i.test(doc.path) && window.confirm("VB 프로젝트는 매크로 없는 통합 문서에 저장할 수 없어요.\n매크로 사용 통합 문서(.xlsm)로 다른 이름으로 저장할까요?\n(취소하면 매크로를 빼고 지금 형식으로 저장합니다)")) return saveAsRef.current();
@@ -759,7 +763,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
   }, [writeTo, doc.path, doc.format, editing, commit, wb.macros, wb.macrosEdited]);
   const saveAs = useCallback(async () => {
     const ext = doc.path.split(".").pop()?.toLowerCase() ?? "xlsx";
-    const path = await pickSavePath(doc.path || doc.name, SHEET_SAVE_FORMATS.includes(ext) ? ext : "xlsx", [...SHEET_SAVE_FORMATS, "csv"]);
+    const path = await pickSavePath(modernName(doc.path || doc.name), SHEET_SAVE_FORMATS.includes(ext) ? ext : "xlsx", [...SHEET_SAVE_FORMATS, "csv"]);
     if (!path) return;
     if (/\.csv$/i.test(path)) {
       if (await saveCsv(path)) onReopen?.(path);

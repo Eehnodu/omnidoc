@@ -106,7 +106,9 @@ export default function SlideViewer({ doc, onStatus, onModified, onReopen }: Pro
   const [state, setState] = useState<{ pkg: Pkg; key: number } | { error: string } | null>(null);
   const load = useCallback(async () => {
     try {
-      const pkg = doc.path ? await Pkg.open(await readPdfBytes(doc.path)) : await blankPkg();
+      // PowerPoint 97-2003 (.ppt) 은 PPTX 로 바꿔 연다 — 저장은 .pptx 로 (옛 형식으로는 쓰지 않는다)
+      const bytes = doc.path ? await readPdfBytes(doc.path) : null;
+      const pkg = !bytes ? await blankPkg() : doc.format === "ppt" ? await Pkg.open(await (await import("../../../lib/legacy/ppt")).pptToPptx(bytes)) : await Pkg.open(bytes);
       setState({ pkg, key: Date.now() });
     } catch (e) {
       setState({ error: `프레젠테이션을 열 수 없습니다: ${e instanceof Error ? e.message : String(e)}` });
@@ -315,13 +317,15 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
     }
   };
   const save = async () => {
-    if (!info.path) return saveAs();
+    // 새 문서 · 옛 형식 (.ppt) 은 저장할 곳 (.pptx) 을 고른다
+    if (!info.path || info.format === "ppt") return saveAs();
     // 확장자는 매크로 없는 형식인데 VBA 가 든 파일 (이름만 바꾼 .pptm 등) — PowerPoint 처럼 묻는다
     if (hasMacros(pkg, doc.presPath) && !isMacroFormat(slideFormatOf(info.path)) && window.confirm("VBA 매크로는 매크로 없는 프레젠테이션에 저장할 수 없어요.\n매크로 사용 프레젠테이션(.pptm)으로 다른 이름으로 저장할까요?\n(취소하면 매크로를 빼고 지금 형식으로 저장합니다)")) return saveAs();
     await writeTo(info.path);
   };
   const saveAs = async () => {
-    const path = await pickSavePath(info.path || info.name, info.path ? slideFormatOf(info.path) : "pptx", [...SLIDE_FORMATS]);
+    const current = (info.path || info.name).replace(/\.ppt$/i, ".pptx");
+    const path = await pickSavePath(current, info.path ? slideFormatOf(current) : "pptx", [...SLIDE_FORMATS]);
     if (!path) return;
     // 매크로 없는 형식으로 저장하면 VBA 프로젝트가 빠진다 (PowerPoint 도 묻는다)
     if (hasMacros(pkg, doc.presPath) && !isMacroFormat(slideFormatOf(path)) && !window.confirm("VBA 매크로는 매크로 없는 프레젠테이션에 저장할 수 없어요.\n매크로를 빼고 저장할까요? (매크로를 남기려면 .pptm 으로 저장하세요)")) return;
@@ -837,7 +841,7 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
     const folder = await pickFolder();
     if (!folder) return;
     const sep = folder.includes("\\") ? "\\" : "/";
-    const base = (info.name || "프레젠테이션").replace(/\.(pptx|pptm|ppsx|ppsm|potx|potm)$/i, "");
+    const base = (info.name || "프레젠테이션").replace(/\.(pptx|pptm|ppsx|ppsm|potx|potm|ppt)$/i, "");
     for (let i = 0; i < doc.slides.length; i++) {
       setNotice(`그림으로 내보내는 중… (${i + 1}/${doc.slides.length})`);
       const el = document.querySelector<HTMLElement>(`.sl-export [data-export="${i}"] .sl-slide`);

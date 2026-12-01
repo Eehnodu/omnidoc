@@ -25,8 +25,8 @@ function decode(s: string): string {
   });
 }
 
-// XML 1.0 에 못 쓰는 제어 문자 (붙여 넣은 \v 등) 는 뺀다
-export const escText = (s: string) => s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// XML 1.0 에 못 쓰는 문자 (붙여 넣은 \v 등 제어 문자 · U+FFFE · U+FFFF) 는 뺀다
+export const escText = (s: string) => s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;").replace(/\n/g, "&#10;").replace(/\t/g, "&#9;");
 
 export function parseXml(text: string): XDoc {

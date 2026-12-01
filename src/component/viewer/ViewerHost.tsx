@@ -3,6 +3,7 @@ import FormatTile from "../common/FormatTile";
 import { FORMAT_META, formatSize } from "../../lib/format";
 import { DocumentInfo } from "../../types/document";
 import { readDocxDocument, readHwpDocument, readHwpxDocument } from "../../api/document";
+import { readDocDocument } from "../../api/legacy";
 import CsvViewer from "./CsvViewer";
 import FlowViewer from "./flow/FlowViewer";
 import MarkdownViewer from "./MarkdownViewer";
@@ -47,11 +48,16 @@ function PickViewer({ doc, onStatus, onModified, onReopen, onNew }: Props) {
       return <FlowViewer key={doc.path} doc={doc} load={readHwpDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "docx":
       return <FlowViewer key={doc.path} doc={doc} load={readDocxDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
+    case "doc":
+      // Word 97-2003: DOCX 로 바꿔 연다 (저장은 .docx)
+      return <FlowViewer key={doc.path} doc={doc} load={readDocDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "pdf":
       return <PdfViewer key={doc.path} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "xlsx":
+    case "xls":
       return <SheetViewer key={doc.path || doc.name} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} onNew={onNew} />;
     case "pptx":
+    case "ppt":
       return <SlideViewer key={doc.path || doc.name} doc={doc} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     default:
       return <ComingSoon doc={doc} />;

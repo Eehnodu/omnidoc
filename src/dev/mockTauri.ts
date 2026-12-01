@@ -77,6 +77,8 @@ fn main() {
   "사업계획서.hwp": { format: "hwp", size: 482_304 },
   "분기보고.pptx": { format: "pptx", size: 3_211_776 },
   "발표.ppsx": { format: "pptx", size: 3_211_776 },
+  "옛발표.ppt": { format: "ppt", size: 249_856 },
+  "옛장부.xls": { format: "xls", size: 18_432 },
   "안내문.pdf": { format: "pdf", size: 90_236 },
 };
 
@@ -190,6 +192,12 @@ export function installMockTauri() {
           // test_file/sample.pdf (공개 표본)
           // 확인용: window.__mockPdfUrl 을 정하면 그 파일 (예: 저장 결과)
           // PowerPoint: test_file/sample.pptx (공개 표본) · window.__mockPptxUrl 이 있으면 그 파일
+          // Word · Excel 97-2003: test_file/sample.doc · sample.xls (공개 표본) — 바꾼 DOCX · XLSX 는 임시 파일로 쓰고
+          // 가짜 리더는 늘 같은 표본 내용을 돌려주므로, 미리보기에서는 연결 흐름만 본다 (변환 결과는 vitest · Office 로 확인)
+          if (/\.doc$/i.test(String(args?.path ?? ""))) return import("../../test_file/sample.doc?url").then((m) => fetch(m.default)).then((r) => r.arrayBuffer());
+          if (/\.xls$/i.test(String(args?.path ?? ""))) return import("../../test_file/sample.xls?url").then((m) => fetch(m.default)).then((r) => r.arrayBuffer());
+          // PowerPoint 97-2003: test_file/sample.ppt (공개 표본)
+          if (/\.ppt$/i.test(String(args?.path ?? ""))) return import("../../test_file/sample.ppt?url").then((m) => fetch(m.default)).then((r) => r.arrayBuffer());
           if (/\.(pptx|pptm|ppsx|ppsm|potx|potm)$/i.test(String(args?.path ?? ""))) {
             const u = (window as unknown as { __mockPptxUrl?: string }).__mockPptxUrl;
             if (u) return fetch(u).then((r) => r.arrayBuffer());
@@ -255,6 +263,10 @@ export function installMockTauri() {
         case "plugin:process|restart":
           (window as unknown as { __mockUpdated?: string }).__mockUpdated = cmd;
           return null;
+        case "plugin:path|resolve_directory":
+          return "C:\\mock\\temp";
+        case "plugin:path|join":
+          return (args?.paths as string[] | undefined)?.join("\\") ?? "";
         case "plugin:opener|open_url":
           window.open(String(args?.url), "_blank");
           return null;

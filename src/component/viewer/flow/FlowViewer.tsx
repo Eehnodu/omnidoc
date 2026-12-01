@@ -6,6 +6,7 @@ import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
 import { withListMarkers } from "./lists";
 import { pickSavePath, saveDocxDocument, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
+import { modernName } from "../../../api/legacy";
 import { DocumentInfo } from "../../../types/document";
 import { Columns, FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -183,7 +184,8 @@ function FlowEditorView({
       setNotice("저장하는 중…");
       try {
         if (info.format === "hwp") await saveHwpDocument(editor.doc, path);
-        else if (info.format === "docx") await saveDocxDocument(editor.doc, path);
+        // Word 97-2003 (.doc) 은 DOCX 로 바꿔 열었으므로 DOCX 로 쓴다
+        else if (info.format === "docx" || info.format === "doc") await saveDocxDocument(editor.doc, path);
         else await saveHwpxDocument(editor.doc, path);
         editor.markSaved();
         setNotice("저장했어요");
@@ -195,13 +197,14 @@ function FlowEditorView({
     },
     [info, editor],
   );
-  const save = useCallback(() => writeTo(info.path), [writeTo, info.path]);
-  // 다른 이름으로 저장: 같은 형식으로 새 파일에 쓰고, 그 파일로 다시 연다
+  // 다른 이름으로 저장: 같은 형식으로 새 파일에 쓰고, 그 파일로 다시 연다 (옛 .doc 는 .docx 로)
   const saveAs = useCallback(async () => {
-    const path = await pickSavePath(info.path, info.format);
+    const path = await pickSavePath(modernName(info.path), info.format === "doc" ? "docx" : info.format);
     if (!path) return;
     if ((await writeTo(path)) && path !== info.path) onReopen?.(path);
   }, [info, writeTo, onReopen]);
+  // 옛 형식 (.doc) 은 그 자리에 쓸 수 없어 저장할 곳 (.docx) 을 고른다
+  const save = useCallback(() => (info.format === "doc" ? saveAs() : writeTo(info.path)), [writeTo, saveAs, info.path, info.format]);
 
   const flow = prepared.doc;
   const scale = Number(zoom) / 100;

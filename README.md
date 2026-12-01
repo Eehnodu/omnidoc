@@ -14,7 +14,7 @@
 | CSV | 통합 문서로 열어 편집하고 다시 CSV 로 저장 |
 | TXT · MD | 보기 (인코딩 자동 감지: UTF-8 · EUC-KR · UTF-16) |
 | PPTX · PPTM · PPSX · PPSM · POTX · POTM | 보기 · 편집 · 저장 · 슬라이드 쇼 (PPSX 는 열면 바로 쇼) |
-| DOC · XLS · PPT | 형식 판별까지 (뷰어 준비 중) |
+| DOC · XLS · PPT (97-2003) | 새 형식으로 바꿔 보기 · 편집, 저장은 DOCX · XLSX · PPTX 로 ([docs/legacy-office.md](docs/legacy-office.md)) |
 
 ## 주요 기능
 
