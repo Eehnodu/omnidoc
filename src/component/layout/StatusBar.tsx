@@ -1,6 +1,8 @@
 import { DocumentInfo } from "../../types/document";
 import { FORMAT_META, KIND_LABEL, formatSize } from "../../lib/format";
 import { version as APP_VERSION } from "../../../package.json";
+import { useState } from "react";
+import AboutDialog from "./AboutDialog";
 
 interface Props {
   doc: DocumentInfo | null;
@@ -9,6 +11,7 @@ interface Props {
 }
 
 export default function StatusBar({ doc, details }: Props) {
+  const [about, setAbout] = useState(false);
   return (
     <footer className="statusbar">
       {doc ? (
@@ -25,7 +28,10 @@ export default function StatusBar({ doc, details }: Props) {
         <span>준비됨</span>
       )}
       <span className="statusbar__spacer" />
-      <span>omnidoc {APP_VERSION}</span>
+      <button className="statusbar__about" onClick={() => setAbout(true)} title="omnidoc 정보">
+        omnidoc {APP_VERSION}
+      </button>
+      {about && <AboutDialog onClose={() => setAbout(false)} />}
     </footer>
   );
 }

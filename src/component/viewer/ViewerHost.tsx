@@ -2,8 +2,8 @@ import { Construction } from "lucide-react";
 import FormatTile from "../common/FormatTile";
 import { FORMAT_META, formatSize } from "../../lib/format";
 import { DocumentInfo } from "../../types/document";
-import { readDocxDocument, readHwpDocument, readHwpxDocument } from "../../api/document";
-import { readDocDocument } from "../../api/legacy";
+import { readDocxDocument, readHwpxDocument } from "../../api/document";
+import { readDocDocument, readHwpAny } from "../../api/legacy";
 import CsvViewer from "./CsvViewer";
 import FlowViewer from "./flow/FlowViewer";
 import MarkdownViewer from "./MarkdownViewer";
@@ -45,7 +45,8 @@ function PickViewer({ doc, onStatus, onModified, onReopen, onNew }: Props) {
     case "hwpx":
       return <FlowViewer key={doc.path} doc={doc} load={readHwpxDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "hwp":
-      return <FlowViewer key={doc.path} doc={doc} load={readHwpDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
+      // 한글 97 (HWP 3.0) · 문서 암호가 걸린 HWP 는 화면 쪽에서 바꾸거나 풀어서 연다
+      return <FlowViewer key={doc.path} doc={doc} load={readHwpAny} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "docx":
       return <FlowViewer key={doc.path} doc={doc} load={readDocxDocument} onStatus={onStatus} onModified={onModified} onReopen={onReopen} />;
     case "doc":

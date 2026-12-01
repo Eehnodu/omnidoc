@@ -9,6 +9,8 @@
 //!
 //! 결과는 HWPX와 같은 공통 모델(crate::model)이다. 참조 id도 HWPX와 같게 맞춘다
 //! (글자 · 문단 모양은 0부터, 테두리/배경은 1부터).
+//!
+//! 본 제품은 한글과컴퓨터의 글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 
 use super::common::{apply_numbering, carry_page_decorations, export_lists, HeadInfo, NumberLevel, Numbering};
 use super::resolve_col_widths;

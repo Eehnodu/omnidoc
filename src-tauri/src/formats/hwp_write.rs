@@ -7,6 +7,8 @@
 //! - 고친 문단은 문단 머리 · 글자 · 글자 모양 · 줄 배치 레코드를 새로 쓰고, 컨트롤은 원본 레코드를 옮긴다
 //! - 새 글자 · 문단 모양 · 글꼴 · 글머리표 · 테두리는 DocInfo 끝에 더하고 개수(ID_MAPPINGS)를 늘린다
 //! - 편집 용지는 구역 정의의 PAGE_DEF를 고친다
+//!
+//! 본 제품은 한글과컴퓨터의 글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.
 
 use super::common::{hwp_format, hyperlink_command, link_plan, wanted_link, FieldMark, LinkAct};
 use std::collections::HashMap;

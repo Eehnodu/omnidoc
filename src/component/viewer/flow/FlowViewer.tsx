@@ -6,7 +6,8 @@ import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
 import { withListMarkers } from "./lists";
 import { pickSavePath, saveDocxDocument, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
-import { modernName } from "../../../api/legacy";
+import { hwpOrigin, modernName } from "../../../api/legacy";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { DocumentInfo } from "../../../types/document";
 import { Columns, FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -181,9 +182,13 @@ function FlowEditorView({
         setNotice("이 문서는 저장할 수 없어요. (배포용 문서)");
         return false;
       }
+      // 문서 암호를 풀어 연 HWP 는 암호 없이 저장된다 (암호를 다시 거는 기능은 없다) — 먼저 묻는다
+      if (hwpOrigin(info.path)?.encrypted && !(await ask("이 문서는 암호를 풀어 열었어요.\n저장하면 암호 없이 저장됩니다. 계속할까요?", { title: "omnidoc", kind: "warning", okLabel: "암호 없이 저장", cancelLabel: "취소" }))) return false;
       setNotice("저장하는 중…");
       try {
-        if (info.format === "hwp") await saveHwpDocument(editor.doc, path);
+        // 한글 97 (HWP 3.0) 은 HWPX 로 바꿔 열었으므로 HWPX 로 쓴다
+        if (info.format === "hwp" && hwpOrigin(info.path)?.hwp3) await saveHwpxDocument(editor.doc, path);
+        else if (info.format === "hwp") await saveHwpDocument(editor.doc, path);
         // Word 97-2003 (.doc) 은 DOCX 로 바꿔 열었으므로 DOCX 로 쓴다
         else if (info.format === "docx" || info.format === "doc") await saveDocxDocument(editor.doc, path);
         else await saveHwpxDocument(editor.doc, path);
@@ -198,13 +203,15 @@ function FlowEditorView({
     [info, editor],
   );
   // 다른 이름으로 저장: 같은 형식으로 새 파일에 쓰고, 그 파일로 다시 연다 (옛 .doc 는 .docx 로)
+  const hwp3 = info.format === "hwp" && !!hwpOrigin(info.path)?.hwp3;
   const saveAs = useCallback(async () => {
-    const path = await pickSavePath(modernName(info.path), info.format === "doc" ? "docx" : info.format);
+    const target = info.format === "doc" ? "docx" : hwp3 ? "hwpx" : info.format;
+    const path = await pickSavePath(hwp3 ? info.path.replace(/\.hwp$/i, ".hwpx") : modernName(info.path), target);
     if (!path) return;
     if ((await writeTo(path)) && path !== info.path) onReopen?.(path);
-  }, [info, writeTo, onReopen]);
-  // 옛 형식 (.doc) 은 그 자리에 쓸 수 없어 저장할 곳 (.docx) 을 고른다
-  const save = useCallback(() => (info.format === "doc" ? saveAs() : writeTo(info.path)), [writeTo, saveAs, info.path, info.format]);
+  }, [info, writeTo, onReopen, hwp3]);
+  // 옛 형식 (.doc · 한글 97) 은 그 자리에 쓸 수 없어 저장할 곳 (.docx · .hwpx) 을 고른다
+  const save = useCallback(() => (info.format === "doc" || hwp3 ? saveAs() : writeTo(info.path)), [writeTo, saveAs, info.path, info.format, hwp3]);
 
   const flow = prepared.doc;
   const scale = Number(zoom) / 100;

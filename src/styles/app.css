@@ -501,8 +501,97 @@ kbd {
   flex: 1;
 }
 
-.statusbar > span:last-child {
+.statusbar__about {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.statusbar__about:hover {
+  color: var(--text-secondary);
+  text-decoration: underline;
+}
+
+.about {
+  width: min(440px, calc(100vw - 32px));
+  /* 상태 표시줄 안에 그려져 줄바꿈 금지를 물려받는다 */
+  white-space: normal;
+  color: var(--text);
+  text-align: left;
+}
+
+.about__body {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.about__body p {
+  margin: 0 0 10px;
+}
+
+.about__name {
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.about__name span {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.about__body h4 {
+  margin: 14px 0 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.about__body ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.about__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.about__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.about__link:hover {
+  text-decoration: underline;
+}
+
+.about__legal {
+  max-height: 260px;
+  margin-top: 10px;
+  overflow: auto;
+  font-size: 11px;
+}
+
+.about__legal h5 {
+  margin: 10px 0 2px;
+  font-size: 12px;
+}
+
+.about__legal pre,
+.about__source {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .empty__actions {

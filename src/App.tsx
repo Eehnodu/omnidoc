@@ -12,6 +12,7 @@ import Sidebar from "./component/layout/Sidebar";
 import StatusBar from "./component/layout/StatusBar";
 import EmptyState from "./component/layout/EmptyState";
 import ViewerHost from "./component/viewer/ViewerHost";
+import { PasswordHost } from "./component/common/PasswordDialog";
 import "./styles/app.css";
 import "./styles/viewer.css";
 import "./styles/flow.css";
@@ -194,6 +195,7 @@ function App() {
       </div>
 
       <StatusBar doc={doc} details={details} />
+      <PasswordHost />
     </div>
   );
 }

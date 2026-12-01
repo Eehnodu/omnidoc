@@ -34,7 +34,9 @@
 - PowerPoint 보기: 마스터 · 레이아웃 상속, 테마 색 · 글꼴, 프리셋 도형 · 자유형 · 그룹, 그림 · 표 · 차트 · SmartArt (저장된 그림으로), 여러 슬라이드 · 개요 · 읽기용 보기
 - PowerPoint 편집: 글 고치기 (글꼴 · 단락 · 글머리표 · 수준), 도형 · 텍스트 상자 · 그림 · 표 넣기, 옮기기 · 크기 · 회전 · 정렬 · 그룹, 채우기 · 윤곽선 · 그림자, 펜 · 형광펜, 새 슬라이드 · 레이아웃 · 복제 · 숨기기 · 끌어서 순서 바꾸기, 배경 · 슬라이드 크기 · 테마 색 · 글꼴, 머리글/바닥글, 링크, 슬라이드 노트, 메모, 찾아 바꾸기, 맞춤법, 인쇄 · 그림 (PNG) 내보내기
 - PowerPoint 쇼: 전환 18종 · 애니메이션 (나타내기 · 강조 · 끝내기, 클릭 · 함께 · 다음), 발표자 보기 (다음 슬라이드 · 노트 · 시간), 펜 · 레이저 포인터
-- 열 수 없는 것: 암호를 건 HWP, 한글 97 이전 HWP
+- 한글 문서 암호: 한글 2007 이후 HWP 5.0 ('보통' 수준) 와 한글 97 암호 문서는 암호를 넣어 엽니다. 저장하면 암호 없이 저장됩니다 (저장할 때 묻습니다)
+- 한글 97 (HWP 3.0) 은 HWPX 로 바꿔 열고 .hwpx 로 저장합니다 ([docs/hwp-legacy.md](docs/hwp-legacy.md))
+- 열 수 없는 것: 한글 2.x 이하, 공개 자료가 없는 옛 암호 방식 (한글 2004 이전 · '높음' 수준), HWPX 암호 문서
 
 ## 설치
 
@@ -93,6 +95,9 @@ Tauri 2 · Rust · React 19 · TypeScript · Vite
 ## 서드파티 라이선스
 
 - `test_file/hwp-rs/`: [hwp-rs](https://github.com/hahnlee/hwp-rs) 테스트 파일, Apache License 2.0 ([출처 · 목록](test_file/hwp-rs/README.md), 원문 `test_file/hwp-rs/LICENSE`)
+- 본 제품은 한글과컴퓨터의 글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다. (한컴 공개 문서의 저작권 조항에 따라 앱 정보 창 · 이 문서 · HWP 소스에 적습니다)
 - HWP 파서(`src-tauri/src/formats/hwp.rs`)는 한컴 공개 사양으로 새로 작성했고, 실제 파일과 사양이 다른 부분만 hwp-rs 의 주석을 참고했습니다 (코드 복사 없음)
 - 옛한글 변환은 KTUG 한양 PUA 변환표(공개 도메인)를 씁니다
+- 한글 97 문자 변환 표 (`src/lib/legacy/hwp3code.ts`) 는 [LibreOffice](https://github.com/LibreOffice/core) hwpfilter 에서 옮겼습니다 — 그 파일은 MPL 2.0 을 따릅니다
+- 한글 97 문서 암호 (`src/lib/legacy/hwp3.ts`) 는 [rhwp](https://github.com/edwardkim/rhwp) `rhwp-password-crypto` (MIT, Copyright (c) 2025-2026 Edward Kim) 를 따라 만들었습니다. HWP 5.0 문서 암호는 공개 역공학 구현 ([hwp-extract](https://github.com/volexity/hwp-extract) BSD-3 · [hwp-crypto](https://github.com/dumoknam/hwp-crypto) MIT · rhwp) 의 알고리즘을 다시 구현했습니다
 - PDF 화면은 [pdf.js](https://github.com/mozilla/pdf.js) (pdfjs-dist, Apache License 2.0) 로 그립니다. PDF 저장 (교차 참조 · 암호 · 글꼴 서브셋 · 주석 모양) 은 Rust 로 새로 작성했습니다

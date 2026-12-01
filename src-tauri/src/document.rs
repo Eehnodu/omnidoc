@@ -146,6 +146,8 @@ pub fn inspect(path: &Path) -> Result<DocumentInfo, String> {
             return Err(format!(".{ext} 파일인데 내용이 텍스트가 아닙니다."));
         }
         (want, Some(got)) if want == got => format,
+        // 한글 97 이전 (HWP 3.x) 은 OLE 그릇이 아니라 "HWP Document File V3.00" 으로 시작한다 — 화면 쪽에서 HWPX 로 바꿔 연다
+        (Container::Cfb, None) if format == Format::Hwp && head[..read].starts_with(b"HWP Docu") => format,
         // 확장자만 신 · 구 형식이 바뀐 파일(예: 내용은 HWP인데 이름이 .hwpx)은 내용대로 연다
         (_, Some(got)) => format.counterpart(got).ok_or_else(|| format!(".{ext} 파일의 실제 내용이 확장자와 다릅니다."))?,
         _ => return Err(format!(".{ext} 파일의 실제 내용이 확장자와 다릅니다.")),
