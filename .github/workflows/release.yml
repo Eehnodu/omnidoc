@@ -28,8 +28,10 @@ jobs:
           find_id() { gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1; }
           id=$(find_id)
           if [ -z "$id" ]; then
-            gh release create "$TAG" --draft --verify-tag --title "omnidoc $TAG" --notes-file .github/release-notes.md
-            id=$(find_id)
+            # 만든 직후 목록 조회에는 새 초안이 바로 안 보인다(실측: v0.2.1 첫 실행) — 만들 때 받은 번호를 쓴다
+            git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null
+            id=$(gh api -X POST "repos/$GH_REPO/releases" -f tag_name="$TAG" -f name="omnidoc $TAG" \
+              -F draft=true -F body=@.github/release-notes.md --jq .id)
           fi
           [ -n "$id" ] || { echo "릴리스를 찾지 못함: $TAG" >&2; exit 1; }
           echo "id=$id" >> "$GITHUB_OUTPUT"
