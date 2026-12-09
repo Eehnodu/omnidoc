@@ -92,6 +92,10 @@ src-tauri/src/
 
 Tauri 2 · Rust · React 19 · TypeScript · Vite
 
+## 라이선스
+
+[MIT](LICENSE). 아래 서드파티 라이선스에 적은 파일은 각자의 라이선스를 따릅니다 (예: `src/lib/legacy/hwp3code.ts` 는 MPL 2.0).
+
 ## 서드파티 라이선스
 
 - `test_file/hwp-rs/`: [hwp-rs](https://github.com/hahnlee/hwp-rs) 테스트 파일, Apache License 2.0 ([출처 · 목록](test_file/hwp-rs/README.md), 원문 `test_file/hwp-rs/LICENSE`)
