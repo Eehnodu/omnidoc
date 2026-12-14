@@ -221,7 +221,8 @@ pub fn write(original: &[u8], doc: &FlowDocument, images: ImageSource) -> Result
     }
 
     // 원본 복합 파일의 저장소 · 스트림을 같은 순서로 옮기고, 바꾼 스트림만 갈아 끼운다
-    let mut out = cfb::CompoundFile::create(Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
+    // 한글이 만드는 HWP 처럼 OLE 판 3 (섹터 512) 으로 — create 의 기본값은 판 4 (4096) 다
+    let mut out = cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
     let entries: Vec<(String, bool)> = cfb
         .walk()
         .filter(|e| !e.is_root())
@@ -1634,6 +1635,76 @@ mod tests {
             let back = hwp::read_from(Cursor::new(saved)).unwrap();
             assert_eq!(texts(&back), texts(&doc), "{name}");
         }
+    }
+
+    /// OLE 머리말의 (주 판 번호, 섹터 크기)
+    fn ole_header(bytes: &[u8]) -> (u16, usize) {
+        (u16_at(bytes, 26), 1 << u16_at(bytes, 30))
+    }
+
+    /// 복합 파일의 모든 항목 (저장소는 None, 스트림은 내용)
+    fn ole_entries(bytes: &[u8]) -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+        let mut cfb = cfb::CompoundFile::open_strict(Cursor::new(bytes)).unwrap();
+        let list: Vec<(String, bool)> =
+            cfb.walk().filter(|e| !e.is_root()).map(|e| (e.path().to_string_lossy().replace('\\', "/"), e.is_storage())).collect();
+        list.into_iter()
+            .map(|(p, storage)| {
+                let data = (!storage).then(|| read_stream(&mut cfb, &p).unwrap());
+                (p, data)
+            })
+            .collect()
+    }
+
+    /// 한글이 만든 HWP 는 OLE 판 3 (섹터 512) 이다. cfb 의 기본값 (판 4 · 4096) 으로 저장한 파일은
+    /// 다른 PC 의 한글에서 열리지 않았다 (2026-12-15 제보)
+    #[test]
+    fn saves_as_ole_v3_like_hangul() {
+        for name in ["hello_world.hwp", "outline.hwp", "draw_text.hwp", "group_with_draw_text.hwp", "image_fill.hwp"] {
+            let bytes = sample(name);
+            assert_eq!(ole_header(&bytes), (3, 512), "원본 {name}");
+            let doc = hwp::read_from(Cursor::new(bytes.clone())).unwrap();
+            let saved = write(&bytes, &doc, &no_images).unwrap();
+            assert_eq!(ole_header(&saved), (3, 512), "{name}");
+            assert_eq!(saved.len() % 512, 0, "{name}");
+
+            let (before, after) = (ole_entries(&bytes), ole_entries(&saved));
+            assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>(), "{name}");
+            // DocInfo · 본문은 다시 압축해 쓴다 — 나머지 스트림은 바이트까지 같아야 한다
+            for (path, data) in &before {
+                if path != "/DocInfo" && !path.starts_with("/BodyText/") {
+                    assert!(after[path] == *data, "{name} {path}");
+                }
+            }
+            let back = hwp::read_from(Cursor::new(saved)).unwrap();
+            assert_eq!(texts(&back), texts(&doc), "{name}");
+        }
+    }
+
+    /// 예전 omnidoc 이 판 4 로 저장한 파일도 다시 저장하면 판 3 이 된다.
+    /// 8MB 스트림을 넣어 FAT 섹터가 머리말의 109개를 넘는 경우 (DIFAT 섹터) 도 함께 본다
+    #[test]
+    fn resaving_v4_file_makes_v3() {
+        let bytes = sample("hello_world.hwp");
+        let big: Vec<u8> = (0..8_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let mut v4 = cfb::CompoundFile::create_with_version(cfb::Version::V4, Cursor::new(Vec::new())).unwrap();
+        for (path, data) in ole_entries(&bytes) {
+            match data {
+                None => v4.create_storage(&path).unwrap(),
+                Some(d) => v4.create_stream(&path).unwrap().write_all(&d).unwrap(),
+            }
+        }
+        v4.create_storage_all("/BinData").unwrap();
+        v4.create_stream("/BinData/BIN0099.png").unwrap().write_all(&big).unwrap();
+        v4.flush().unwrap();
+        let v4 = v4.into_inner().into_inner();
+        assert_eq!(ole_header(&v4), (4, 4096));
+
+        let doc = hwp::read_from(Cursor::new(v4.clone())).unwrap();
+        let saved = write(&v4, &doc, &no_images).unwrap();
+        assert_eq!(ole_header(&saved), (3, 512));
+        assert!(u32_at(&saved, 72) > 0, "DIFAT 섹터를 쓰는 크기여야 한다");
+        assert!(ole_entries(&saved)["/BinData/BIN0099.png"].as_deref() == Some(&big[..]));
+        assert_eq!(texts(&hwp::read_from(Cursor::new(saved)).unwrap()), texts(&doc));
     }
 
     #[test]

@@ -659,7 +659,8 @@ fn zero_offset(recs: &[u8]) -> Vec<u8> {
 fn new_project(modules: &[VbaModule]) -> Result<Vec<u8>, String> {
     use std::io::Write;
     let enc = encoding_rs::EUC_KR;
-    let mut cfb = cfb::CompoundFile::create(Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
+    // Office 가 만드는 vbaProject.bin 처럼 OLE 판 3 (섹터 512) 으로 — create 의 기본값은 판 4 다
+    let mut cfb = cfb::CompoundFile::create_with_version(cfb::Version::V3, Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
     cfb.create_storage("/VBA").map_err(|e| e.to_string())?;
     let mut dir = Vec::new();
     record(&mut dir, 0x0001, &3u32.to_le_bytes());
@@ -811,6 +812,16 @@ mod tests {
         // 모듈 지우기
         let bin3 = write_project(Some(&bin2), &next[..2]).unwrap();
         assert_eq!(read_project(&bin3).len(), 2);
+    }
+
+    /// Office 가 만든 vbaProject.bin 은 OLE 판 3 (섹터 512) 이다 (Office 추가 기능 6개에서 확인)
+    #[test]
+    fn new_project_is_ole_v3_like_office() {
+        let mods = vec![VbaModule { name: "Module1".into(), kind: "standard".into(), code: "Sub A()\nEnd Sub".into(), ..Default::default() }];
+        let bin = write_project(None, &mods).unwrap();
+        assert_eq!(u16::from_le_bytes([bin[26], bin[27]]), 3);
+        assert_eq!(u16::from_le_bytes([bin[30], bin[31]]), 9);
+        assert_eq!(read_project(&bin)[0].name, "Module1");
     }
 
     #[test]
