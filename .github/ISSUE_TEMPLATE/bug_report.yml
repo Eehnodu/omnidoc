@@ -1,0 +1,83 @@
+name: Bug report / 버그 제보
+description: A document opens, displays or saves incorrectly, or the app misbehaves / 문서가 잘못 열리거나 저장되거나, 앱이 이상하게 동작할 때
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Korean or English is fine. / 한국어 · 영어 모두 괜찮습니다.
+        **Do not attach documents with personal or confidential information.** / **개인정보 · 대외비가 든 문서는 올리지 마세요.**
+  - type: input
+    id: version
+    attributes:
+      label: omnidoc version / 버전
+      description: Shown at the right end of the status bar / 상태 표시줄 오른쪽 끝에 나옵니다
+      placeholder: "0.2.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / 운영체제
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Other / 그 밖
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: File format / 문서 형식
+      options:
+        - HWP
+        - HWPX
+        - DOCX
+        - XLSX / XLSM / CSV
+        - PPTX
+        - PDF
+        - DOC / XLS / PPT (97-2003)
+        - HWP 3.0 (Hangul 97)
+        - TXT / MD
+        - Not about a document / 문서와 관계없음
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened / 무슨 일이 일어났나요
+      description: What you did, what you saw, and what you expected / 한 일, 본 것, 기대한 것
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 다시 해 보는 방법
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample file and screenshots / 샘플 문서 · 화면
+      description: |
+        Drag files here. A minimal file that shows the problem, and a screenshot of the same file in Hancom Office / Microsoft Office, help the most.
+        문제가 나는 가장 작은 문서와, 같은 문서를 한컴오피스 · MS Office 에서 연 화면이 있으면 가장 도움이 됩니다.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does it go wrong / 어디서 잘못되나요
+      multiple: true
+      options:
+        - Opening / 열기
+        - Display / 화면 표시
+        - Editing / 편집
+        - Saving (the saved file is wrong or does not open elsewhere) / 저장
+        - Printing or exporting / 인쇄 · 내보내기
+        - Install or update / 설치 · 업데이트
+        - Other / 그 밖

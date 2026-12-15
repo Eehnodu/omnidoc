@@ -3,6 +3,8 @@ name = "omnidoc"
 version = "0.2.5"
 description = "한글 · Word · Excel · PowerPoint · PDF 문서 툴"
 authors = ["Eehnodu"]
+license = "MIT"
+repository = "https://github.com/Eehnodu/omnidoc"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

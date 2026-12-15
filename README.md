@@ -1,107 +1,186 @@
 <p align="center"><img src="src-tauri/icons/icon.png" width="96" alt=""></p>
 <h1 align="center">omnidoc</h1>
-<p align="center">한글 · PPT · Word · Excel · PDF 문서를 한곳에서 열고 편집하는 문서 툴</p>
+<p align="center">Open, edit and save HWP · Word · Excel · PowerPoint · PDF documents in one desktop app,<br>without Hancom Office or Microsoft Office.</p>
 
-한컴오피스나 MS Office 없이 문서를 열고 고쳐서 원래 형식으로 저장하는 데스크톱 앱입니다. 저장할 때는 고친 부분만 새로 쓰고 나머지는 원본 그대로 둡니다.
+<p align="center">English · <a href="README.ko.md">한국어</a></p>
 
-## 지원 형식
+<p align="center">
+  <a href="https://github.com/Eehnodu/omnidoc/releases/latest"><img src="https://img.shields.io/github/v/release/Eehnodu/omnidoc" alt="Latest release"></a>
+  <a href="https://github.com/Eehnodu/omnidoc/actions/workflows/ci.yml"><img src="https://github.com/Eehnodu/omnidoc/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Eehnodu/omnidoc/releases"><img src="https://img.shields.io/github/downloads/Eehnodu/omnidoc/total" alt="Downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Eehnodu/omnidoc" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-blue" alt="Windows and macOS">
+</p>
 
-| 형식 | 지금 되는 것 |
+<p align="center"><img src="docs/images/hwp.png" width="860" alt="An HWPX document open for editing in omnidoc"></p>
+
+## Why omnidoc
+
+HWP (`.hwp` / `.hwpx`) is the document format used across Korean government offices, schools and many companies. Forms, notices and applications are routinely distributed as HWP files, and they often have to be filled in and sent back in the same format. Doing that normally requires Hancom Office.
+
+omnidoc is a free, open-source desktop app that reads **and writes** HWP natively, next to the Office formats and PDF that usually arrive in the same email:
+
+- **No office suite needed.** The HWP 5.0, HWPX, DOCX, XLSX and PDF readers and writers are implemented in this repository in Rust; PPTX and the legacy binary formats are handled in TypeScript. Nothing is converted through an installed office suite or a cloud service.
+- **Saves back to the original format.** Only the parts you changed are rewritten. Everything else in the file is carried over from the original as is, so content omnidoc does not understand is not lost on save.
+- **Works offline.** Documents are read and written locally and are never uploaded. The app itself goes online only to check GitHub Releases for updates.
+- **Small.** Built on [Tauri 2](https://tauri.app), which uses the system web view instead of bundling a browser. The Windows installer is about 9 MB.
+
+> The user interface is currently in Korean.
+
+## Download
+
+Get the latest installer from [Releases](https://github.com/Eehnodu/omnidoc/releases/latest).
+
+| Platform | File |
 |---|---|
-| HWP · HWPX · DOCX | 보기 · 편집 · 저장 |
-| XLSX · XLSM | 보기 · 편집 · 저장 |
-| PDF | 보기 · 편집 · 저장 (암호 PDF 포함) |
-| CSV | 통합 문서로 열어 편집하고 다시 CSV 로 저장 |
-| TXT · MD | 보기 (인코딩 자동 감지: UTF-8 · EUC-KR · UTF-16) |
-| PPTX · PPTM · PPSX · PPSM · POTX · POTM | 보기 · 편집 · 저장 · 슬라이드 쇼 (PPSX 는 열면 바로 쇼) |
-| DOC · XLS · PPT (97-2003) | 새 형식으로 바꿔 보기 · 편집, 저장은 DOCX · XLSX · PPTX 로 ([docs/legacy-office.md](docs/legacy-office.md)) |
+| Windows 10 · 11 (x64) | `omnidoc_*_x64-setup.exe` |
+| macOS, Apple silicon | `omnidoc_*_aarch64.dmg` |
+| macOS, Intel | `omnidoc_*_x64.dmg` |
 
-## 주요 기능
+The macOS build is not signed with an Apple Developer certificate. After moving the app to Applications, run this once in Terminal:
 
-- 한글 · Word 보기: 글자 · 문단 모양, 표, 그림 · 도형 · 글상자, 머리말 · 꼬리말, 각주 · 미주, 문단 번호, 다단, 수식, 옛한글
-- Word 의 변경 내용 추적 · 메모 표시
-- 한글 · Word 편집: 글 고치기, 글자 · 문단 모양, 표 편집, 그림 · 각주 넣기, 하이퍼링크, 찾아 바꾸기, 인쇄, 되돌리기
-- Excel: 함수 240여 개 계산, 셀 서식 · 조건부 서식 · 데이터 유효성, 표 · 차트 · 피벗 테이블 · 스파크라인, 필터 · 정렬, Excel 과 같은 탭 리본
-- Excel 피벗: 슬라이서 · 시간 표시 막대로 거르기, 레이블 필터 / 사용자 지정 보기
-- Excel 개체: 아이콘(SVG) · 3D 모델(GLB, 끌어서 돌리기) · SmartArt(레이아웃 159종, 텍스트 창) · 수식 편집기 · 양식 컨트롤(단추 · 확인란 · 콤보 상자 등, 셀 연결)
-- VBA 매크로: 실행기 내장 (셀 · 서식 · 시트 · 함수 · 반복 · 오류 처리 · 이벤트), VBA 편집기 · 직접 실행 창 · 매크로 기록, 고친 코드를 .xlsm 에 저장 (파일 · 다른 프로그램을 건드리는 명령은 실행하지 않음)
-- 맞춤법 검사 (Windows 맞춤법 사전 + 자주 틀리는 말), 쿼리 및 연결 (Power Query M 보기, 텍스트 · CSV 원본 새로 고침)
-- PDF 보기: 쪽 썸네일 · 책갈피 · 찾기 · 글자 고르기 · 링크 · 레이어 · 첨부 파일 · 서명 정보, 연속 · 두 쪽 · 한 쪽 · 전체 화면 · 어둡게 읽기, 소리 내어 읽기
-- PDF 주석: 형광펜 · 밑줄 · 취소선 · 물결선 · 메모 · 글상자 · 펜 · 선 · 화살표 · 도형 · 다각형 · 도장 · 서명 · 거리 · 넓이 재기, 답글 · 상태, XFDF 내보내기 · 가져오기
-- PDF 편집: 글자 넣기 · 쪽의 글자 고치기 · 그림 · 흰색 덮기 · 링크, 워터마크 · 머리글/바닥글 · 배경 · 쪽 번호 · 베이츠 번호, 글자 인식 (Windows OCR)
-- PDF 쪽: 순서 바꾸기 · 회전 · 지우기 · 복제 · 빈 쪽 · 다른 PDF · 그림에서 넣기 · 바꾸기 · 자르기 · 추출 · 나누기 · 쪽 번호 매기기
-- PDF 양식 · 보안: 양식 채우기 · 필드 만들기 · 평면화, 가리기 (글자 · 그림 · 선을 실제로 지움), 암호 (AES-256 · AES-128), 숨은 정보 지우기, 문서 비교, Word · Excel · 그림 · 텍스트로 내보내기
-- PowerPoint 보기: 마스터 · 레이아웃 상속, 테마 색 · 글꼴, 프리셋 도형 · 자유형 · 그룹, 그림 · 표 · 차트 · SmartArt (저장된 그림으로), 여러 슬라이드 · 개요 · 읽기용 보기
-- PowerPoint 편집: 글 고치기 (글꼴 · 단락 · 글머리표 · 수준), 도형 · 텍스트 상자 · 그림 · 표 넣기, 옮기기 · 크기 · 회전 · 정렬 · 그룹, 채우기 · 윤곽선 · 그림자, 펜 · 형광펜, 새 슬라이드 · 레이아웃 · 복제 · 숨기기 · 끌어서 순서 바꾸기, 배경 · 슬라이드 크기 · 테마 색 · 글꼴, 머리글/바닥글, 링크, 슬라이드 노트, 메모, 찾아 바꾸기, 맞춤법, 인쇄 · 그림 (PNG) 내보내기
-- PowerPoint 쇼: 전환 18종 · 애니메이션 (나타내기 · 강조 · 끝내기, 클릭 · 함께 · 다음), 발표자 보기 (다음 슬라이드 · 노트 · 시간), 펜 · 레이저 포인터
-- 한글 문서 암호: 한글 2007 이후 HWP 5.0 ('보통' 수준) 와 한글 97 암호 문서는 암호를 넣어 엽니다. 저장하면 암호 없이 저장됩니다 (저장할 때 묻습니다)
-- 한글 97 (HWP 3.0) 은 HWPX 로 바꿔 열고 .hwpx 로 저장합니다 ([docs/hwp-legacy.md](docs/hwp-legacy.md))
-- 열 수 없는 것: 한글 2.x 이하, 공개 자료가 없는 옛 암호 방식 (한글 2004 이전 · '높음' 수준), HWPX 암호 문서
+```bash
+xattr -cr /Applications/omnidoc.app
+```
 
-## 설치
+From 0.2.1 on, the app updates itself: an **Update x.y.z** button appears in the top-right corner when a new release is out. Update packages are installed only after their signature is verified.
 
-[Releases](https://github.com/Eehnodu/omnidoc/releases) 에서 내려받습니다.
+Text recognition (OCR) and the system spelling dictionary are available on Windows only. Linux builds are not provided yet.
 
-- Windows: `omnidoc_*_x64-setup.exe`
-- macOS: Apple 실리콘은 `*_aarch64.dmg`, 인텔은 `*_x64.dmg`. Apple 인증서로 서명하지 않은 앱이라 응용 프로그램 폴더에 넣은 뒤 터미널에서 `xattr -cr /Applications/omnidoc.app` 를 한 번 실행합니다. (글자 인식 · Windows 맞춤법 사전은 Windows 에서만 됩니다)
+## Supported formats
 
-`v*` 태그를 올리면 GitHub Actions 가 설치 파일을 만들어 릴리스에 올립니다.
+| Format | View | Edit | Save |
+|---|:-:|:-:|---|
+| HWP 5.0 · HWPX | ✓ | ✓ | Same format |
+| DOCX | ✓ | ✓ | Same format |
+| XLSX · XLSM | ✓ | ✓ | Same format (VBA project kept) |
+| PPTX · PPTM · PPSX · PPSM · POTX · POTM | ✓ | ✓ | Same format, plus slide show |
+| PDF | ✓ | ✓ | PDF (encrypted PDFs included) |
+| CSV | ✓ | ✓ | CSV or XLSX |
+| TXT · MD | ✓ | | Encoding auto-detected (UTF-8 · EUC-KR · UTF-16) |
+| DOC · XLS · PPT (97–2003) | ✓ | ✓ | Converted on open, saved as DOCX · XLSX · PPTX ([details](docs/legacy-office.md)) |
+| HWP 3.0 (Hangul 97) | ✓ | ✓ | Converted on open, saved as HWPX ([details](docs/hwp-legacy.md)) |
 
-### 앱 안 업데이트 (0.2.1 부터)
+Password-protected HWP documents (HWP 5.0 "normal" level from Hangul 2007 on, and Hangul 97) open after entering the password.
 
-앱을 켜면 몇 초 뒤 최신 릴리스의 `latest.json` 을 확인해, 새 버전이 있으면 위쪽 오른편에 **업데이트 x.y.z** 버튼이 나옵니다. 평소에는 같은 자리의 ↻ 버튼으로 직접 확인합니다. 누르면 받아서 설치하고 앱을 다시 켭니다(저장하지 않은 고침이 있으면 먼저 묻습니다). 0.2.0 이하는 이 기능이 없어 0.2.1 은 한 번 직접 내려받아 설치해야 합니다.
+## Features
 
-- 설치 파일은 서명을 확인한 뒤에만 설치됩니다. 공개 키는 `src-tauri/tauri.conf.json` 의 `plugins.updater.pubkey`, 비밀 키는 저장소 비밀값 `TAURI_SIGNING_PRIVATE_KEY`(원본은 개발자 PC 의 `~/.config/xerostai/secrets/omnidoc-updater.key`, 비밀번호 없음)입니다.
-- **비밀 키를 잃으면 이미 설치된 앱에 업데이트를 보낼 수 없습니다** — 새 키로 바꾼 판은 다시 직접 설치해야 합니다. 키 파일을 따로 보관해 두세요.
-- 릴리스 워크플로(`.github/workflows/release.yml`)는 초안 릴리스를 한 번 만들고 → 세 빌드가 설치 파일과 `.sig` 를 올리고 → 셋이 모두 성공하면 `latest.json` 을 한 번에 만들어 릴리스를 공개합니다. 빌드가 하나라도 실패하면 초안으로 남아 앱이 그 판을 받지 않습니다. 릴리스 설명은 `.github/release-notes.md` 입니다.
+<table>
+<tr>
+<td width="50%"><img src="docs/images/excel.png" alt="Spreadsheet editor with an Excel-style ribbon"></td>
+<td width="50%"><img src="docs/images/powerpoint.png" alt="Presentation editor with slide thumbnails"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/images/pdf.png" alt="PDF viewer with page thumbnails and editing tabs"></td>
+<td width="50%"><img src="docs/images/hwp.png" alt="HWPX document with the editing toolbar"></td>
+</tr>
+</table>
 
-## 실행
+<sub>Screenshots are taken from the browser preview (`npm run dev`) with the sample files in this repository.</sub>
 
-필요: Node.js 22+, Rust (stable). Windows 는 Visual Studio C++ 빌드 도구와 WebView2 가 있어야 합니다.
+### HWP and Word
+
+- Rendering: character and paragraph formatting, tables, pictures, shapes and text boxes, headers and footers, footnotes and endnotes, paragraph numbering, multi-column layout, equations, old Hangul (Hanyang PUA)
+- Word: tracked changes and comments are shown
+- Editing: text, character and paragraph formatting, table structure (insert and delete rows and columns, merge and split cells), pictures, footnotes, hyperlinks, page setup, find and replace, undo and redo, printing
+
+### Excel
+
+- A formula engine with 240+ functions, dynamic array spilling and structured references
+- Cell formatting, conditional formatting, data validation, filters and sorting, an Excel-style tabbed ribbon
+- Tables, charts, pivot tables with slicers and timelines, sparklines, outlines, sheet protection
+- Objects: SVG icons, 3D models (GLB), SmartArt, an equation editor, form controls linked to cells
+- A built-in VBA interpreter with an editor, an immediate window and macro recording. Statements that touch files or other programs are not executed
+- Spell checking, queries and connections (view Power Query M, refresh text and CSV sources)
+
+### PowerPoint
+
+- Rendering: master and layout inheritance, theme colors and fonts, preset shapes, freeforms and groups, pictures, tables, charts
+- Editing: text, shapes, text boxes, pictures and tables; move, resize, rotate, align and group; fill, outline and shadow; ink; slide layouts, backgrounds, slide size and theme; headers and footers, notes, comments, find and replace
+- Slide show: 18 transitions, entrance · emphasis · exit animations, presenter view with notes and timer, pen and laser pointer
+- Export slides as PNG images
+
+### PDF
+
+- Viewing: page thumbnails, bookmarks, search, text selection, links, layers, attachments, signature information; continuous, two-page, single-page and full-screen modes; read aloud
+- Annotations: highlight, underline, strikeout, squiggly, notes, text boxes, ink, lines, arrows, shapes, polygons, stamps, signatures, distance and area measurement, replies and status, XFDF import and export
+- Editing: add text, edit text on the page, pictures, whiteout, links, watermarks, headers and footers, backgrounds, page numbers, Bates numbers, OCR (Windows)
+- Pages: reorder, rotate, delete, duplicate, insert blank pages or pages from other PDFs and images, replace, crop, extract, split
+- Forms and security: fill in and create form fields, flatten; redaction that actually removes the text, images and paths underneath; passwords (AES-256 · AES-128); remove hidden information; compare documents; export to Word, Excel, images and text
+
+## How saving works
+
+Document formats carry far more than any one editor understands. To avoid losing that, omnidoc keeps the original file in memory and writes back only what was edited:
+
+- **HWP**: untouched records are copied from the original record stream; changed paragraphs and tables are re-encoded.
+- **HWPX · DOCX · XLSX · PPTX**: untouched package parts are copied byte for byte; changed XML is patched in place.
+- **PDF**: changed and added objects are written either as an incremental update appended to the original file or as a full rewrite; font subsets and annotation appearances are generated in Rust.
+
+The writers are covered by round-trip tests and a randomized edit-and-save test (`src-tauri/src/formats/edit_fuzz.rs`) that edits documents at random, saves them, and checks that re-reading gives the edited text back.
+
+## Known limitations
+
+- Hangul 2.x and older files, HWP passwords from Hangul 2004 and earlier or at the "high" level, and password-protected HWPX cannot be opened.
+- A password-protected HWP is saved without its password (the app asks first).
+- Legacy formats (DOC · XLS · PPT, HWP 3.0) are saved in their modern counterpart, not in the original format.
+- In PowerPoint, SmartArt and charts are drawn from the picture and cached values saved in the file; new charts, SmartArt, video and audio cannot be inserted. 3D transitions play as a fade.
+- Complex layouts may paginate differently from Hancom Office or Word.
+
+## Build from source
+
+Requirements: Node.js 22+, Rust (stable). On Windows you also need the Visual Studio C++ build tools and WebView2.
 
 ```bash
 npm install
-npm run tauri dev     # 앱 실행
-npm run tauri build   # 설치 파일 만들기 (NSIS)
+npm run tauri dev     # run the app
+npm run tauri build   # build the installer
 ```
 
-`npm run dev` 로 브라우저에서 열면(http://localhost:1420) Tauri 백엔드 대신 샘플 응답(`src/dev/mockTauri.ts`)으로 화면만 확인할 수 있습니다.
+`npm run dev` opens the UI in a browser at http://localhost:1420 with a mocked backend (`src/dev/mockTauri.ts`), which is enough for most UI work and needs no Rust toolchain.
 
-앱 아이콘 원본은 `src-tauri/icons/source.png`(1024px, 바깥 투명)입니다. 바꾸면 `npx tauri icon src-tauri/icons/source.png` 로 모든 크기를 다시 만들고, 이 명령이 함께 만드는 `android/` · `ios/` 폴더는 지웁니다. 툴바 로고는 `64x64.png` 를 그대로 씁니다.
-
-## 테스트
+## Tests
 
 ```bash
-npm test                      # 프런트엔드 (vitest)
-cd src-tauri && cargo test    # Rust 읽기 · 저장
+npm test                      # front end (Vitest)
+cd src-tauri && cargo test    # Rust readers and writers
 ```
 
-`test_file/` 에 형식별 샘플이 있습니다. 올리면 안 되는 실제 문서는 `test_file/private/` 에 두면 커밋되지 않습니다.
+Both run in [CI](.github/workflows/ci.yml) on every push and pull request. Sample files for each format are in `test_file/`. Put real documents that must not be published in `test_file/private/`, which is git-ignored.
 
-## 구조
+## Project layout
 
 ```
-src/                  React 화면 (형식별 뷰어 · 편집기)
+src/                    React UI (one viewer / editor per format)
+  component/viewer/     flow (HWP · Word), sheet (Excel), slide (PowerPoint), pdf
+  lib/legacy/           converters for DOC · XLS · PPT · HWP 3.0 and HWP passwords
 src-tauri/src/
-  document.rs         형식 판별 (확장자 + 파일 시그니처)
-  formats/            형식별 읽기 · 저장 (hwp · hwpx · docx · xlsx · pdf …)
-  ocr.rs              Windows 글자 인식
+  document.rs           format detection (extension + file signature)
+  formats/              readers and writers (hwp · hwpx · docx · xlsx · pdf …)
+  ocr.rs                Windows OCR
+docs/                   design notes per format (Korean)
+test_file/              sample documents
 ```
 
-## 기술 스택
+Stack: Tauri 2 · Rust · React 19 · TypeScript · Vite
 
-Tauri 2 · Rust · React 19 · TypeScript · Vite
+## Contributing
 
-## 라이선스
+Bug reports with a sample file that reproduces the problem are the most useful contribution. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up, test and submit changes, and [SECURITY.md](SECURITY.md) for reporting vulnerabilities. Issues and pull requests in Korean or English are both welcome.
 
-[MIT](LICENSE). 아래 서드파티 라이선스에 적은 파일은 각자의 라이선스를 따릅니다 (예: `src/lib/legacy/hwp3code.ts` 는 MPL 2.0).
+Release history is in [CHANGELOG.md](CHANGELOG.md); the release process is described in [docs/releasing.md](docs/releasing.md).
 
-## 서드파티 라이선스
+## License
 
-- `test_file/hwp-rs/`: [hwp-rs](https://github.com/hahnlee/hwp-rs) 테스트 파일, Apache License 2.0 ([출처 · 목록](test_file/hwp-rs/README.md), 원문 `test_file/hwp-rs/LICENSE`)
-- 본 제품은 한글과컴퓨터의 글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다. (한컴 공개 문서의 저작권 조항에 따라 앱 정보 창 · 이 문서 · HWP 소스에 적습니다)
-- HWP 파서(`src-tauri/src/formats/hwp.rs`)는 한컴 공개 사양으로 새로 작성했고, 실제 파일과 사양이 다른 부분만 hwp-rs 의 주석을 참고했습니다 (코드 복사 없음)
-- 옛한글 변환은 KTUG 한양 PUA 변환표(공개 도메인)를 씁니다
-- 한글 97 문자 변환 표 (`src/lib/legacy/hwp3code.ts`) 는 [LibreOffice](https://github.com/LibreOffice/core) hwpfilter 에서 옮겼습니다 — 그 파일은 MPL 2.0 을 따릅니다
-- 한글 97 문서 암호 (`src/lib/legacy/hwp3.ts`) 는 [rhwp](https://github.com/edwardkim/rhwp) `rhwp-password-crypto` (MIT, Copyright (c) 2025-2026 Edward Kim) 를 따라 만들었습니다. HWP 5.0 문서 암호는 공개 역공학 구현 ([hwp-extract](https://github.com/volexity/hwp-extract) BSD-3 · [hwp-crypto](https://github.com/dumoknam/hwp-crypto) MIT · rhwp) 의 알고리즘을 다시 구현했습니다
-- PDF 화면은 [pdf.js](https://github.com/mozilla/pdf.js) (pdfjs-dist, Apache License 2.0) 로 그립니다. PDF 저장 (교차 참조 · 암호 · 글꼴 서브셋 · 주석 모양) 은 Rust 로 새로 작성했습니다
+[MIT](LICENSE). Files listed below follow their own licenses (for example, `src/lib/legacy/hwp3code.ts` is under MPL 2.0).
+
+## Third-party notices
+
+- This product was developed with reference to the HWP document file (.hwp) format specification published by Hancom Inc. The notice required by that specification, in its original wording: "본 제품은 한글과컴퓨터의 글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다."
+- `test_file/hwp-rs/`: test files from [hwp-rs](https://github.com/hahnlee/hwp-rs), Apache License 2.0 ([source and list](test_file/hwp-rs/README.md), full text in `test_file/hwp-rs/LICENSE`)
+- The HWP parser (`src-tauri/src/formats/hwp.rs`) was written from Hancom's published specification. Comments in hwp-rs were consulted only where real files differ from the specification; no code was copied
+- Old Hangul conversion uses the KTUG Hanyang PUA table (public domain)
+- The Hangul 97 character tables (`src/lib/legacy/hwp3code.ts`) are ported from the [LibreOffice](https://github.com/LibreOffice/core) hwpfilter and remain under MPL 2.0
+- Hangul 97 password handling (`src/lib/legacy/hwp3.ts`) follows [rhwp](https://github.com/edwardkim/rhwp) `rhwp-password-crypto` (MIT, Copyright (c) 2025-2026 Edward Kim). HWP 5.0 password handling reimplements the algorithm documented by public reverse-engineered implementations ([hwp-extract](https://github.com/volexity/hwp-extract) BSD-3 · [hwp-crypto](https://github.com/dumoknam/hwp-crypto) MIT · rhwp)
+- PDF pages are rendered with [pdf.js](https://github.com/mozilla/pdf.js) (pdfjs-dist, Apache License 2.0). PDF saving (cross-reference tables, encryption, font subsetting, annotation appearances) is written in Rust for this project
+
+Full license texts are also shown in the app (click the version in the status bar).

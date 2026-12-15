@@ -2,6 +2,16 @@
   "name": "omnidoc",
   "private": true,
   "version": "0.2.5",
+  "description": "Desktop app to open, edit and save HWP, Word, Excel, PowerPoint and PDF documents",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Eehnodu/omnidoc.git"
+  },
+  "homepage": "https://github.com/Eehnodu/omnidoc#readme",
+  "bugs": {
+    "url": "https://github.com/Eehnodu/omnidoc/issues"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

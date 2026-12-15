@@ -1,0 +1,32 @@
+name: Feature request / 기능 제안
+description: Something omnidoc cannot do yet / 아직 안 되는 기능
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Korean or English is fine. / 한국어 · 영어 모두 괜찮습니다.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do / 하려는 일
+      description: The task you could not finish, rather than the button you want / 원하는 단추보다, 끝내지 못한 일을 적어 주세요
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: File format / 문서 형식
+      options:
+        - HWP / HWPX
+        - Word
+        - Excel
+        - PowerPoint
+        - PDF
+        - All formats or the app itself / 모든 형식 · 앱 자체
+    validations:
+      required: true
+  - type: textarea
+    id: reference
+    attributes:
+      label: How other programs do it / 다른 프로그램에서는
+      description: Where this is in Hancom Office, Microsoft Office or a PDF editor, if it exists there / 한컴오피스 · MS Office · PDF 편집기의 어느 메뉴인지
