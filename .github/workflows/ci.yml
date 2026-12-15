@@ -1,0 +1,60 @@
+# 테스트: push · PR 마다 프런트엔드 (타입 검사 · vitest · 빌드) 와 Rust 읽기 · 저장 테스트를 돌린다.
+# 설치 파일을 만드는 것은 release.yml (v* 태그) 이다
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm test
+
+      # tsc (타입 검사) → vite build
+      - run: npm run build
+
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      # Tauri 는 컴파일할 때 frontendDist (../dist) 가 있어야 한다
+      - run: npm ci
+      - run: npm run build
+
+      - run: cargo test
+        working-directory: src-tauri
