@@ -810,41 +810,6 @@
   color: var(--danger);
 }
 
-/* ── 인쇄 */
-.pdf-print {
-  display: none;
-}
-
-@media print {
-  body * {
-    visibility: hidden;
-  }
-
-  .pdf-print,
-  .pdf-print * {
-    visibility: visible;
-  }
-
-  .pdf-print {
-    display: block;
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-  }
-
-  .pdf-print img {
-    display: block;
-    width: 100%;
-    page-break-after: always;
-    break-after: page;
-  }
-
-  @page {
-    margin: 0;
-  }
-}
-
 /* 문서 비교 */
 .pdf-compare__sum {
   flex: 1;

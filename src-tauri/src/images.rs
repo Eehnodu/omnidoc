@@ -65,6 +65,16 @@ pub fn add(mime: String, bytes: Vec<u8>) -> String {
     format!("{KEY_PREFIX}{key}")
 }
 
+/// 다 쓴 문서의 그림을 모두 내린다. value 는 그 문서의 그림 값 아무거나 하나
+pub fn release(value: &str) {
+    let Some((id, _)) = value.strip_prefix(KEY_PREFIX).and_then(|k| k.split_once('/')) else { return };
+    let Ok(number) = id.parse::<u64>() else { return };
+    let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
+    store.documents.retain(|d| *d != number);
+    let prefix = format!("{id}/");
+    store.images.retain(|key, _| !key.starts_with(&prefix));
+}
+
 /// 문서의 그림 값(열쇠 또는 data: URL)에서 바이트 꺼내기 (저장할 때 새 그림을 패키지에 넣는다)
 pub fn bytes_of(value: &str) -> Option<(String, Vec<u8>)> {
     if let Some(key) = value.strip_prefix(KEY_PREFIX) {
@@ -116,5 +126,16 @@ mod tests {
         let (mime, bytes) = lookup(&format!("/{key}")).expect("보관됨");
         assert_eq!(mime, "image/png");
         assert_eq!(bytes.as_slice(), &[0, 1, 2]);
+
+        // 여러 파일을 바꾸는 동안 (읽고 바로 내린다) 열어 둔 문서의 그림은 남아 있어야 한다
+        for _ in 0..KEEP_DOCUMENTS * 2 {
+            let mut other = FlowDocument::default();
+            other.images.insert("a".into(), "data:image/png;base64,AAEC".into());
+            externalize(&mut other);
+            let value = other.images["a"].clone();
+            release(&value);
+            assert!(bytes_of(&value).is_none(), "내린 그림은 없다");
+        }
+        assert!(lookup(&key).is_some(), "열어 둔 문서의 그림은 그대로");
     }
 }

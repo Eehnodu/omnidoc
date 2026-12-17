@@ -38,6 +38,7 @@ jobs:
       matrix:
         platform: [windows-latest, macos-latest]
     runs-on: ${{ matrix.platform }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 

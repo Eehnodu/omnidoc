@@ -139,6 +139,40 @@ export async function pickDocumentPath(): Promise<string | null> {
   return typeof selected === "string" ? selected : null;
 }
 
+// ───── 변환 ─────
+
+/** 지금 화면 밖 인쇄 영역에 그려 둔 쪽들을 PDF 파일로 쓴다 (인쇄 창 없이) */
+export function printToPdf(path: string, /** 첫 용지 크기 (pt) */ paper: { width: number; height: number }): Promise<void> {
+  return invoke<void>("print_to_pdf", { path, ...paper });
+}
+
+/** 변환이 끝난 문서의 원본 · 그림을 앱 보관소에서 내린다. 그대로 두면 열어 둔 문서의 것이 밀려나 저장할 수 없게 된다 */
+export function releaseDocument(doc: { source?: number | null; images?: Record<string, string> }): Promise<void> {
+  return invoke<void>("release_document", { source: doc.source ?? null, image: Object.values(doc.images ?? {}).find((v) => v.startsWith("omnidoc-image:")) ?? null });
+}
+
+/** 한글 · Word 문서를 다른 형식으로 바꿔 쓴다. 돌려주는 값은 옮기지 못했거나 달라진 것의 설명 */
+export function convertDocument(doc: FlowDocument, target: "hwp" | "hwpx" | "docx", path: string): Promise<string[]> {
+  return invoke<string[]>("convert_document", { doc, target, path });
+}
+
+/** 이미 있는 파일을 덮지 않을 경로 ("보고서.pdf" 가 있으면 "보고서 (1).pdf") */
+export function freePath(path: string): Promise<string> {
+  return invoke<string>("free_path", { path });
+}
+
+/** 폴더 안 (하위 폴더는 빼고) 의 문서 경로들 */
+export function listDocuments(folder: string, extensions: string[]): Promise<string[]> {
+  return invoke<string[]>("list_documents", { folder, extensions });
+}
+
+/** 바꿀 문서들 고르기 */
+export async function pickConvertPaths(extensions: string[]): Promise<string[]> {
+  const selected = await open({ multiple: true, directory: false, filters: [{ name: "문서", extensions }] });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
+}
+
 // ───── PDF ─────
 
 /** PDF 원본 바이트 */

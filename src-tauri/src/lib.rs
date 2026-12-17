@@ -3,6 +3,7 @@ mod formats;
 mod images;
 mod model;
 mod packages;
+pub mod print;
 mod ocr;
 mod spell;
 mod text;
@@ -171,6 +172,67 @@ fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> 
         let _ = std::fs::remove_file(&tmp);
         format!("저장하지 못했습니다: {e}")
     })
+}
+
+/// 화면 밖 인쇄 영역에 그려 둔 쪽들을 PDF 파일로 쓴다 (인쇄 창 없이). width · height 는 첫 용지 크기 (pt)
+#[tauri::command]
+async fn print_to_pdf(window: tauri::WebviewWindow, path: PathBuf, width: f64, height: f64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = print::to_pdf(&window, print::Paper { width, height })?;
+        write_atomically(&path, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 한글 · Word 문서를 다른 형식의 새 파일로 바꾼다. 돌려주는 값은 옮기지 못했거나 달라진 것의 설명
+#[tauri::command]
+async fn convert_document(doc: model::FlowDocument, target: formats::convert::Target, path: PathBuf) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (bytes, notes) = with_big_stack(move || formats::convert::convert(&doc, target, &images::bytes_of))?;
+        write_atomically(&path, &bytes)?;
+        Ok(notes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 다 쓴 문서의 원본 · 그림을 보관소에서 내린다 (여러 파일을 바꿀 때 열어 둔 문서의 것이 밀려나지 않게)
+#[tauri::command]
+fn release_document(source: Option<u64>, image: Option<String>) {
+    if let Some(id) = source {
+        packages::release(id);
+    }
+    if let Some(value) = image {
+        images::release(&value);
+    }
+}
+
+/// 이미 있는 파일을 덮지 않을 경로 ("보고서.pdf" 가 있으면 "보고서 (1).pdf")
+#[tauri::command]
+fn free_path(path: PathBuf) -> PathBuf {
+    if !path.exists() {
+        return path;
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (1..).map(|n| path.with_file_name(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap_or(path)
+}
+
+/// 폴더 안 문서들 (하위 폴더 · 숨김 파일 · Office 가 열어 둔 동안 만드는 ~$ 파일은 뺀다)
+#[tauri::command]
+fn list_documents(folder: PathBuf, extensions: Vec<String>) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(&folder).map_err(|e| format!("폴더를 열 수 없습니다: {e}"))?;
+    let mut out: Vec<String> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(['~', '.'])))
+        .filter(|p| p.extension().is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x))))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    Ok(out)
 }
 
 /// 글 파일로 저장한다 (CSV 내보내기 등). bom이면 UTF-8 BOM을 붙인다 (Excel이 한글을 바로 읽게).
@@ -343,6 +405,11 @@ fn serve_image(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<
     .unwrap_or_default()
 }
 
+/// 앱 설정 (tauri.conf.json). 시험도 같은 것을 쓴다 — 매크로를 두 번 펼치면 macOS 에서 Info.plist 가 두 번 실린다
+pub fn context() -> tauri::Context {
+    tauri::generate_context!()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -381,6 +448,11 @@ pub fn run() {
             new_xlsx_document,
             save_xlsx_document,
             save_text_file,
+            print_to_pdf,
+            convert_document,
+            release_document,
+            free_path,
+            list_documents,
             load_image,
             load_model3d,
             spell_check,
@@ -396,6 +468,6 @@ pub fn run() {
             save_binary_file,
             read_file_base64
         ])
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running tauri application");
 }

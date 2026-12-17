@@ -148,7 +148,7 @@ import FunctionDialog from "./FunctionDialog";
 import FormatDialog from "./FormatDialog";
 import { CATALOG, CATEGORIES, formulaContext, functionInfo, suggest, syntaxOf, toggleAbsolute } from "./formula/catalog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import PrintSheet, { PageLayoutView } from "./PrintSheet";
+import PrintSheet, { PageLayoutView, printableSheets } from "./PrintSheet";
 import { layoutPages } from "./pages";
 import { CondManager } from "./CondManager";
 import { addPivotSlicers, addSlicers, pickSlicerItem, removeSlicer, SLICER_STYLES, slicerColors } from "./slicers";
@@ -254,7 +254,7 @@ interface Props {
 }
 
 /** 문서 불러오기: XLSX 는 그대로, 새 문서는 빈 통합 문서, CSV 는 빈 통합 문서에 칸으로 */
-async function loadSheetDoc(key: string): Promise<Workbook> {
+export async function loadSheetDoc(key: string): Promise<Workbook> {
   const [kind, path] = key.split("\u0000");
   if (kind === "new") return newXlsxDocument();
   if (kind === "csv") {
@@ -314,7 +314,8 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
     });
   }, [ed]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [printing, setPrinting] = useState(false);
+  // 인쇄할 시트들 · PDF 로 저장할 경로 (없으면 인쇄 창)
+  const [printing, setPrinting] = useState<{ sheets: number[]; pdf?: string } | null>(null);
   const [fnDialog, setFnDialog] = useState<{ category?: (typeof CATEGORIES)[number] } | null>(null);
   const [formatDialog, setFormatDialog] = useState(false);
   const showFormulas = !!sheet.showFormulas;
@@ -1025,7 +1026,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
       if (k === "l" && e.shiftKey) return stop(toggleFilter);
       if ((k === "t" || k === "l") && !e.shiftKey) return stop(() => openTableDialog("TableStyleMedium2"));
       if (key === "F3") return stop(() => setNameDialog(true));
-      if (k === "p") return stop(() => setPrinting(true));
+      if (k === "p") return stop(() => setPrinting((p) => p ?? { sheets: [s] }));
       if (k === "z") return stop(ed.undo);
       if (k === "y") return stop(ed.redo);
       if (k === "c") return stop(() => doCopy(false));
@@ -1356,7 +1357,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyP") {
         e.preventDefault();
-        setPrinting(true);
+        setPrinting((p) => p ?? { sheets: [s] });
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === "KeyF" || e.code === "KeyH")) {
@@ -2135,6 +2136,14 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
     });
     refocus();
   };
+  const exportPdf = async (which: "all" | "one") => {
+    const sheets = which === "one" ? [s] : printableSheets(wb);
+    if (!sheets.length) return setNotice("PDF로 저장할 내용이 없어요");
+    const path = await pickExportPath(doc.path || doc.name, "pdf", "PDF 문서");
+    if (!path) return;
+    setNotice("PDF로 저장하는 중…");
+    setPrinting({ sheets, pdf: path });
+  };
   const exportCsv = async () => {
     const path = await pickExportPath(doc.path, "csv", "CSV (쉼표로 분리)");
     if (!path) return;
@@ -2658,8 +2667,8 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
         {
           name: "인쇄 · 내보내기",
           items: [
-            { label: "인쇄", icon: <Printer size={20} />, big: true, run: () => setPrinting(true), title: "인쇄 (Ctrl+P)" },
-            { label: "PDF로 내보내기", icon: <FileType2 size={20} />, big: true, run: () => (setNotice("인쇄 창에서 프린터를 \"PDF로 저장\" (또는 Microsoft Print to PDF) 로 고르세요"), setPrinting(true)), title: "쪽 나누기 · 머리글/바닥글을 그대로 PDF로" },
+            { label: "인쇄", icon: <Printer size={20} />, big: true, run: () => setPrinting((p) => p ?? { sheets: [s] }), title: "인쇄 (Ctrl+P)" },
+            { label: "PDF로 저장", icon: <FileType2 size={20} />, big: true, run: () => void exportPdf("all"), menu: [{ label: "모든 시트", run: () => void exportPdf("all") }, { label: "지금 시트만", run: () => void exportPdf("one") }], title: "쪽 나누기 · 머리글/바닥글을 그대로 PDF로" },
           ],
         },
         {
@@ -3099,7 +3108,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
             { label: "눈금선 인쇄", icon: <Grid2x2 size={15} />, on: !!page.gridlines, run: () => changePage({ gridlines: !page.gridlines || undefined }) },
             { label: "제목 보기", icon: <Columns2 size={15} />, on: !sheet.hideHeaders, run: () => ed.view((book, sh) => updateSheet(book, sh, (x) => ({ ...x, hideHeaders: !x.hideHeaders || undefined, dirty: true }))), title: "행 · 열 머리글 보이기" },
             { label: "제목 인쇄", icon: <Columns2 size={15} />, on: !!page.headings, run: () => changePage({ headings: !page.headings || undefined }) },
-            { label: "인쇄", icon: <Printer size={20} />, big: true, run: () => setPrinting(true), title: "인쇄 (Ctrl+P)" },
+            { label: "인쇄", icon: <Printer size={20} />, big: true, run: () => setPrinting((p) => p ?? { sheets: [s] }), title: "인쇄 (Ctrl+P)" },
           ],
         },
         {
@@ -4403,7 +4412,7 @@ function SheetEditorView({ doc, initial, onStatus, onModified, onReopen, onNew }
             </div>
           </div>
         )}
-        {printing && <PrintSheet wb={wb} sheet={sheet} sheetIndex={s} onDone={() => setPrinting(false)} />}
+        {printing && <PrintSheet wb={wb} sheets={printing.sheets} file={doc.name} path={doc.path} pdfPath={printing.pdf} onDone={(error) => (setPrinting(null), printing.pdf && setNotice(error ? `PDF로 저장하지 못했어요: ${error}` : "PDF로 저장했어요"))} />}
         {pivotDialog && (
           <PivotDialog
             source={(() => {

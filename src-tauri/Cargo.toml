@@ -1,6 +1,6 @@
 [package]
 name = "omnidoc"
-version = "0.2.5"
+version = "0.3.0"
 description = "한글 · Word · Excel · PowerPoint · PDF 문서 툴"
 authors = ["Eehnodu"]
 license = "MIT"
@@ -15,6 +15,11 @@ edition = "2024"
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
 name = "omnidoc_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+# 진짜 창을 띄워 PDF 를 만들어 본다. macOS 는 창을 주 스레드에서만 열 수 있어 시험 틀을 쓰지 않는다
+[[test]]
+name = "print_pdf"
+harness = false
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -39,6 +44,15 @@ tauri-plugin-process = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
+# PDF 로 저장 (src/print/win.rs). wry 와 같은 판이어야 한다
+webview2-com = "0.39"
+
+# PDF 로 저장 (src/print/mac.rs). wry 와 같은 판
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSGraphics", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSObject", "NSString", "NSURL"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "objc2-app-kit"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2"

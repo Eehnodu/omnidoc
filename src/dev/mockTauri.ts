@@ -3,6 +3,9 @@ import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { DocumentInfo, Format } from "../types/document";
 import { FORMAT_META } from "../lib/format";
 
+const mockDocs = () => (window as unknown as { __mockDocs?: Record<string, string> }).__mockDocs;
+const mockDoc = (path: unknown) => mockDocs()?.[String(path)];
+
 const SAMPLE_DIR = "C:\\Users\\me\\Documents\\샘플";
 
 const SAMPLES: Record<string, { format: Format; text?: string; size?: number }> = {
@@ -152,9 +155,13 @@ export function installMockTauri() {
           return null;
         case "inspect_document":
           return info(String(args?.path));
+        case "read_hwp_document":
+        case "read_docx_document":
         case "read_hwpx_document":
           // test_file/sample.hwpx 를 Rust 파서로 읽은 결과 (cargo test export_preview_fixture -- --ignored)
           // 실제 앱처럼 원본 보관 번호를 붙여 저장 흐름도 확인할 수 있게 한다
+          // 확인용: window.__mockDocs[경로] 에 주소를 넣어 두면 그 JSON 을 문서로 연다 (cargo test export_json)
+          if (mockDoc(args?.path)) return fetch(mockDoc(args?.path)!).then((r) => r.json());
           return import("./sample-hwpx.json").then((m) => ({ ...m.default, source: 1 }));
         case "new_xlsx_document":
           return {
@@ -169,6 +176,7 @@ export function installMockTauri() {
         case "read_xlsx_document":
           // test_file/sample.xlsx 를 Rust 파서로 읽은 결과 (cargo test xlsx::tests::export_preview_fixture -- --ignored)
           // 매크로.xlsm 은 같은 내용에 VBA 모듈을 붙여 매크로 대화 상자를 확인한다
+          if (mockDoc(args?.path)) return fetch(mockDoc(args?.path)!).then((r) => r.json());
           return import("./sample-xlsx.json").then((m) => (String(args?.path).endsWith(".xlsm") ? { ...m.default, macros: MOCK_MACROS } : m.default));
         case "load_model3d": {
           // 브라우저 미리보기: 정육면체 GLB
@@ -213,6 +221,21 @@ export function installMockTauri() {
           return { lines: [{ text: "흉내 글자", words: [{ text: "흉내", rect: [100, 100, 80, 30] }, { text: "글자", rect: [190, 100, 80, 30] }] }], angle: 0, language: "ko" };
         case "pdf_fonts":
           return ["맑은 고딕", "굴림", "돋움", "바탕", "궁서", "Arial", "Times New Roman"];
+        case "print_to_pdf": {
+          // 확인용: 화면 없는 브라우저 시험이 window.__onPrintToPdf 로 받아 같은 엔진의 PDF 를 만든다
+          const hook = (window as unknown as { __onPrintToPdf?: (path: string) => Promise<void> }).__onPrintToPdf;
+          if (!hook) throw "브라우저 미리보기에서는 PDF를 만들 수 없습니다";
+          return hook(String(args?.path));
+        }
+        case "convert_document":
+          (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;
+          return [];
+        case "release_document":
+          return null;
+        case "free_path":
+          return args?.path;
+        case "list_documents":
+          return mockDocs() ? Object.keys(mockDocs()!) : Object.keys(SAMPLES).map((n) => `${SAMPLE_DIR}\\${n}`);
         case "save_binary_file":
           // 개발 서버가 test_file/private/mock-saved/ 에 써 준다 (실제 Office 로 열어 보는 확인용)
           (window as unknown as { __omnidocSaved: unknown }).__omnidocSaved = args;

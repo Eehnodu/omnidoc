@@ -1,0 +1,83 @@
+/*
+ * 인쇄 · PDF 로 저장 (모든 형식 공용).
+ *
+ * 찍을 내용은 언제나 body 바로 아래 .print-root 하나에 그린다 (component/convert/PrintRoot).
+ * 화면에는 보이지 않고, 찍을 때는 이것만 보인다. 형식마다 따로 "나머지를 숨기는" 규칙을 두면
+ * 모든 CSS 가 함께 실리는 앱에서 서로를 숨겨 빈 종이가 나온다 (0.1.0 ~ 0.2.5 의 결함).
+ * 용지 크기 (@page) 도 여기 두지 않고 PrintRoot 가 문서마다 넣는다.
+ */
+
+/* 높이를 재거나 그림을 읽어야 하므로 display: none 이 아니라 화면 밖에 둔다 */
+.print-root {
+  position: fixed;
+  top: 0;
+  left: -100000px;
+  pointer-events: none;
+  background: #fff;
+  color: #000;
+}
+
+@media print {
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    background: #fff !important;
+  }
+
+  body > *:not(.print-root) {
+    display: none !important;
+  }
+
+  .print-root {
+    position: static;
+  }
+
+  /* 칸 배경 · 글자 음영 같은 색도 그대로 찍는다 */
+  .print-root * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}
+
+/* 한 장. 크기는 쪽마다 style 로 준다 */
+.print-page {
+  position: relative;
+  overflow: hidden;
+  break-inside: avoid;
+  break-after: page;
+}
+
+.print-page:last-child {
+  break-after: auto;
+}
+
+.print-root .flow-page {
+  box-shadow: none;
+}
+
+.print-page > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* 슬라이드 노트 인쇄 */
+.print-notes {
+  box-sizing: border-box;
+  padding: 18mm 16mm;
+}
+
+.print-notes__slide {
+  position: relative;
+  overflow: hidden;
+  margin: 0 auto;
+  border: 1px solid #bbb;
+}
+
+.print-notes__text {
+  margin-top: 10mm;
+  white-space: pre-wrap;
+  font: 11pt/1.6 "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+}

@@ -44,19 +44,48 @@ export interface PageLayout {
   page: PageSetup;
 }
 
-/** 인쇄 영역 (없으면 쓰는 범위) */
+/** 인쇄 영역들: 쉼표로 여럿을 정하면 영역마다 새 쪽에서 시작한다 (Excel 처럼). 정하지 않았으면 쓰는 범위 하나 */
+export function printAreas(wb: Workbook, s: number): Range[] {
+  const out: Range[] = [];
+  for (const text of printName(wb, s, "Print_Area").split(",")) {
+    const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(text.trim());
+    if (!m) continue;
+    const r1 = Number(m[2]) - 1;
+    const c1 = colIndex(m[1]);
+    out.push({ r1, c1, r2: m[4] ? Number(m[4]) - 1 : r1, c2: m[3] ? colIndex(m[3]) : c1 });
+  }
+  if (out.length) return out;
+  const used = printArea(wb, s);
+  return used ? [used] : [];
+}
+
+/** 첫 인쇄 영역 (없으면 쓰는 범위) */
 export function printArea(wb: Workbook, s: number): Range | null {
   const sheet = wb.sheets[s];
   const text = printName(wb, s, "Print_Area").split(",")[0] ?? "";
-  const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(text);
+  const m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(text.trim());
   if (m) {
     const r1 = Number(m[2]) - 1;
     const c1 = colIndex(m[1]);
     return { r1, c1, r2: m[4] ? Number(m[4]) - 1 : r1, c2: m[3] ? colIndex(m[3]) : c1 };
   }
   const ext = extent(sheet);
-  if (!ext.rows || !ext.cols) return null;
-  return { r1: 0, c1: 0, r2: ext.rows - 1, c2: ext.cols - 1 };
+  let rows = ext.rows;
+  let cols = ext.cols;
+  // 칸 밖에 놓인 차트 · 그림 · 도형도 인쇄 범위에 든다 (Excel 처럼)
+  const mdw = digitWidth(wb.defaultFont);
+  const reach = (from: number, off: number, len: number, size: (i: number) => number) => {
+    let i = from;
+    for (let left = off + len; left > 0 && i < from + 5000; i++) left -= size(i);
+    return i;
+  };
+  for (const p of sheet.pictures ?? []) {
+    if (p.opaque) continue;
+    cols = Math.max(cols, p.to ? p.to[0] + (p.to[1] > 0 ? 1 : 0) : reach(p.from[0], p.from[1], p.size?.[0] ?? 100, (c) => colPx(sheet, c, mdw)));
+    rows = Math.max(rows, p.to ? p.to[2] + (p.to[3] > 0 ? 1 : 0) : reach(p.from[2], p.from[3], p.size?.[1] ?? 100, (r) => rowPx(sheet, r)));
+  }
+  if (!rows || !cols) return null;
+  return { r1: 0, c1: 0, r2: rows - 1, c2: cols - 1 };
 }
 
 /** 인쇄 제목: "1:3" (행) · "A:B" (열), 둘 다면 쉼표로 */
@@ -79,7 +108,8 @@ function bands(from: number, to: number, size: (i: number) => number, usable: nu
   let used = 0;
   for (let i = from; i <= to; i++) {
     const s = size(i);
-    if (i > start && (breaks.has(i) || (used + s > usable && used > 0))) {
+    // 맞추기 배율은 나눗셈이라 끝자리가 어긋날 수 있다 — 반 픽셀은 봐준다 (한 쪽에 맞췄는데 마지막 열만 넘어가지 않게)
+    if (i > start && (breaks.has(i) || (used + s > usable + 0.5 && used > 0))) {
       out.push([start, i - 1]);
       start = i;
       used = 0;
@@ -117,8 +147,10 @@ export function layoutPages(wb: Workbook, s: number): PageLayout | null {
   let scale = 1;
   if (page.fit) {
     // 한 페이지에 맞추기: 너비 · 높이 쪽 수 안에 들어가는 가장 큰 배율 (10% ~ 100%)
-    const totalW = sum(area.c1, area.c2, colW) + headings.w;
-    const totalH = sum(area.r1, area.r2, rowH) + headings.h;
+    // 인쇄 영역이 여럿이면 가장 큰 영역이 들어가게
+    const areas = printAreas(wb, s);
+    const totalW = Math.max(...areas.map((a) => sum(a.c1, a.c2, colW))) + headings.w;
+    const totalH = Math.max(...areas.map((a) => sum(a.r1, a.r2, rowH))) + headings.h;
     const fw = page.fitWidth ?? 1;
     const fh = page.fitHeight ?? 1;
     const sw = fw ? (usableW * fw) / Math.max(1, totalW + titleW * (fw - 1)) : 1;
@@ -132,10 +164,19 @@ export function layoutPages(wb: Workbook, s: number): PageLayout | null {
   const colBands = bands(area.c1, area.c2, colW, usableW / scale - titleW - headings.w, manualCol);
   const pages: PrintPage[] = [];
   let n = 1;
-  if (page.overThenDown) {
-    for (const rb of rowBands) for (const cb of colBands) pages.push({ n: n++, rows: rb, cols: cb });
-  } else {
-    for (const cb of colBands) for (const rb of rowBands) pages.push({ n: n++, rows: rb, cols: cb });
+  const add = (rbs: [number, number][], cbs: [number, number][]) => {
+    if (page.overThenDown) {
+      for (const rb of rbs) for (const cb of cbs) pages.push({ n: n++, rows: rb, cols: cb });
+    } else {
+      for (const cb of cbs) for (const rb of rbs) pages.push({ n: n++, rows: rb, cols: cb });
+    }
+  };
+  add(rowBands, colBands);
+  // 인쇄 영역이 여럿이면 나머지 영역도 같은 배율로 새 쪽에 잇는다
+  for (const more of printAreas(wb, s).slice(1)) {
+    const mr = new Set((sheet.rowBreaks ?? []).filter((b) => b > more.r1 && b <= more.r2));
+    const mc = new Set((sheet.colBreaks ?? []).filter((b) => b > more.c1 && b <= more.c2));
+    add(bands(more.r1, more.r2, rowH, usableH / scale - titleH - headings.h, mr), bands(more.c1, more.c2, colW, usableW / scale - titleW - headings.w, mc));
   }
   return { paperW, paperH, css: paper.css, landscape, margins, scale, area, titleRows: t.rows, titleCols: t.cols, rowBands, colBands, manualRow, manualCol, pages, page };
 }

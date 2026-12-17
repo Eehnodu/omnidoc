@@ -65,6 +65,7 @@ import {
   Copy as CopyIcon,
   Maximize,
   FileText,
+  FileType2,
 } from "lucide-react";
 import { DocumentInfo } from "../../../types/document";
 import { pickExportPath, pickFolder, pickImagePaths, pickSavePath, readFileBase64, readPdfBytes, saveBinaryFile, saveTextFile } from "../../../api/document";
@@ -82,6 +83,7 @@ import { clone, find, kid, kids, path as xpath, XNode } from "./xml";
 import { fillCss, SlideCanvas } from "./SlideView";
 import TextEditor, { TextEditorHandle } from "./TextEditor";
 import SlideShow from "./SlideShow";
+import SlidePrint from "./SlidePrint";
 import { convertTo, hasMacros, isMacroFormat, isShowFormat, SLIDE_FORMATS, slideFormatOf } from "./format";
 import { SHAPE_GROUPS, presetPaths, presetTextRect } from "./geom";
 import { addComment, deleteComment, readComments } from "./comments";
@@ -102,13 +104,17 @@ async function blankPkg(): Promise<Pkg> {
   return Pkg.open(writeZip(entries));
 }
 
+/** 파일을 읽어 슬라이드 묶음으로. PowerPoint 97-2003 (.ppt) 은 PPTX 로 바꿔 연다 — 저장은 .pptx 로 (옛 형식으로는 쓰지 않는다) */
+export async function loadSlides(path: string, legacy: boolean): Promise<Pkg> {
+  const bytes = await readPdfBytes(path);
+  return Pkg.open(legacy ? await (await import("../../../lib/legacy/ppt")).pptToPptx(bytes) : bytes);
+}
+
 export default function SlideViewer({ doc, onStatus, onModified, onReopen }: Props) {
   const [state, setState] = useState<{ pkg: Pkg; key: number } | { error: string } | null>(null);
   const load = useCallback(async () => {
     try {
-      // PowerPoint 97-2003 (.ppt) 은 PPTX 로 바꿔 연다 — 저장은 .pptx 로 (옛 형식으로는 쓰지 않는다)
-      const bytes = doc.path ? await readPdfBytes(doc.path) : null;
-      const pkg = !bytes ? await blankPkg() : doc.format === "ppt" ? await Pkg.open(await (await import("../../../lib/legacy/ppt")).pptToPptx(bytes)) : await Pkg.open(bytes);
+      const pkg = doc.path ? await loadSlides(doc.path, doc.format === "ppt") : await blankPkg();
       setState({ pkg, key: Date.now() });
     } catch (e) {
       setState({ error: `프레젠테이션을 열 수 없습니다: ${e instanceof Error ? e.message : String(e)}` });
@@ -184,7 +190,7 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
   const [fontColor, setFontColor] = useState("#C00000");
   const [hlColor, setHlColor] = useState("#FFFF00");
   const [author, setAuthor] = useState(() => localStorage.getItem("omnidoc.author") ?? "사용자");
-  const [printing, setPrinting] = useState<null | "slides" | "notes">(null);
+  const [printing, setPrinting] = useState<null | { notes?: boolean; pdf?: string }>(null);
   const undo = useRef<Map<string, string | Uint8Array | null>[]>([]);
   const redo = useRef<Map<string, string | Uint8Array | null>[]>([]);
   const editor = useRef<TextEditorHandle>(null);
@@ -589,7 +595,7 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
       if (k === "d") return stop(() => (selShapes.length ? mutate(() => setSel(selShapes.map((s) => E.duplicateShape(pkg, slide.path, s.id)).filter(Boolean) as string[])) : dupSlides()));
       if (k === "a") return stop(() => setSel(slide.shapes.map((s) => s.id)));
       if (k === "m") return stop(() => newSlide());
-      if (k === "p") return stop(() => setPrinting("slides"));
+      if (k === "p") return stop(() => setPrinting((p) => p ?? {}));
       if (k === "f") return stop(() => setDlg({ kind: "find", replace: false }));
       if (k === "h") return stop(() => setDlg({ kind: "find", replace: true }));
       if (k === "g") return stop(() => (e.shiftKey ? one && mutate(() => E.ungroup(pkg, slide.path, one.id)) : groupSel()));
@@ -864,14 +870,13 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
     await saveTextFile(path, text, true);
     setNotice("개요를 저장했습니다.");
   };
-  useEffect(() => {
-    if (!printing) return;
-    const t = window.setTimeout(() => {
-      window.print();
-      setPrinting(null);
-    }, 400);
-    return () => window.clearTimeout(t);
-  }, [printing]);
+  const exportPdf = async () => {
+    const path = await pickExportPath(info.path || info.name, "pdf", "PDF 문서");
+    if (!path) return;
+    if (editing) commitText();
+    setNotice("PDF로 저장하는 중…");
+    setPrinting({ pdf: path });
+  };
 
   // ───── 전환 · 애니메이션
   const tr = slide?.transition;
@@ -929,7 +934,7 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
     {
       name: "홈",
       groups: [
-        { name: "파일", items: [big("저장", <Save size={20} />, () => void save(), { dot: dirty, title: "저장 (Ctrl+S)" }), big("다른 이름으로", <SaveAll size={20} />, () => void saveAs()), big("인쇄", <Printer size={20} />, () => setPrinting("slides"), { title: "인쇄 · PDF 로 저장 (Ctrl+P)", menu: [{ label: "슬라이드 인쇄", run: () => setPrinting("slides") }, { label: "슬라이드 노트 인쇄", run: () => setPrinting("notes") }] })] },
+        { name: "파일", items: [big("저장", <Save size={20} />, () => void save(), { dot: dirty, title: "저장 (Ctrl+S)" }), big("다른 이름으로", <SaveAll size={20} />, () => void saveAs()), big("인쇄", <Printer size={20} />, () => setPrinting({}), { title: "인쇄 (Ctrl+P)", menu: [{ label: "슬라이드 인쇄", run: () => setPrinting({}) }, { label: "슬라이드 노트 인쇄", run: () => setPrinting({ notes: true }) }] }), big("PDF로 저장", <FileType2 size={20} />, () => void exportPdf(), { title: "슬라이드를 PDF 파일로 저장" })] },
         { name: "클립보드", items: [{ label: "붙여넣기", icon: <ClipboardPaste size={16} />, run: paste }, { label: "잘라내기", icon: <Scissors size={16} />, run: () => copy(true) }, { label: "복사", icon: <Copy size={16} />, run: () => copy() }] },
         {
           name: "슬라이드",
@@ -1381,18 +1386,28 @@ function SlideEditor({ info, initial, onStatus, onModified, onReopen }: { info: 
           </aside>
         )}
       </div>
-      {/* 그림 내보내기 · 인쇄용 (화면 밖) */}
-      <div className={`sl-export${printing ? " is-printing" : ""}`} aria-hidden>
-        {(printing || true) &&
-          doc.slides.map((s, i) => (
-            <div key={s.path} data-export={i} className="sl-export__page">
-              <div className="sl-export__slide" style={{ width: doc.width, height: doc.height }}>
-                <SlideCanvas slide={s} />
-              </div>
-              {printing === "notes" && <div className="sl-export__notes">{s.notes}</div>}
+      {/* 그림 내보내기용 (화면 밖) */}
+      <div className="sl-export" aria-hidden>
+        {doc.slides.map((s, i) => (
+          <div key={s.path} data-export={i}>
+            <div className="sl-export__slide" style={{ width: doc.width, height: doc.height }}>
+              <SlideCanvas slide={s} />
             </div>
-          ))}
+          </div>
+        ))}
       </div>
+      {printing && (
+        <SlidePrint
+          doc={doc}
+          notes={printing.notes}
+          pdfPath={printing.pdf}
+          onDone={(error) => {
+            const pdf = printing.pdf;
+            setPrinting(null);
+            if (pdf) setNotice(error ? `PDF로 저장하지 못했습니다: ${error}` : "PDF로 저장했습니다.");
+          }}
+        />
+      )}
       {notice && (
         <div className="sl-notice" onClick={() => setNotice(null)}>
           {notice}

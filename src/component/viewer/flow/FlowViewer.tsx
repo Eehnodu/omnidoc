@@ -1,13 +1,13 @@
 import { CSSProperties, ReactNode, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Printer, Search, ZoomIn } from "lucide-react";
+import { FileType2, Printer, Search, ZoomIn } from "lucide-react";
 import { useLoaded } from "../../../hooks/useLoaded";
 import { formatNumber } from "../../../lib/format";
 import { withImageUrls } from "../../../lib/imageUrl";
 import { withListMarkers } from "./lists";
-import { pickSavePath, saveDocxDocument, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
+import { convertDocument, pickExportPath, pickSavePath, saveDocxDocument, saveHwpDocument, saveHwpxDocument } from "../../../api/document";
 import { hwpOrigin, modernName } from "../../../api/legacy";
-import { ask } from "@tauri-apps/plugin-dialog";
+import { ask, message } from "@tauri-apps/plugin-dialog";
+import PrintRoot from "../../convert/PrintRoot";
 import { DocumentInfo } from "../../../types/document";
 import { Columns, FlowDocument, HeaderFooter, Inline, PageNumber as PageNumberSpec, Paragraph, Section, Table } from "../../../types/flow";
 import { formatNumberShape } from "../../../lib/numberShape";
@@ -43,6 +43,9 @@ export default function FlowViewer({ doc, load, onStatus, onModified, onReopen }
 }
 
 type Prepared = ReturnType<typeof withNotes>;
+
+/** 그릴 문서: 그림 주소 · 목록 기호 · 각주를 붙이고 다단 구역을 나눈다 */
+const prepare = (doc: FlowDocument): Prepared => splitColumnRegions(withNotes(withListMarkers(withImageUrls(doc)), splitTable));
 
 /** 문단 객체 → 편집 경로. 문서 끝에 붙인 미주 · 나눠 그린 구역의 문단은 원래 경로(구분선은 없음) */
 function pathOf(prepared: Prepared, s: number, index: number): string | undefined {
@@ -91,18 +94,27 @@ function FlowEditorView({
   // 배포용 문서는 한글처럼 보기만 한다 (커서 · 찾기는 된다)
   const editable = !initial.copyProtected;
   const [find, setFind] = useState<{ replace: boolean } | null>(null);
-  const [printing, setPrinting] = useState(false);
+  const [printing, setPrinting] = useState<{ pdf?: string } | null>(null);
   const startPrint = useCallback(() => {
     setNotice("인쇄할 쪽을 준비하는 중…");
-    setPrinting(true);
+    setPrinting({});
   }, []);
-  const endPrint = useCallback(() => {
-    setPrinting(false);
-    setNotice(null);
-  }, []);
+  const exportPdf = useCallback(async () => {
+    const path = await pickExportPath(info.path || info.name, "pdf", "PDF 문서");
+    if (!path) return;
+    setNotice("PDF로 저장하는 중…");
+    setPrinting({ pdf: path });
+  }, [info.path, info.name]);
+  const endPrint = useCallback(
+    (error?: string) => {
+      setPrinting(null);
+      setNotice(error ? `PDF로 저장하지 못했어요: ${error}` : printing?.pdf ? "PDF로 저장했어요" : null);
+    },
+    [printing],
+  );
 
   // 미주를 문서 끝 문단으로 이어 붙이고 각주는 구역마다 모은 문서. 쪽 배치 · 그리기 모두 이것을 쓴다.
-  const prepared = useMemo(() => splitColumnRegions(withNotes(withListMarkers(withImageUrls(editor.view.doc)), splitTable)), [editor.view.doc]);
+  const prepared = useMemo(() => prepare(editor.view.doc), [editor.view.doc]);
 
   // 쪽 배치: plans[구역][쪽][단]. 숨겨 둔 영역에 그려서 높이를 잰 뒤 정한다.
   // 고친 뒤에는 잴 때까지 이전 배치를 (넣고 지운 문단 수만큼 밀어서) 그대로 쓰고, 입력이 멈추면 다시 잰다.
@@ -147,12 +159,12 @@ function FlowEditorView({
         setFind({ replace: k === "h" && editable });
       } else if (e.code === "KeyP" && !e.shiftKey) {
         e.preventDefault();
-        if (ready) startPrint();
+        if (ready && !printing) startPrint();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editable, ready, startPrint]);
+  }, [editable, ready, startPrint, printing]);
 
   // 문단이 놓인 쪽을 화면으로 가져온다 (멀리 있어 아직 그리지 않은 쪽도 그리게)
   const pagesInfo = useRef(pages);
@@ -206,10 +218,23 @@ function FlowEditorView({
   const hwp3 = info.format === "hwp" && !!hwpOrigin(info.path)?.hwp3;
   const saveAs = useCallback(async () => {
     const target = info.format === "doc" ? "docx" : hwp3 ? "hwpx" : info.format;
-    const path = await pickSavePath(hwp3 ? info.path.replace(/\.hwp$/i, ".hwpx") : modernName(info.path), target);
+    // 한글 ↔ Word · HWP ↔ HWPX: 파일 형식 목록에서 고르면 그 형식으로 바꿔 저장한다 (배포용 문서는 바꾸지 않는다)
+    const path = await pickSavePath(hwp3 ? info.path.replace(/\.hwp$/i, ".hwpx") : modernName(info.path), target, editable ? ["hwp", "hwpx", "docx"] : []);
     if (!path) return;
+    const ext = path.split(".").pop()?.toLowerCase();
+    if (ext && ext !== target && isFlowTarget(ext)) {
+      setNotice("다른 형식으로 바꾸는 중…");
+      try {
+        const notes = await convertDocument(editor.doc, ext, path);
+        setNotice("다른 형식으로 저장했어요");
+        if (notes.length) void message(`바꾸면서 달라진 것이 있어요.\n\n${notes.map((n) => `· ${n}`).join("\n")}`, { title: "omnidoc", kind: "info" });
+      } catch (e) {
+        setNotice(`저장하지 못했어요: ${String(e)}`);
+      }
+      return;
+    }
     if ((await writeTo(path)) && path !== info.path) onReopen?.(path);
-  }, [info, writeTo, onReopen, hwp3]);
+  }, [info, writeTo, onReopen, hwp3, editable, editor.doc]);
   // 옛 형식 (.doc · 한글 97) 은 그 자리에 쓸 수 없어 저장할 곳 (.docx · .hwpx) 을 고른다
   const save = useCallback(() => (info.format === "doc" || hwp3 ? saveAs() : writeTo(info.path)), [writeTo, saveAs, info.path, info.format, hwp3]);
 
@@ -231,8 +256,12 @@ function FlowEditorView({
                 <button className="ribbon__tool" title="찾기 (Ctrl+F)" aria-label="찾기" onClick={() => setFind({ replace: false })}>
                   <Search size={16} />
                 </button>
-                <button className="ribbon__tool" title="인쇄 (Ctrl+P)" aria-label="인쇄" disabled={printing} onClick={startPrint}>
+                <button className="ribbon__tool" title="인쇄 (Ctrl+P)" aria-label="인쇄" disabled={!!printing} onClick={startPrint}>
                   <Printer size={16} />
+                </button>
+                <button className="ribbon__tool ribbon__tool--label" title="PDF로 저장" disabled={!!printing} onClick={exportPdf}>
+                  <FileType2 size={16} />
+                  PDF로 저장
                 </button>
                 {notice && <span className="viewer__bar-note">{notice}</span>}
                 {flow.copyProtected && <span className="viewer__bar-note">배포용 문서 · 보기 전용 · 복사 제한</span>}
@@ -291,7 +320,7 @@ function FlowEditorView({
             </div>
           </ViewerShell>
         )}
-        {plans && printing && <PrintPages prepared={prepared} pages={pages} onDone={endPrint} />}
+        {plans && printing && <PrintPages prepared={prepared} pages={pages} pdfPath={printing.pdf} onDone={endPrint} />}
       </TotalPagesContext.Provider>
       </NoteNumberContext.Provider>
     </FlowContext.Provider>
@@ -355,61 +384,51 @@ const PAGE_GAP = 24;
 /** HWPUNIT(1/7200인치) → mm */
 const mm = (hwpunit: number) => ((hwpunit / 7200) * 25.4).toFixed(2);
 
-/**
- * 인쇄: 모든 쪽을 body 바로 아래 인쇄 전용 영역에 그린 뒤(화면에는 보이지 않는다) 인쇄 창을 연다.
- * 화면의 배율 · 편집 표시와 상관없이 쪽마다 문서 용지 크기 그대로 한 장씩 찍는다.
- */
-function PrintPages({ prepared, pages, onDone }: { prepared: Prepared; pages: PageInfo[]; onDone: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const done = useRef(onDone);
-  done.current = onDone;
-  const flow = prepared.doc;
+/** 한글 · Word 로 바꿔 쓸 수 있는 형식 */
+const isFlowTarget = (ext: string): ext is "hwp" | "hwpx" | "docx" => ext === "hwp" || ext === "hwpx" || ext === "docx";
 
+/**
+ * 인쇄 · PDF: 모든 쪽을 화면 밖에 문서 용지 크기 그대로 한 장씩 그려 찍는다.
+ * 화면의 배율 · 편집 표시와 상관없다.
+ */
+function PrintPages({ prepared, pages, pdfPath, onDone }: { prepared: Prepared; pages: PageInfo[]; pdfPath?: string; onDone: (error?: string) => void }) {
+  const flow = prepared.doc;
   // 용지 크기마다 이름 붙은 쪽 규칙 (구역마다 용지가 다를 수 있다)
   const sizes = useMemo(() => [...new Set(flow.sections.map((s) => `${s.page.width}x${s.page.height}`))], [flow]);
-  const pageCss = sizes
-    .map((key, i) => {
-      const [w, h] = key.split("x").map(Number);
-      return `@page omnidoc${i} { size: ${mm(w)}mm ${mm(h)}mm; margin: 0; }`;
-    })
-    .join("\n");
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      // 그림 · 글꼴이 다 읽힌 뒤에 찍는다
-      const images = Array.from(ref.current?.querySelectorAll("img") ?? []);
-      await Promise.all(images.map((img) => img.decode().catch(() => undefined)));
-      await document.fonts?.ready;
-      if (cancelled) return;
-      const finish = () => {
-        window.removeEventListener("afterprint", finish);
-        done.current();
-      };
-      window.addEventListener("afterprint", finish);
-      window.print();
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  return createPortal(
-    <div ref={ref} className="print-root" aria-hidden>
-      <style>{`@page { margin: 0; }\n${pageCss}`}</style>
+  const papers = sizes.map((key, i) => {
+    const [w, h] = key.split("x").map(Number);
+    return { name: `omnidoc${i}`, width: `${mm(w)}mm`, height: `${mm(h)}mm` };
+  });
+  return (
+    <PrintRoot papers={papers} pdfPath={pdfPath} onDone={onDone}>
       {pages.map((info) => {
         const section = flow.sections[info.section];
         const { width, height } = section.page;
-        const name = `omnidoc${sizes.indexOf(`${width}x${height}`)}`;
         return (
           // 반올림으로 다음 장에 빈 쪽이 생기지 않게 한 줄(1px)만큼 덜어 낸다 (아래 여백 부분)
-          <div key={`${info.section}-${info.index}`} className="print-page" style={{ page: name, height: px(height) - 1 } as CSSProperties}>
+          <div key={`${info.section}-${info.index}`} className="print-page" style={{ page: `omnidoc${sizes.indexOf(`${width}x${height}`)}`, width: px(width), height: px(height) - 1 } as CSSProperties}>
             <FlowPage section={section} footnotes={prepared.footnotes[info.section]} info={info} prepared={prepared} />
           </div>
         );
       })}
-    </div>,
-    document.body,
+    </PrintRoot>
+  );
+}
+
+/** 편집기를 열지 않고 문서를 PDF 로 (여러 파일 변환): 쪽을 나눈 뒤 바로 찍는다 */
+export function FlowPdfJob({ doc, pdfPath, onDone }: { doc: FlowDocument; pdfPath: string; onDone: (error?: string) => void }) {
+  const prepared = useMemo(() => prepare(doc), [doc]);
+  const [pages, setPages] = useState<PageInfo[] | null>(null);
+  const cache = useRef<MeasureCache>(new WeakMap());
+  const onMeasured = useCallback((plans: PagePlan[][][], forDoc: FlowDocument, starts: number[]) => setPages(pageInfos(forDoc, plans, starts)), []);
+  return (
+    <FlowContext.Provider value={prepared.doc}>
+      <NoteNumberContext.Provider value={prepared.numbers}>
+        <TotalPagesContext.Provider value={Math.max(1, pages?.length ?? 1)}>
+          {pages ? <PrintPages prepared={prepared} pages={pages} pdfPath={pdfPath} onDone={onDone} /> : <FlowMeasure prepared={prepared} cache={cache.current} onMeasured={onMeasured} />}
+        </TotalPagesContext.Provider>
+      </NoteNumberContext.Provider>
+    </FlowContext.Provider>
   );
 }
 

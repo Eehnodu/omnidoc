@@ -130,7 +130,7 @@ export default function EditRibbon({ editor, onSave, onSaveAs, refocus }: Props)
         <Tool label="저장 (Ctrl+S)" onClick={onSave} active={editor.modified}>
           <Save size={16} />
         </Tool>
-        <Tool label="다른 이름으로 저장 (Ctrl+Shift+S)" onClick={onSaveAs}>
+        <Tool label="다른 이름 · 다른 형식으로 저장 (Ctrl+Shift+S)" onClick={onSaveAs}>
           <SaveAll size={16} />
         </Tool>
         <Tool label="되돌리기 (Ctrl+Z)" onClick={editor.undo} disabled={!editor.canUndo}>

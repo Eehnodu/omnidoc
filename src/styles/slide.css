@@ -770,44 +770,6 @@
   overflow: hidden;
 }
 
-.sl-export__notes {
-  white-space: pre-wrap;
-  font: 14px/1.6 var(--font-sans);
-  padding: 16px 4px;
-  color: #000;
-}
-
-@media print {
-  body * {
-    visibility: hidden;
-  }
-
-  .sl-export.is-printing,
-  .sl-export.is-printing * {
-    visibility: visible;
-  }
-
-  .sl-export.is-printing {
-    position: absolute;
-    left: 0;
-    top: 0;
-  }
-
-  .sl-export.is-printing .sl-export__page {
-    break-after: page;
-    page-break-after: always;
-  }
-
-  .sl-export.is-printing .sl-export__slide {
-    border: 1px solid #ccc;
-  }
-
-  @page {
-    size: landscape;
-    margin: 10mm;
-  }
-}
-
 /* ───── 슬라이드 쇼 ───── */
 
 .sl-show {

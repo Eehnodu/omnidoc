@@ -65,8 +65,6 @@ export const hwpOrigin = (path: string): HwpOrigin | undefined => opened.get(pat
  * 암호를 물어 풀어서 연다 (저장하면 암호 없이 저장된다 — 저장할 때 묻는다). 그 밖은 지금처럼 Rust 리더로.
  */
 export async function readHwpAny(path: string): Promise<FlowDocument> {
-  // 같은 경로를 다시 열면 그때 상태로 새로 정한다 (암호 없이 저장한 뒤 다시 열면 더는 묻지 않게 — 검토 지적)
-  opened.delete(path);
   const bytes = await readPdfBytes(path);
   const name = path.split(/[\\/]/).pop() ?? path;
   const { isHwp3, hwp3Encrypted, hwp3CryptUnsupported, hwp3ToHwpx } = await import("../lib/legacy/hwp3");
@@ -93,7 +91,13 @@ export async function readHwpAny(path: string): Promise<FlowDocument> {
   } catch {
     enc = null;
   }
-  if (!enc?.encrypted) return readHwpDocument(path);
+  if (!enc?.encrypted) {
+    const doc = await readHwpDocument(path);
+    // 같은 경로를 다시 열면 그때 상태로 새로 정한다 (암호 없이 저장한 뒤 다시 열면 더는 묻지 않게).
+    // 읽기에 성공했을 때만 — 변환 창에서 암호를 취소해도 열려 있는 문서의 표시는 남아야 한다
+    opened.delete(path);
+    return doc;
+  }
   if (hwpCryptUnsupported(bytes)) throw new Error("이 판의 한글 문서 암호는 열 수 없습니다 (한글 2007 이후 '보통' 수준만 엽니다)");
   const doc = await withPassword(name, async (pw) => viaTemp(await decryptHwp(bytes, pw), "hwp", readHwpDocument));
   opened.set(path, { hwp3: false, encrypted: true });

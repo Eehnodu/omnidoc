@@ -1,8 +1,8 @@
-import { FilePlus2, FileUp, FolderOpen, Presentation } from "lucide-react";
+import { ArrowRightLeft, FilePlus2, FileUp, FolderOpen, Presentation } from "lucide-react";
 import FormatTile from "../common/FormatTile";
 import { FORMAT_GROUPS } from "../../lib/format";
 
-export default function EmptyState({ onOpen, onNew, onNewSlides }: { onOpen: () => void; onNew?: () => void; onNewSlides?: () => void }) {
+export default function EmptyState({ onOpen, onNew, onNewSlides, onConvert }: { onOpen: () => void; onNew?: () => void; onNewSlides?: () => void; onConvert?: () => void }) {
   return (
     <div className="empty">
       <div className="empty__drop">
@@ -24,6 +24,12 @@ export default function EmptyState({ onOpen, onNew, onNewSlides }: { onOpen: () 
           {onNewSlides && (
             <button className="button button--lg" onClick={onNewSlides}>
               <Presentation size={18} />새 프레젠테이션
+            </button>
+          )}
+          {onConvert && (
+            <button className="button button--lg" onClick={onConvert}>
+              <ArrowRightLeft size={18} />
+              여러 파일 PDF로
             </button>
           )}
         </div>

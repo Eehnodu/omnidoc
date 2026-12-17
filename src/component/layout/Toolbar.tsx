@@ -1,4 +1,4 @@
-import { FolderOpen, PanelLeft } from "lucide-react";
+import { ArrowRightLeft, FolderOpen, PanelLeft } from "lucide-react";
 import BrandMark from "../common/BrandMark";
 import FormatTile from "../common/FormatTile";
 import WindowControls from "./WindowControls";
@@ -10,6 +10,8 @@ interface Props {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
   onOpen: () => void;
+  /** 여러 파일 변환 창 */
+  onConvert: () => void;
   /** 업데이트로 앱이 꺼지기 전, 저장하지 않은 고침을 버려도 되는지 묻는다 */
   confirmLeave: () => Promise<boolean>;
 }
@@ -19,7 +21,7 @@ interface Props {
  * 버튼이 아닌 곳은 data-tauri-drag-region으로 창을 끌거나 더블클릭으로 최대화한다.
  * (속성은 눌린 요소 자신에만 적용되므로 글자 · 타일에도 붙인다)
  */
-export default function Toolbar({ doc, sidebarOpen, onToggleSidebar, onOpen, confirmLeave }: Props) {
+export default function Toolbar({ doc, sidebarOpen, onToggleSidebar, onOpen, onConvert, confirmLeave }: Props) {
   return (
     <header className="toolbar" data-tauri-drag-region>
       <div className="toolbar__brand" data-tauri-drag-region>
@@ -38,6 +40,10 @@ export default function Toolbar({ doc, sidebarOpen, onToggleSidebar, onOpen, con
         <button className="button button--primary button--sm" onClick={onOpen} title="열기 (Ctrl+O)">
           <FolderOpen size={15} />
           열기
+        </button>
+        <button className="button button--sm" onClick={onConvert} title="여러 파일을 PDF · Word · 한글로 바꾸기">
+          <ArrowRightLeft size={15} />
+          변환
         </button>
       </div>
 

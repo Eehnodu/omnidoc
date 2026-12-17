@@ -83,6 +83,7 @@ import { DocumentInfo } from "../../../types/document";
 import { AnnotChange, ContentItem, NewAnnot, NewField, PdfMeta, Rect, Rgb, ViewPrefs } from "../../../types/pdf";
 import { newXlsxDocument, pdfExportDocx, saveXlsxDocument, ocrLanguages, pdfOcr, pdfFonts, pdfMeta, pdfPreviewBytes, pickExportPath, pickFolder, pickImagePaths, pickPdfPaths, pickSavePath, pickAnyPath, readFileBase64, readPdfBytes, saveBinaryFile, savePdfDocument, saveTextFile } from "../../../api/document";
 import { formatNumber } from "../../../lib/format";
+import PrintRoot from "../../convert/PrintRoot";
 import ViewerShell, { ViewerError, ViewerLoading } from "../ViewerShell";
 import SheetRibbon, { RibbonTab } from "../sheet/SheetRibbon";
 import PdfPage, { CSS_UNITS, Existing, fromPdfjs, PageActs, Sel, Tool, ToolOpts } from "./PdfPage";
@@ -261,7 +262,7 @@ function PdfEditor({ info, pdf, bytes, password, meta, onStatus, onModified, onR
   const [layers, setLayers] = useState<{ id: string; name: string; visible: boolean }[]>([]);
   const [formDirty, setFormDirty] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [printImgs, setPrintImgs] = useState<string[] | null>(null);
+  const [printImgs, setPrintImgs] = useState<{ src: string; w: number; h: number }[] | null>(null);
   const [find, setFind] = useState<{ q: string; hits: { page: number; rect: Rect }[]; i: number; open: boolean; caseSensitive: boolean }>({ q: "", hits: [], i: 0, open: false, caseSensitive: false });
   const [pageProxies, setPageProxies] = useState<Map<string, PDFPageProxy>>(new Map());
   const [visible, setVisible] = useState<Set<number>>(new Set([0, 1]));
@@ -820,27 +821,19 @@ function PdfEditor({ info, pdf, bytes, password, meta, onStatus, onModified, onR
     setNotice("인쇄할 쪽을 준비하는 중…");
     try {
       const d = await renderedDoc();
-      const imgs: string[] = [];
+      const imgs: { src: string; w: number; h: number }[] = [];
       for (let i = 1; i <= d.numPages; i++) {
         const p = await d.getPage(i);
         const c = document.createElement("canvas");
         await renderPage(p, c, 150 / 72, p.rotate, true);
-        imgs.push(c.toDataURL("image/jpeg", 0.92));
+        const size = p.getViewport({ scale: 1, rotation: p.rotate });
+        imgs.push({ src: c.toDataURL("image/jpeg", 0.92), w: size.width, h: size.height });
       }
       setPrintImgs(imgs);
     } finally {
       setNotice(null);
     }
   };
-  useEffect(() => {
-    if (!printImgs) return;
-    const t = window.setTimeout(() => {
-      window.print();
-      setPrintImgs(null);
-    }, 300);
-    return () => window.clearTimeout(t);
-  }, [printImgs]);
-
   const exportImages = async (o: { pages: number[]; format: "png" | "jpeg"; dpi: number }) => {
     setDlg(null);
     const folder = await pickFolder();
@@ -1857,11 +1850,13 @@ function PdfEditor({ info, pdf, bytes, password, meta, onStatus, onModified, onR
         </div>
       )}
       {printImgs && (
-        <div className="pdf-print">
-          {printImgs.map((s, i) => (
-            <img key={i} src={s} alt="" />
+        <PrintRoot papers={printImgs.map((p, i) => ({ name: `pdf${i}`, width: `${p.w}pt`, height: `${p.h}pt` }))} onDone={() => setPrintImgs(null)}>
+          {printImgs.map((p, i) => (
+            <div key={i} className="print-page" style={{ page: `pdf${i}`, width: `${p.w}pt`, height: `${p.h - 0.5}pt` } as React.CSSProperties}>
+              <img src={p.src} alt="" />
+            </div>
           ))}
-        </div>
+        </PrintRoot>
       )}
       {dlg?.kind === "props" && (
         <PropertiesDialog

@@ -61,6 +61,22 @@ Text recognition (OCR) and the system spelling dictionary are available on Windo
 | DOC · XLS · PPT (97–2003) | ✓ | ✓ | Converted on open, saved as DOCX · XLSX · PPTX ([details](docs/legacy-office.md)) |
 | HWP 3.0 (Hangul 97) | ✓ | ✓ | Converted on open, saved as HWPX ([details](docs/hwp-legacy.md)) |
 
+### Conversion
+
+| From | To |
+|---|---|
+| HWP · HWPX · DOCX · DOC | PDF |
+| XLSX · XLSM · XLS · CSV | PDF |
+| PPTX · PPT and the other PowerPoint types | PDF |
+| HWP | HWPX · DOCX |
+| HWPX | HWP · DOCX |
+| DOCX | HWP · HWPX |
+| PDF | Word · Excel · images · text |
+| PowerPoint | PNG images |
+| XLSX ↔ CSV | |
+
+Conversions to PDF and between HWP · HWPX · DOCX can run on many files at once ([details](docs/convert.md)).
+
 Password-protected HWP documents (HWP 5.0 "normal" level from Hangul 2007 on, and Hangul 97) open after entering the password.
 
 ## Features
@@ -83,6 +99,7 @@ Password-protected HWP documents (HWP 5.0 "normal" level from Hangul 2007 on, an
 - Rendering: character and paragraph formatting, tables, pictures, shapes and text boxes, headers and footers, footnotes and endnotes, paragraph numbering, multi-column layout, equations, old Hangul (Hanyang PUA)
 - Word: tracked changes and comments are shown
 - Editing: text, character and paragraph formatting, table structure (insert and delete rows and columns, merge and split cells), pictures, footnotes, hyperlinks, page setup, find and replace, undo and redo, printing
+- Save as PDF, or as another format (HWP ↔ HWPX ↔ DOCX); what cannot be carried over is listed after saving
 
 ### Excel
 
@@ -91,6 +108,7 @@ Password-protected HWP documents (HWP 5.0 "normal" level from Hangul 2007 on, an
 - Tables, charts, pivot tables with slicers and timelines, sparklines, outlines, sheet protection
 - Objects: SVG icons, 3D models (GLB), SmartArt, an equation editor, form controls linked to cells
 - A built-in VBA interpreter with an editor, an immediate window and macro recording. Statements that touch files or other programs are not executed
+- Printing with page setup (paper, margins, scaling, print areas, titles, headers and footers) and save as PDF
 - Spell checking, queries and connections (view Power Query M, refresh text and CSV sources)
 
 ### PowerPoint
@@ -98,7 +116,7 @@ Password-protected HWP documents (HWP 5.0 "normal" level from Hangul 2007 on, an
 - Rendering: master and layout inheritance, theme colors and fonts, preset shapes, freeforms and groups, pictures, tables, charts
 - Editing: text, shapes, text boxes, pictures and tables; move, resize, rotate, align and group; fill, outline and shadow; ink; slide layouts, backgrounds, slide size and theme; headers and footers, notes, comments, find and replace
 - Slide show: 18 transitions, entrance · emphasis · exit animations, presenter view with notes and timer, pen and laser pointer
-- Export slides as PNG images
+- Export slides as PNG images or as a PDF (slides or notes pages)
 
 ### PDF
 
@@ -124,7 +142,9 @@ The writers are covered by round-trip tests and a randomized edit-and-save test 
 - A password-protected HWP is saved without its password (the app asks first).
 - Legacy formats (DOC · XLS · PPT, HWP 3.0) are saved in their modern counterpart, not in the original format.
 - In PowerPoint, SmartArt and charts are drawn from the picture and cached values saved in the file; new charts, SmartArt, video and audio cannot be inserted. 3D transitions play as a fade.
-- Complex layouts may paginate differently from Hancom Office or Word.
+- Complex layouts may paginate differently from Hancom Office or Word. A PDF saved from omnidoc follows omnidoc's own layout.
+- Converting between HWP · HWPX and DOCX writes a new file from what omnidoc understands; comments, bookmarks, OLE objects and a few layout options are not carried over (the app lists them). Charts become pictures.
+- On macOS a saved PDF uses the paper size of the first page for every page.
 
 ## Build from source
 
@@ -152,10 +172,13 @@ Both run in [CI](.github/workflows/ci.yml) on every push and pull request. Sampl
 ```
 src/                    React UI (one viewer / editor per format)
   component/viewer/     flow (HWP · Word), sheet (Excel), slide (PowerPoint), pdf
+  component/convert/    batch conversion dialog and the shared print layout
   lib/legacy/           converters for DOC · XLS · PPT · HWP 3.0 and HWP passwords
 src-tauri/src/
   document.rs           format detection (extension + file signature)
   formats/              readers and writers (hwp · hwpx · docx · xlsx · pdf …)
+  formats/convert/      HWP ↔ HWPX ↔ DOCX conversion
+  print.rs              save the print layout as PDF (WebView2 · WKWebView)
   ocr.rs                Windows OCR
 docs/                   design notes per format (Korean)
 test_file/              sample documents

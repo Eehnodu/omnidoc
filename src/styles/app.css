@@ -600,3 +600,111 @@ kbd {
   justify-content: center;
   gap: 10px;
 }
+
+/* ───────── 여러 파일 변환 ───────── */
+
+.convert {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.convert__bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.convert__spacer {
+  flex: 1;
+}
+
+.convert__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.convert__link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.convert__list {
+  height: 220px;
+  margin: 0 0 14px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  list-style: none;
+}
+
+.convert__empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 0 24px;
+  text-align: center;
+  color: var(--text-tertiary);
+}
+
+.convert__item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.convert__item.is-run {
+  background: var(--accent-soft);
+}
+
+.convert__item.is-skip {
+  color: var(--text-tertiary);
+}
+
+.convert__icon {
+  flex: none;
+  width: 16px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+}
+
+.convert__item.is-fail .convert__icon,
+.convert__item.is-fail small {
+  color: var(--danger);
+}
+
+.convert__name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.convert__name small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.convert__remove {
+  flex: none;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.convert__sum {
+  margin-right: auto;
+  align-self: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}

@@ -2895,7 +2895,7 @@ pub(super) fn from_hsl(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
 }
 
 /// 미리 정한 도형 모양 → 공통 도형 (모르는 모양은 사각형)
-fn geom_kind(prst: &str, flip_v: bool) -> ShapeKind {
+pub(super) fn geom_kind(prst: &str, flip_v: bool) -> ShapeKind {
     let poly = |pts: &[(f32, f32)]| ShapeKind::Polygon { points: pts.iter().map(|&(x, y)| [x, y]).collect(), closed: true };
     match prst {
         "ellipse" | "circle" | "donut" | "blockArc" | "pie" | "chord" | "circularArrow" => ShapeKind::Ellipse,

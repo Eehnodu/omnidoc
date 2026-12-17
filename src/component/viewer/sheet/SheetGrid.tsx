@@ -961,6 +961,51 @@ export function noteAt(sheet: Sheet, r: number, c: number) {
   return sheet.notes?.find((n) => n.row === r && n.col === c);
 }
 
+const noop = () => undefined;
+
+/**
+ * 찍기용 격자 (인쇄 · PDF · 페이지 레이아웃 보기): 화면과 같은 층으로 [r1, r2] × [c1, c2] 만 그린다.
+ * 왼쪽 위가 그 범위의 첫 칸이고, 범위 밖으로 나가는 그림 · 글은 잘린다. 선택 · 메모 표시 · 오류 표시는 없다.
+ */
+export function SheetRegion({ wb, sheet, sheetIndex, geo, r1, r2, c1, c2, cond, calc, plain }: { wb: Workbook; sheet: Sheet; sheetIndex: number; geo: Geometry; r1: number; r2: number; c1: number; c2: number; cond: CondEval | null; calc: Calc; /** 간단하게 인쇄: 그림 없이 */ plain?: boolean }) {
+  const { rows, cols } = geo;
+  const at = (pos: Float64Array, i: number) => pos[Math.min(i, pos.length - 1)];
+  const sparks: Sparks = useMemo(() => (sheet.sparklines?.length ? { map: sparklineMap(sheet.sparklines), calc } : null), [sheet, calc]);
+  const left = cols[c1];
+  const top = rows[r1];
+  const width = at(cols, c2 + 1) - left;
+  const height = at(rows, r2 + 1) - top;
+  const pictures = plain
+    ? []
+    : (sheet.pictures ?? []).map((p, i) => {
+        if (p.opaque) return null;
+        const l = at(cols, p.from[0]) + p.from[1];
+        const t = at(rows, p.from[2]) + p.from[3];
+        const w = p.to ? at(cols, p.to[0]) + p.to[1] - l : p.size?.[0] ?? 100;
+        const h = p.to ? at(rows, p.to[2]) + p.to[3] - t : p.size?.[1] ?? 100;
+        if ((w <= 0 || h <= 0) && !p.shape?.connector) return null;
+        // 이 쪽에 걸치지 않는 개체는 그리지 않는다
+        if (l > left + width || t > top + height || l + w < left || t + h < top) return null;
+        const box: CSSProperties = { position: "absolute", left: l, top: t, width: Math.max(1, w), height: Math.max(1, h) };
+        if (p.timeline) return <TimelineView key={i} wb={wb} timeline={sheet.timelines?.find((x) => x.name === p.timeline)} style={box} onMouseDown={noop} onPick={noop} onLevel={noop} />;
+        if (p.smartart) return <SmartArtView key={i} wb={wb} art={p.smartart} style={box} onMouseDown={noop} onDoubleClick={noop} />;
+        if (p.slicer) return <SlicerView key={i} wb={wb} sheetIndex={sheetIndex} slicer={sheet.slicers?.find((x) => x.name === p.slicer)} style={box} onMouseDown={noop} onPick={noop} />;
+        if (p.shape) return <ShapeView key={i} shape={p.shape} style={box} editing={false} onMouseDown={noop} onDoubleClick={noop} onText={noop} />;
+        const src = p.svg ? wb.images[p.svg] : p.chart ? chartUrl(wb, p.chart, w, h, calc) : wb.images[p.image];
+        return src ? <img key={i} className="sg-picture" src={imageUrl(src)} alt="" style={box} /> : null;
+      });
+  return (
+    // 왼쪽 · 위 테두리는 칸보다 1px 바깥에 그려지므로 그만큼 넓게 자른다
+    <div className="sg-clip" style={{ position: "relative", overflow: "hidden", width: width + 1, height: height + 1, margin: "-1px 0 0 -1px" }}>
+      <div style={{ position: "absolute", left: 1 - left, top: 1 - top }}>
+        <CellsLayer wb={wb} sheet={sheet} geo={geo} r1={r1} r2={r2} c1={c1} c2={c2} fontName={wb.defaultFont.name} cond={cond} showFormulas={false} sparks={sparks} errorCheck={false} />
+        {pictures}
+        {!plain && <FormControlsLayer wb={wb} s={sheetIndex} cols={cols} rows={rows} headerW={0} headerH={0} design={false} selected={null} onAct={noop} onMacro={noop} onSelect={noop} onMove={noop} />}
+      </div>
+    </div>
+  );
+}
+
 /** 메모 풍선: 마우스를 올린 칸 오른쪽에 */
 function NoteBubble({ sheet, geo, at, scroll, zoom }: { sheet: Sheet; geo: Geometry; at: { r: number; c: number }; scroll: { left: number; top: number }; zoom: number }) {
   const note = noteAt(sheet, at.r, at.c);

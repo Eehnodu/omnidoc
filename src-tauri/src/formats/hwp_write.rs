@@ -1578,9 +1578,9 @@ fn patch_para_shape(d: &mut [u8], s: &ParaStyle) {
     attr = set_bits(attr, 19, 19, s.page_break_before as u32);
     let (kind, value) = match s.line_spacing {
         LineSpacing::Percent(v) => (0, v),
-        LineSpacing::Fixed(v) => (1, v),
-        LineSpacing::BetweenLines(v) => (2, v),
-        LineSpacing::AtLeast(v) => (3, v),
+        LineSpacing::Fixed(v) => (1, v.saturating_mul(2)),
+        LineSpacing::BetweenLines(v) => (2, v.saturating_mul(2)),
+        LineSpacing::AtLeast(v) => (3, v.saturating_mul(2)),
         // Word 배수 줄 간격: 한 줄(글자 크기의 약 1.2배)을 한글 % 줄 간격으로
         LineSpacing::Multiple(v) => (0, v * 12 / 10),
     };

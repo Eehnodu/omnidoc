@@ -4,6 +4,7 @@
 //! 문서(HWP · HWPX · DOCX)는 공통 문서 모델(crate::model)로, XLSX는 시트 모델(crate::workbook)로 변환한다.
 
 pub(crate) mod common;
+pub mod convert;
 pub mod docx;
 pub mod docx_write;
 pub(crate) mod omml;

@@ -665,44 +665,6 @@
   font-size: 15px;
 }
 
-.sheet-print {
-  display: none;
-}
-
-@media print {
-  html,
-  body,
-  #root {
-    height: auto !important;
-    overflow: visible !important;
-    background: #fff !important;
-  }
-
-  body > *:not(.print-root) {
-    display: none !important;
-  }
-
-  .sheet-print {
-    display: block;
-  }
-
-  .sheet-print * {
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-
-  .sheet-print table {
-    border-collapse: collapse;
-    table-layout: fixed;
-  }
-
-  .sheet-print td {
-    padding: 0 2px;
-    overflow: hidden;
-    line-height: 1.2;
-  }
-}
-
 /* 오류 검사: 왼쪽 위 녹색 삼각형 */
 .sg-err-mark {
   position: absolute;
@@ -731,13 +693,6 @@
   overflow: hidden;
   background: #ffffff;
   color: #000000;
-  break-after: page;
-  page-break-after: always;
-}
-
-.sheet-paper:last-child {
-  break-after: auto;
-  page-break-after: auto;
 }
 
 .sheet-paper__body {
@@ -746,24 +701,49 @@
   overflow: hidden;
 }
 
-.sheet-paper table {
-  border-collapse: collapse;
-  table-layout: fixed;
+/* 인쇄 제목 · 본문 띠를 줄 · 칸으로 이어 붙인다 */
+.sheet-paper__grid {
+  display: grid;
+  flex: none;
 }
 
-.sheet-paper td {
-  padding: 0 2px;
+.sheet-paper .sg-note-mark,
+.sheet-paper .sg-thread-mark {
+  display: none;
+}
+
+/* 인쇄 · PDF 의 눈금선은 종이에서 보이게 조금 진하게 */
+.sheet-paper .sg-clip {
+  --grid: #9a9a9a;
+}
+
+/* 간단하게 인쇄: 채우기 · 테두리 · 색 없이 */
+.sheet-paper.is-draft .sg-cell,
+.sheet-paper.is-draft .sg-bar,
+.sheet-paper.is-draft .sg-spark {
+  display: none;
+}
+
+.sheet-paper.is-draft .sg-text {
+  color: #000000 !important;
+}
+
+.sheet-paper__heads {
+  display: flex;
+}
+
+.sheet-paper__heads > span,
+.sheet-paper__rowheads > span {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
   overflow: hidden;
-  line-height: 1.2;
-}
-
-.sheet-paper__heads td,
-.sheet-paper__rowhead {
   border: 0.5px solid #b0b0b0;
   background: #f0f0f0;
   color: #333333;
   font-size: 9pt;
-  text-align: center !important;
 }
 
 .sheet-paper__hf {

@@ -2,6 +2,26 @@
 
 Notable changes to omnidoc, newest first. Version numbers follow the release tags; installers for each version are on the [Releases](https://github.com/Eehnodu/omnidoc/releases) page.
 
+## [0.3.0] - 2026-12-17
+
+### Added
+
+- Save as PDF from the HWP · Word, Excel and PowerPoint editors (**PDF로 저장**).
+- Convert between formats with **다른 이름 · 다른 형식으로 저장**: HWP ↔ HWPX, HWP · HWPX → DOCX, DOCX → HWP · HWPX. A message lists anything that could not be carried over (for example comments and bookmarks).
+- Batch conversion (**변환** in the toolbar, **여러 파일 PDF로** on the start screen): turn many HWP · HWPX · DOCX · DOC · XLSX · XLS · CSV · PPTX · PPT files into PDF at once, or many HWP · HWPX · DOCX files into another of those three formats.
+
+### Fixed
+
+- Printing HWP · HWPX · Word and Excel documents produced blank pages. All editors now print through one shared print layout.
+- Excel printing: fit-to-width no longer pushes the last column to an extra page, every print area is printed (not only the first), and pictures outside the used cells are included.
+- HWP: the text-wrap setting of tables, pictures and shapes was read with the wrong codes, so objects set to "top and bottom", "behind text" or "in front of text" were laid out as a different mode.
+- HWP: fixed, minimum and "space between lines" line spacing was read at twice its size, and written at twice its size when such a paragraph was edited.
+
+### Known limitations
+
+- On macOS a PDF is written with the paper size of the first page; documents that mix paper sizes or orientations come out on that one size. Windows writes each page at its own size.
+- HWP and HWPX files produced by conversion are built from scratch and have been checked against the structure of Hancom sample files, but not opened in Hancom Office during development.
+
 ## [0.2.5] - 2026-12-15
 
 ### Fixed

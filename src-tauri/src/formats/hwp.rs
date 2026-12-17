@@ -697,10 +697,11 @@ fn parse_para_shape(d: &[u8], header: &FileHeader, bullets: &[String]) -> ParaSt
     } else {
         (bits(attr, 0, 1), i32_at(d, 24))
     };
+    // 고정 · 여백만 · 최소 줄 간격도 여백처럼 실제 값의 두 배로 저장된다 (HWPX hp:default 와 같다)
     let line_spacing = match kind {
-        1 => LineSpacing::Fixed(value),
-        2 => LineSpacing::BetweenLines(value),
-        3 => LineSpacing::AtLeast(value),
+        1 => LineSpacing::Fixed(value / 2),
+        2 => LineSpacing::BetweenLines(value / 2),
+        3 => LineSpacing::AtLeast(value / 2),
         _ => LineSpacing::Percent(value),
     };
 
@@ -1315,11 +1316,11 @@ fn parse_placement(d: &[u8]) -> Option<Placement> {
         horz_align: align(bits(attr, 10, 12)),
         y: i32_at(d, 8),
         x: i32_at(d, 12),
-        // 0 어울림 · 1 빈 공간까지 · 2 투명하게(셋 다 글이 옆으로 흐름) · 3 자리 차지 · 4 글 뒤로 · 5 글 앞으로
+        // 0 어울림 · 1 자리 차지 · 2 글 뒤로 · 3 글 앞으로 (한글이 만든 파일: 표는 1, 그린 개체는 3 이 기본)
         wrap: match bits(attr, 21, 23) {
-            3 => TextWrap::TopAndBottom,
-            4 => TextWrap::BehindText,
-            5 => TextWrap::InFrontOfText,
+            1 => TextWrap::TopAndBottom,
+            2 => TextWrap::BehindText,
+            3 => TextWrap::InFrontOfText,
             _ => TextWrap::Square,
         },
     })
@@ -1777,7 +1778,7 @@ mod tests {
         assert_eq!(text_of(boxes[0]), "글상자1");
         assert_eq!(text_of(boxes[1]), "글상자2");
         let p = boxes[0].placement.as_ref().expect("글 앞/뒤 · 자리 차지 개체");
-        assert!(matches!(p.wrap, TextWrap::TopAndBottom));
+        assert!(matches!(p.wrap, TextWrap::InFrontOfText));
     }
 
     #[test]
