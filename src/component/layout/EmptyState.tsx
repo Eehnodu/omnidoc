@@ -1,8 +1,26 @@
-import { ArrowRightLeft, FilePlus2, FileUp, FolderOpen, Presentation } from "lucide-react";
+import { CSSProperties } from "react";
+import { ArrowRight, ArrowRightLeft, FilePlus2, FileUp, FolderOpen, Presentation } from "lucide-react";
 import FormatTile from "../common/FormatTile";
 import { FORMAT_GROUPS } from "../../lib/format";
+import { ConvertTarget, targetOf } from "../convert/targets";
 
-export default function EmptyState({ onOpen, onNew, onNewSlides, onConvert }: { onOpen: () => void; onNew?: () => void; onNewSlides?: () => void; onConvert?: () => void }) {
+/** 자주 쓰는 변환 바로 가기: 원본 타일 (글자 · 색) → 바꿀 형식 */
+const QUICK: { from: string; color: string; to: ConvertTarget }[] = [
+  { from: "HWP", color: "#1592C9", to: "pdf" },
+  { from: "HWP", color: "#1592C9", to: "docx" },
+  { from: "DOCX", color: "#2B5CB8", to: "hwp" },
+  { from: "PDF", color: "#D63B3B", to: "docx" },
+  { from: "PDF", color: "#D63B3B", to: "jpg" },
+  { from: "XLSX", color: "#1E7B47", to: "csv" },
+];
+
+const tile = (label: string, color: string) => (
+  <span className="format-tile format-tile--sm" style={{ "--format-color": color } as CSSProperties}>
+    {label}
+  </span>
+);
+
+export default function EmptyState({ onOpen, onNew, onNewSlides, onConvert }: { onOpen: () => void; onNew?: () => void; onNewSlides?: () => void; onConvert?: (target?: ConvertTarget) => void }) {
   return (
     <div className="empty">
       <div className="empty__drop">
@@ -26,17 +44,39 @@ export default function EmptyState({ onOpen, onNew, onNewSlides, onConvert }: { 
               <Presentation size={18} />새 프레젠테이션
             </button>
           )}
-          {onConvert && (
-            <button className="button button--lg" onClick={onConvert}>
-              <ArrowRightLeft size={18} />
-              여러 파일 PDF로
-            </button>
-          )}
         </div>
         <p className="empty__hint">
           <kbd>Ctrl</kbd> + <kbd>O</kbd> 열기 · <kbd>Ctrl</kbd> + <kbd>N</kbd> 새 통합 문서
         </p>
       </div>
+
+      {onConvert && (
+        <div className="quick">
+          <div className="quick__head">
+            <span className="quick__mark">
+              <ArrowRightLeft size={15} />
+            </span>
+            <b>파일 변환</b>
+            <span>여러 파일을 한 번에 다른 형식으로</span>
+            <button className="quick__all" onClick={() => onConvert()}>
+              변환 창 열기
+              <ArrowRight size={13} />
+            </button>
+          </div>
+          <div className="quick__chips">
+            {QUICK.map((q) => {
+              const to = targetOf(q.to);
+              return (
+                <button key={`${q.from}-${q.to}`} className="quick__chip" onClick={() => onConvert(q.to)} title={`${q.from} → ${to.label} 변환`}>
+                  {tile(q.from, q.color)}
+                  <ArrowRight size={13} />
+                  {tile(to.label, to.color)}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="empty__formats">
         {FORMAT_GROUPS.map((group) => (

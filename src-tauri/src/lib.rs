@@ -397,7 +397,7 @@ fn with_image_urls(mut doc: model::FlowDocument) -> model::FlowDocument {
 }
 
 fn serve_image(request: tauri::http::Request<Vec<u8>>) -> tauri::http::Response<Vec<u8>> {
-    let builder = tauri::http::Response::builder().header("Cache-Control", "max-age=31536000, immutable");
+    let builder = tauri::http::Response::builder().header("Cache-Control", "max-age=31536000, immutable").header("Access-Control-Allow-Origin", "*");
     match images::lookup(request.uri().path()) {
         Some((mime, bytes)) => builder.header("Content-Type", mime).body(bytes.to_vec()),
         None => builder.status(404).body(Vec::new()),

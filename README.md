@@ -71,11 +71,14 @@ Text recognition (OCR) and the system spelling dictionary are available on Windo
 | HWP | HWPX · DOCX |
 | HWPX | HWP · DOCX |
 | DOCX | HWP · HWPX |
-| PDF | Word · Excel · images · text |
-| PowerPoint | PNG images |
-| XLSX ↔ CSV | |
+| HWP · HWPX · DOCX · DOC | TXT · Markdown · HTML |
+| XLSX · XLSM · XLS | CSV (one file per sheet) |
+| PDF | Word · Excel · images (PNG · JPG) · text |
+| Several PDFs, or files converted to PDF | one joined PDF |
+| PowerPoint | PNG images · TXT outline |
+| CSV | XLSX |
 
-Conversions to PDF and between HWP · HWPX · DOCX can run on many files at once ([details](docs/convert.md)).
+Almost all of these can run on many files at once from the conversion dialog, or by dragging files onto the window and dropping them on a format ([details](docs/convert.md)).
 
 Password-protected HWP documents (HWP 5.0 "normal" level from Hangul 2007 on, and Hangul 97) open after entering the password.
 

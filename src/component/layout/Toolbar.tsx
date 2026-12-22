@@ -41,7 +41,7 @@ export default function Toolbar({ doc, sidebarOpen, onToggleSidebar, onOpen, onC
           <FolderOpen size={15} />
           열기
         </button>
-        <button className="button button--sm" onClick={onConvert} title="여러 파일을 PDF · Word · 한글로 바꾸기">
+        <button className="button button--sm" onClick={onConvert} title="여러 파일을 PDF · Word · 한글 · 글 · 그림으로 바꾸기">
           <ArrowRightLeft size={15} />
           변환
         </button>

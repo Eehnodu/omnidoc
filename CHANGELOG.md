@@ -2,6 +2,19 @@
 
 Notable changes to omnidoc, newest first. Version numbers follow the release tags; installers for each version are on the [Releases](https://github.com/Eehnodu/omnidoc/releases) page.
 
+## [Unreleased]
+
+### Added
+
+- Batch conversion to more formats: HWP · HWPX · DOCX · DOC → TXT · Markdown · HTML, Excel → CSV (one file per sheet), PowerPoint → TXT outline, PDF → DOCX · TXT · PNG · JPG (one picture per page).
+- **PDF 하나로 묶기**: when converting to PDF, also join the results into one PDF in list order. Existing PDF files can be added to the list and are joined as they are.
+- Drag files onto the window to convert right away: format zones appear next to the usual "open" area, and dropping on one starts the conversion.
+- Conversion shortcuts on the start screen (HWP → PDF, PDF → Word and so on).
+
+### Changed
+
+- The conversion dialog was redesigned: formats are picked from chips, each file shows its source and target format, formats that none of the added files can be turned into are dimmed, and files that cannot be converted are skipped instead of reported as failures.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added
