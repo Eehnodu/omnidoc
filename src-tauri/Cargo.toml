@@ -1,6 +1,6 @@
 [package]
 name = "omnidoc"
-version = "0.3.0"
+version = "0.4.0"
 description = "한글 · Word · Excel · PowerPoint · PDF 문서 툴"
 authors = ["Eehnodu"]
 license = "MIT"

@@ -1,7 +1,7 @@
 {
   "name": "omnidoc",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Desktop app to open, edit and save HWP, Word, Excel, PowerPoint and PDF documents",
   "license": "MIT",
   "repository": {

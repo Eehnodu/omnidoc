@@ -2,7 +2,7 @@
 
 Notable changes to omnidoc, newest first. Version numbers follow the release tags; installers for each version are on the [Releases](https://github.com/Eehnodu/omnidoc/releases) page.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-22
 
 ### Added
 
